@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -24,13 +25,15 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from .mail_campaign_api import RecipientInput, RecipientList, add_recipients
 from .mail_campaign_store import initialize as init_campaigns, utcnow
 from .mail_campaign_research import SERVGO, sender_company
-from .owner_mail import ADDRESS, db_open, hub, mail_owner, research_public_site, studio_get
+from .owner_mail import ADDRESS, db_open, hub, mail_owner, owner, research_public_site, studio_get
+from ..database import User, get_db
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/owner-mail/api/company-search", tags=["mail-company-search"])
 
@@ -718,7 +721,53 @@ async def suggest(data: SuggestInput, _=Depends(mail_owner)):
 
 @router.post("")
 async def start(data: SearchInput, _=Depends(mail_owner)):
+    return await _start_search(data)
+
+
+class StudioSearchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    niche: str = Field(min_length=2, max_length=100)
+    city: str = Field(min_length=2, max_length=60)
+    want: int = Field(ge=1, le=25)
+    provider: Literal["2gis", "exa", "yandex"]
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+@router.post("/internal/studio/start")
+async def studio_start_search(data: StudioSearchInput, user_id: int,
+                              x_studio_key: str = Header(default=""),
+                              db: AsyncSession = Depends(get_db)):
+    """Platform operator only; no client-supplied tenant, brief or recipients."""
+    from .studio_sso import _secret
+    expected = _secret("STUDIO_INTERNAL_KEY")
+    if not hmac.compare_digest(x_studio_key.encode(), expected):
+        raise HTTPException(403, "Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        raise HTTPException(403, "Нет доступа к Mail")
+    return await _start_search(SearchInput(company_id="", niche=data.niche, city=data.city,
+        want=data.want, provider=data.provider), request_id=data.request_id)
+
+
+def _existing_search(db, job_id, data, city):
+    row = db.execute("SELECT id,niche,city,want,company_id,provider FROM search_job WHERE id=?",
+                     (job_id,)).fetchone()
+    if row is None:
+        return None
+    if (row["niche"], row["city"], row["want"], row["company_id"], row["provider"]) != (
+            data.niche.strip(), city, data.want, data.company_id, data.provider):
+        raise HTTPException(409, "Ключ уже использован для другого поиска")
+    return {"id": row["id"]}
+
+
+async def _start_search(data: SearchInput, *, request_id: str | None = None):
     city = city_slug(data.city) if data.provider == "2gis" else data.city.strip()
+    if request_id:
+        with db_open() as db:
+            initialize(db)
+            previous = _existing_search(db, request_id, data, city)
+            if previous is not None:
+                return previous
     if data.provider == "exa" and not os.getenv("EXA_API_KEY", "").strip():
         raise HTTPException(503, "Exa не настроен на сервере; требуется EXA_API_KEY")
     if data.provider == "yandex":
@@ -728,9 +777,17 @@ async def start(data: SearchInput, _=Depends(mail_owner)):
     if any(not task.done() for task in RUNNING.values()):
         raise HTTPException(409, "Другой поиск ещё идёт: дождитесь его или остановите")
     brief = await company_brief(data.company_id)
-    job_id = uuid4().hex
+    job_id = request_id or uuid4().hex
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        if request_id:
+            previous = _existing_search(db, job_id, data, city)
+            if previous is not None:
+                return previous
+        # A provider/brief await may have allowed a different request to start.
+        if any(not task.done() for task in RUNNING.values()):
+            raise HTTPException(409, "Другой поиск ещё идёт: дождитесь его или остановите")
         db.execute("INSERT INTO search_job (id,niche,city,want,company_id,company_name,company_brief,provider,status,"
                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (job_id, data.niche.strip(), city, data.want, data.company_id, brief.get("name", ""),
