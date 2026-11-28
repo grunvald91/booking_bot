@@ -348,13 +348,18 @@ class ProspectData(BaseModel):
     notes: str = Field(default="", max_length=2000)
 
 
-@router.get("/api/status")
-def status(_: User = Depends(mail_owner)):
+def mail_readiness() -> dict:
+    """Configuration flags only, not an IMAP/SMTP/LLM connectivity test."""
     return {
-        "owner": True, "inbox_ready": bool(os.getenv("SERVGO_MAIL_IMAP_PASSWORD")),
+        "inbox_ready": bool(os.getenv("SERVGO_MAIL_IMAP_PASSWORD")),
         "smtp_ready": bool(os.getenv("SERVGO_MAIL_FROM")),
         "ai_ready": bool(os.getenv("CLAUDEHUB_API_KEY") or os.getenv("XAI_API_KEY")),
     }
+
+
+@router.get("/api/status")
+def status(_: User = Depends(mail_owner)):
+    return {"owner": True, **mail_readiness()}
 
 
 @router.get("/api/prospects")
