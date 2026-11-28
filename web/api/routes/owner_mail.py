@@ -397,7 +397,8 @@ async def studio_mail_status(user_id: int, x_studio_key: str = Header(default=""
     user = await db.get(User, user_id) if user_id > 0 else None
     if user is None or not owner(user):
         return {"allowed": False}
-    return {"allowed": True, **mail_readiness(),\n            "campaign_totals": await asyncio.to_thread(mail_campaign_totals)}
+    return {"allowed": True, **mail_readiness(),
+            "campaign_totals": await asyncio.to_thread(mail_campaign_totals)}
 
 
 @router.get("/api/status")
