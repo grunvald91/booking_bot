@@ -243,6 +243,20 @@ class StudioMailSearchTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(first["id"], "a"*32)
                     await asyncio.gather(search.RUNNING[first["id"]])
                     worker.assert_awaited_once()
+                    snapshot = await search.studio_search_progress(7, first["id"], "k"*40, db)
+                    self.assertTrue(snapshot["available"])
+                    self.assertEqual(snapshot["job"]["id"], first["id"])
+                    self.assertEqual(snapshot["job"]["found"], 0)
+                    with search.db_open() as conn:
+                        conn.execute("UPDATE search_job SET company_id='other' WHERE id=?", (first["id"],))
+                    self.assertIsNone((await search.studio_search_progress(7, first["id"], "k"*40, db))["job"])
+                    with search.db_open() as conn:
+                        conn.execute("UPDATE search_job SET company_id='' WHERE id=?", (first["id"],))
+                    db.get.return_value = mock.Mock(id=8, telegram_id=1)
+                    with self.assertRaises(HTTPException) as forbidden:
+                        await search.studio_search_progress(8, first["id"], "k"*40, db)
+                    self.assertEqual(forbidden.exception.status_code, 403)
+                    db.get.return_value = mock.Mock(id=7, telegram_id=1)
                     with self.assertRaises(HTTPException) as mismatch:
                         await search.studio_start_search(data.model_copy(update={"want": 6}), 7, "k"*40, db)
                     self.assertEqual(mismatch.exception.status_code, 409)
