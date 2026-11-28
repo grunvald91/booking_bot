@@ -358,6 +358,34 @@ def mail_readiness() -> dict:
     }
 
 
+def mail_campaign_totals() -> dict | None:
+    """Aggregate existing campaign records without creating or migrating a DB.
+
+    None means unavailable (including an uninitialized store), not zero.
+    No names, addresses, subjects, bodies or campaign identifiers leave Mail.
+    """
+    root = Path(os.getenv("SERVGO_MAIL_DATA_DIR", "/var/lib/servgo-owner-mail"))
+    try:
+        path = root / "mail.sqlite"
+        if not path.is_file() or root.stat().st_mode & 0o077:
+            return None
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+            db.execute("BEGIN")
+            campaigns = db.execute("SELECT COUNT(*) FROM campaign").fetchone()[0]
+            counts = db.execute("""
+                SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN r.accepted_at != '' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN r.reply_at != '' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN r.reply_status = 'interested' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN r.status = 'unknown' THEN 1 ELSE 0 END), 0)
+                FROM campaign_recipient r JOIN campaign c ON c.id = r.campaign_id
+            """).fetchone()
+            return dict(zip(("campaigns", "recipients", "smtp_accepted", "replies",
+                             "interested", "delivery_unknown"), (campaigns, *counts)))
+    except (OSError, sqlite3.Error):
+        return None
+
+
 @router.get("/internal/studio/status")
 async def studio_mail_status(user_id: int, x_studio_key: str = Header(default=""),
                              db: AsyncSession = Depends(get_db)):
@@ -369,7 +397,7 @@ async def studio_mail_status(user_id: int, x_studio_key: str = Header(default=""
     user = await db.get(User, user_id) if user_id > 0 else None
     if user is None or not owner(user):
         return {"allowed": False}
-    return {"allowed": True, **mail_readiness()}
+    return {"allowed": True, **mail_readiness(),\n            "campaign_totals": await asyncio.to_thread(mail_campaign_totals)}
 
 
 @router.get("/api/status")
