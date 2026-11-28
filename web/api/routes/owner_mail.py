@@ -1,6 +1,7 @@
 """ServGo platform-owner mail workspace; protected by the booking login."""
 import asyncio
 import http.client
+import hmac
 import ipaddress
 import socket
 import ssl
@@ -24,7 +25,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
@@ -355,6 +356,20 @@ def mail_readiness() -> dict:
         "smtp_ready": bool(os.getenv("SERVGO_MAIL_FROM")),
         "ai_ready": bool(os.getenv("CLAUDEHUB_API_KEY") or os.getenv("XAI_API_KEY")),
     }
+
+
+@router.get("/internal/studio/status")
+async def studio_mail_status(user_id: int, x_studio_key: str = Header(default=""),
+                             db: AsyncSession = Depends(get_db)):
+    """Read-only configuration flags for the verified platform owner."""
+    from .studio_sso import _secret
+    expected = _secret("STUDIO_INTERNAL_KEY")
+    if not hmac.compare_digest(x_studio_key.encode(), expected):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        return {"allowed": False}
+    return {"allowed": True, **mail_readiness()}
 
 
 @router.get("/api/status")
