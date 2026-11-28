@@ -20,7 +20,7 @@ from sqlalchemy.pool import StaticPool
 from database.models import Base, User, Business, BusinessOwner, Employee, Service
 from web.api.database import get_db
 from web.api.deps import get_current_admin, get_current_user
-from web.api.routes import admin, studio_sso
+from web.api.routes import admin, studio_sso, owner_mail
 
 SSO = 's' * 40
 KEY = 'k' * 40
@@ -64,6 +64,7 @@ class StudioSsoTest(unittest.IsolatedAsyncioTestCase):
         self.current = 'owner'
         app = FastAPI()
         app.include_router(studio_sso.router)
+        app.include_router(owner_mail.router)
         app.include_router(admin.router, prefix='/admin')
 
         async def user():
@@ -96,7 +97,7 @@ class StudioSsoTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_mail_status_requires_platform_owner_and_internal_key(self):
         def get_status(user_id, key=KEY):
-            return self.client.get('/internal/studio/mail-status',
+            return self.client.get('/owner-mail/internal/studio/status',
                                    headers={'X-Studio-Key': key}, params={'user_id': user_id})
 
         with mock.patch.dict(os.environ, {
