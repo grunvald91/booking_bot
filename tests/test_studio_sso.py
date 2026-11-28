@@ -94,6 +94,30 @@ class StudioSsoTest(unittest.IsolatedAsyncioTestCase):
         return self.client.get('/internal/studio/access', headers={'X-Studio-Key': key},
                                params={'user_id': self.u[who], 'business_id': business_id or self.business_id})
 
+    async def test_mail_status_requires_platform_owner_and_internal_key(self):
+        def get_status(user_id, key=KEY):
+            return self.client.get('/internal/studio/mail-status',
+                                   headers={'X-Studio-Key': key}, params={'user_id': user_id})
+
+        with mock.patch.dict(os.environ, {
+            'SERVGO_MAIL_OWNER_USER_ID': str(self.u['stranger']),
+            'SERVGO_MAIL_OWNER_TELEGRAM_ID': '',
+            'SERVGO_MAIL_IMAP_PASSWORD': 'private-imap',
+            'SERVGO_MAIL_FROM': 'private-sender',
+            'CLAUDEHUB_API_KEY': 'private-key',
+        }):
+            self.assertEqual(get_status(self.u['stranger'], 'wrong').status_code, 403)
+            self.assertEqual(get_status(self.u['owner']).json(), {'allowed': False})
+            self.assertEqual(get_status(self.u['co']).json(), {'allowed': False})
+            self.assertEqual(get_status(0).json(), {'allowed': False})
+            result = get_status(self.u['stranger'])
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), {'allowed': True, 'inbox_ready': True,
+                                            'smtp_ready': True, 'ai_ready': True})
+            self.assertNotIn('private-', result.text)
+            with mock.patch.dict(os.environ, {'SERVGO_MAIL_OWNER_USER_ID': ''}):
+                self.assertEqual(get_status(self.u['stranger']).json(), {'allowed': False})
+
     async def test_owner_gets_a_signed_short_lived_link(self):
         response = self.ticket('owner')
         self.assertEqual(response.status_code, 200)
