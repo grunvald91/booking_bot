@@ -749,6 +749,55 @@ async def studio_start_search(data: StudioSearchInput, user_id: int,
         want=data.want, provider=data.provider), request_id=data.request_id)
 
 
+def _studio_search_progress(job_id: str | None):
+    """Read existing records only; do not reconcile or initialize a database."""
+    from pathlib import Path
+    import sqlite3
+    from contextlib import closing
+    root = Path(os.getenv("SERVGO_MAIL_DATA_DIR", "/var/lib/servgo-owner-mail"))
+    try:
+        path = root / "mail.sqlite"
+        if not path.is_file() or root.stat().st_mode & 0o077:
+            return {"available": False}
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            sql = "SELECT id,provider,status,want,updated_at FROM search_job WHERE company_id=''"
+            args = ()
+            if job_id is not None:
+                sql += " AND id=?"
+                args = (job_id,)
+            row = db.execute(sql + " ORDER BY created_at DESC,id DESC LIMIT 1", args).fetchone()
+            if row is None:
+                return {"available": True, "job": None}
+            counts = db.execute("""
+                SELECT COUNT(*), COALESCE(SUM(email!=''),0),
+                       COALESCE(SUM(fit=1),0),
+                       COALESCE(SUM(email!='' AND fit=1 AND imported=0),0)
+                FROM search_hit WHERE job_id=?
+            """, (row["id"],)).fetchone()
+            return {"available": True, "job": {**dict(row), "found": counts[0],
+                "with_email": counts[1], "fit": counts[2], "ready": counts[3]}}
+    except (OSError, sqlite3.Error):
+        return {"available": False}
+
+
+@router.get("/internal/studio/progress")
+async def studio_search_progress(user_id: int, job_id: str | None = None,
+                                 x_studio_key: str = Header(default=""),
+                                 db: AsyncSession = Depends(get_db)):
+    from .studio_sso import _secret
+    expected = _secret("STUDIO_INTERNAL_KEY")
+    if not hmac.compare_digest(x_studio_key.encode(), expected):
+        raise HTTPException(403, "Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        raise HTTPException(403, "Нет доступа к Mail")
+    if job_id is not None and not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(422, "Неверный идентификатор поиска")
+    return await asyncio.to_thread(_studio_search_progress, job_id)
+
+
 def _existing_search(db, job_id, data, city):
     row = db.execute("SELECT id,niche,city,want,company_id,provider FROM search_job WHERE id=?",
                      (job_id,)).fetchone()
