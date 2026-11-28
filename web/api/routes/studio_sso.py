@@ -157,6 +157,24 @@ async def studio_account_ticket(request: Request, response: Response,
     return TicketOut(url=f"{studio_public_url()}/studio/sso?t={ticket}")
 
 
+@router.get("/internal/studio/mail-status")
+async def studio_mail_status(user_id: int, x_studio_key: str = Header(default=""),
+                             db: AsyncSession = Depends(get_db)):
+    """Platform-owner-only Mail readiness, independent of business ownership.
+
+    This server-to-server endpoint exposes no recipients, messages, campaign
+    data or credentials. It cannot initialize the mailbox or contact providers.
+    """
+    expected = _secret("STUDIO_INTERNAL_KEY")
+    if not hmac.compare_digest(x_studio_key.encode(), expected):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    from .owner_mail import owner, mail_readiness
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        return {"allowed": False}
+    return {"allowed": True, **mail_readiness()}
+
+
 @router.get("/internal/studio/account")
 async def studio_account_active(user_id: int, x_studio_key: str = Header(default=""),
                                 db: AsyncSession = Depends(get_db)):
