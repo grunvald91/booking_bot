@@ -5,7 +5,7 @@ import hmac
 import ipaddress
 import socket
 import ssl
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from html.parser import HTMLParser
 import email
 import email.policy
@@ -369,7 +369,7 @@ def mail_campaign_totals() -> dict | None:
         path = root / "mail.sqlite"
         if not path.is_file() or root.stat().st_mode & 0o077:
             return None
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             db.execute("BEGIN")
             campaigns = db.execute("SELECT COUNT(*) FROM campaign").fetchone()[0]
             counts = db.execute("""

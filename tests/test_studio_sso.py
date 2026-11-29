@@ -138,6 +138,12 @@ class StudioSsoTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(owner_mail.mail_campaign_totals(), {'campaigns': 1, 'recipients': 1,
                 'smtp_accepted': 1, 'replies': 1, 'interested': 1, 'delivery_unknown': 1})
             self.assertEqual(path.read_bytes(), before)
+            connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+            with mock.patch.object(owner_mail.sqlite3, "connect", return_value=connection):
+                self.assertEqual(owner_mail.mail_campaign_totals()["campaigns"], 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+
 
     async def test_owner_gets_a_signed_short_lived_link(self):
         response = self.ticket('owner')
