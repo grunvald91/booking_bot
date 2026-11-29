@@ -49,14 +49,18 @@ def create_campaign(data: CampaignInput, _=Depends(mail_owner)):
     campaign_id = uuid4().hex
     with db_open() as db:
         initialize(db)
-        db.execute(
-            "INSERT INTO campaign (id,name,objective,status,created_at,updated_at,not_before,min_interval_seconds)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (campaign_id, data.name.strip(), data.objective.strip(),
-             "draft", utcnow(), utcnow(), "", data.min_interval_seconds),
-        )
-        audit(db, campaign_id, "created")
+        create_campaign_in_db(db, campaign_id, data)
     return {"id": campaign_id}
+
+
+def create_campaign_in_db(db, campaign_id, data: CampaignInput):
+    db.execute(
+        "INSERT INTO campaign (id,name,objective,status,created_at,updated_at,not_before,min_interval_seconds)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (campaign_id, data.name.strip(), data.objective.strip(),
+         "draft", utcnow(), utcnow(), "", data.min_interval_seconds),
+    )
+    audit(db, campaign_id, "created")
 
 
 @router.get("")
@@ -104,49 +108,55 @@ def campaign_detail(campaign_id: str, _=Depends(mail_owner)):
 
 @router.post("/{campaign_id}/recipients")
 def add_recipients(campaign_id: str, data: RecipientList, _=Depends(mail_owner)):
-    outcome = {"added": 0, "duplicates": 0, "invalid": 0, "excluded": 0}
     with db_open() as db:
         initialize(db)
-        item = campaign(db, campaign_id)
-        if item["status"] not in ("draft", "paused"):
-            raise HTTPException(409, "Приостановите кампанию для изменения списка")
-        current = db.execute(
-            "SELECT count(*) FROM campaign_recipient WHERE campaign_id=?",
-            (campaign_id,),
-        ).fetchone()[0]
-        if current + len(data.recipients) > 10000:
-            raise HTTPException(422, "Максимум 10 000 адресов в кампании")
+        db.execute("BEGIN IMMEDIATE")
+        return add_recipients_in_db(db, campaign_id, data)
 
-        for r in data.recipients:
-            address = r.email.strip().lower()
-            if not ADDRESS.fullmatch(address):
-                outcome["invalid"] += 1
-                continue
-            if r.website:
-                try:
-                    site = urlsplit(r.website)
-                    if (site.scheme != "https" or not site.hostname or
-                            site.username or site.password or site.port not in (None, 443)):
-                        outcome["invalid"] += 1
-                        continue
-                except ValueError:
+
+def add_recipients_in_db(db, campaign_id: str, data: RecipientList):
+    """Shared validation/intake under the caller's transaction."""
+    outcome = {"added": 0, "duplicates": 0, "invalid": 0, "excluded": 0}
+    item = campaign(db, campaign_id)
+    if item["status"] not in ("draft", "paused"):
+        raise HTTPException(409, "Приостановите кампанию для изменения списка")
+    current = db.execute(
+        "SELECT count(*) FROM campaign_recipient WHERE campaign_id=?",
+        (campaign_id,),
+    ).fetchone()[0]
+    if current + len(data.recipients) > 10000:
+        raise HTTPException(422, "Максимум 10 000 адресов в кампании")
+
+    for r in data.recipients:
+        address = r.email.strip().lower()
+        if not ADDRESS.fullmatch(address):
+            outcome["invalid"] += 1
+            continue
+        if r.website:
+            try:
+                site = urlsplit(r.website)
+                if (site.scheme != "https" or not site.hostname or
+                        site.username or site.password or site.port not in (None, 443)):
                     outcome["invalid"] += 1
                     continue
-            if db.execute("SELECT 1 FROM campaign_exclusions WHERE email=?",
-                          (address,)).fetchone():
-                outcome["excluded"] += 1
+            except ValueError:
+                outcome["invalid"] += 1
                 continue
-            try:
-                db.execute(
-                    "INSERT INTO campaign_recipient "
-                    "(id,campaign_id,email,company,website,notes,created_at)"
-                    " VALUES (?,?,?,?,?,?,?)",
-                    (uuid4().hex, campaign_id, address, r.company.strip(),
-                     r.website.strip(), r.notes.strip(), utcnow()),
-                )
-                outcome["added"] += 1
-            except sqlite3.IntegrityError:
-                outcome["duplicates"] += 1
-        audit(db, campaign_id, "import",
-              info=",".join(str(outcome[k]) for k in ("added","duplicates","invalid","excluded")))
+        if db.execute("SELECT 1 FROM campaign_exclusions WHERE email=?",
+                      (address,)).fetchone():
+            outcome["excluded"] += 1
+            continue
+        try:
+            db.execute(
+                "INSERT INTO campaign_recipient "
+                "(id,campaign_id,email,company,website,notes,created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (uuid4().hex, campaign_id, address, r.company.strip(),
+                 r.website.strip(), r.notes.strip(), utcnow()),
+            )
+            outcome["added"] += 1
+        except sqlite3.IntegrityError:
+            outcome["duplicates"] += 1
+    audit(db, campaign_id, "import",
+          info=",".join(str(outcome[k]) for k in ("added","duplicates","invalid","excluded")))
     return outcome

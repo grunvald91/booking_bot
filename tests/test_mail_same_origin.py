@@ -362,5 +362,50 @@ class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.exception.status_code,403)
 
 
+class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
+    async def test_atomic_import_stale_and_replay(self):
+        from web.api.routes.mail_campaign_store import initialize
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+        }):
+            jid, cid = "a"*32, "b"*32
+            with owner_mail.db_open() as db:
+                search.initialize(db)
+                initialize(db)
+                db.execute("INSERT INTO search_job(id,niche,city,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                           (jid,"salons","Sochi","done","a","a"))
+                for firm, email, fit in [("f1","one@example.org",1),("f2","two@example.org",0),("f3","excluded@example.org",1)]:
+                    db.execute("INSERT INTO search_hit(job_id,firm_id,name,email,fit) VALUES (?,?,?,?,?)",
+                               (jid,firm,firm,email,fit))
+                db.execute("INSERT INTO campaign_exclusions VALUES (?,?,?)", ("excluded@example.org","owner","a"))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7, telegram_id=1)
+            preview = await search.studio_campaign_preview(jid,"Campaign","Offer",7,"k"*40,session)
+            self.assertEqual(preview["selected"],1)
+            self.assertNotIn("@example.org", str(preview))
+            data = search.StudioCampaignCommit(name="Campaign",objective="Offer",request_id=cid,
+                                                fingerprint=preview["fingerprint"])
+            with self.assertRaises(HTTPException) as stale:
+                await search.studio_campaign_create(data.model_copy(update={"objective":"Changed"}),jid,7,"k"*40,session)
+            self.assertEqual(stale.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM campaign").fetchone()[0],0)
+            result = await search.studio_campaign_create(data,jid,7,"k"*40,session)
+            self.assertEqual(result["added"],1)
+            self.assertEqual(await search.studio_campaign_create(data,jid,7,"k"*40,session),result)
+            status = await search.studio_campaign_result(jid,cid,7,"k"*40,session)
+            self.assertTrue(status["found"])
+            self.assertEqual(status["added"],1)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign").fetchone()[0],"draft")
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient").fetchone()[0],"new")
+                self.assertEqual(db.execute("SELECT SUM(imported) FROM search_hit").fetchone()[0],1)
+            session.get.return_value = mock.Mock(id=8, telegram_id=1)
+            with self.assertRaises(HTTPException) as denied:
+                await search.studio_campaign_result(jid,cid,8,"k"*40,session)
+            self.assertEqual(denied.exception.status_code,403)
+
+
 if __name__ == "__main__":
     unittest.main()
