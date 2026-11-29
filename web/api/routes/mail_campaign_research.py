@@ -137,11 +137,12 @@ async def prepare_one() -> bool:
         # Error class is enough: never persist LLM payload, keys, or recipient data in logs.
         with db_open() as db:
             initialize(db)
-            db.execute(
+            changed = db.execute(
                 "UPDATE campaign_recipient SET status='draft_error',review_note=? "
                 "WHERE id=? AND status='researching'",
                 (type(err).__name__, row["id"]),
             )
-            audit(db, row["campaign_id"], "draft_error",
-                  row["id"], type(err).__name__)
+            if changed.rowcount:
+                audit(db, row["campaign_id"], "draft_error",
+                      row["id"], type(err).__name__)
     return True
