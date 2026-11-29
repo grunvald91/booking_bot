@@ -9,6 +9,7 @@ Client name, phone and e-mail are included on purpose (owner decision of 22.10.2
 """
 import hmac
 import hashlib
+import time as clock
 import json
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -355,6 +356,7 @@ class StudioBookingSelection(BaseModel):
 class StudioBookingCommit(StudioBookingSelection):
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: int = Field(gt=0)
 
 
 async def _booking_actor(db,business_id,user_id,key):
@@ -364,12 +366,12 @@ async def _booking_actor(db,business_id,user_id,key):
         raise HTTPException(403,"Forbidden")
 
 
-async def _booking_preview(db,business_id,user_id,choice,key):
+async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
     from .crm import _find, _row
     from .client import get_slots
     from database.booking_safety import service_occupies_resource
     from database.models import VenueTimePricing
-    business=await db.get(Business,business_id)
+    business=await db.get(Business,business_id,populate_existing=True)
     if not business or not business.is_active:
         raise HTTPException(409,"Компания недоступна")
     if (business.prepayment_enabled or business.legal_documents_enabled
@@ -388,8 +390,8 @@ async def _booking_preview(db,business_id,user_id,choice,key):
     if not service or not resource:
         raise HTTPException(404,"Услуга или мастер не найдены")
     if (service.pricing_type not in (None,"fixed") or service.tariff_description
-            or service.is_hourly_price or service.price is None
-            or not service.duration_minutes or not service_occupies_resource(service)
+            or service.is_hourly_price or service.price is None or service.price<0
+            or service.group_pricing or service.duration_minutes is None or service.duration_minutes<=0 or not service_occupies_resource(service)
             or await db.scalar(select(VenueTimePricing.id).where(
                 VenueTimePricing.employee_id==resource.id).limit(1)) is not None):
         raise HTTPException(422,"Сложный тариф: используйте штатную форму записи")
@@ -409,10 +411,12 @@ async def _booking_preview(db,business_id,user_id,choice,key):
         "business_name":business.name,"client_name":contact["name"][:160],
         "phone_hint":"•••• "+digits[-4:] if len(digits)>=7 else None,
         "service_name":service.name,"resource_name":resource.name,
-        "duration_minutes":service.duration_minutes,"price":service.price,"timezone":SCHEDULE_TZ}
+        "duration_minutes":service.duration_minutes,"price":service.price,"timezone":SCHEDULE_TZ,
+        "expires_at":expires_at}
     fingerprint=hmac.new(key.encode(),json.dumps(
         {"actor":user_id,"preview":preview,"client_id":user.id,
-         "phone":contact["phone"],"email":contact["email"]},
+         "phone":contact["phone"],"email":contact["email"],
+         "account_name":user.full_name,"account_phone":user.phone,"account_email":user.email},
         sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
     return {**preview,"fingerprint":fingerprint},user,service
 
@@ -421,7 +425,7 @@ async def _booking_preview(db,business_id,user_id,choice,key):
 async def studio_booking_preview(body: StudioBookingSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
-    preview,_,_=await _booking_preview(db,business_id,user_id,body,x_studio_key)
+    preview,_,_=await _booking_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
     return JSONResponse(preview,headers={"Cache-Control":"private, no-store"})
 
 
@@ -439,18 +443,24 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
     from .admin import insert_manual_visit,notify_manual_visit
     from ..schemas import ManualBookingIn
     await _booking_actor(db,business_id,user_id,x_studio_key)
-    # Serialize confirmations for this business (including identical requests).
-    await db.execute(select(Business.id).where(Business.id==business_id).with_for_update())
+    # Refresh the ORM identity after obtaining the lock, not the pre-lock snapshot.
+    await db.scalar(select(Business).where(Business.id==business_id).with_for_update()
+                    .execution_options(populate_existing=True))
     await _booking_actor(db,business_id,user_id,x_studio_key)
+    # Bind replay to the complete original payload, not only the preview token.
+    request_digest=hashlib.sha256(json.dumps(body.model_dump(mode="json"),
+        sort_keys=True,separators=(",",":")).encode()).hexdigest()
     prior=await db.get(StudioBookingRequest,body.request_id)
     if prior:
         if (prior.business_id!=business_id or prior.actor_id!=user_id
-                or not hmac.compare_digest(prior.fingerprint,body.fingerprint)):
+                or not hmac.compare_digest(prior.fingerprint,request_digest)):
             raise HTTPException(409,"Квитанция не соответствует запросу")
         return JSONResponse(_booking_receipt(prior),headers={"Cache-Control":"private, no-store"})
-    choice=StudioBookingSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint"}))
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка записи истекла. Проверьте новые варианты")
+    choice=StudioBookingSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
     await lock_resource_days(db,choice.resource_id,[choice.day])
-    preview,user,service=await _booking_preview(db,business_id,user_id,choice,x_studio_key)
+    preview,user,service=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
     if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
         raise HTTPException(409,"Условия изменились. Проверьте новую карточку")
     data=ManualBookingIn(business_id=business_id,service_id=choice.service_id,
@@ -460,7 +470,7 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
         ids=await insert_manual_visit(db,data,user,service,[choice.day],
                                      datetime.strptime(choice.time,"%H:%M").time())
         receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,
-            actor_id=user_id,fingerprint=body.fingerprint,booking_id=ids[0])
+            actor_id=user_id,fingerprint=request_digest,booking_id=ids[0])
         db.add(receipt)
         await db.commit()
     except IntegrityError as exc:
