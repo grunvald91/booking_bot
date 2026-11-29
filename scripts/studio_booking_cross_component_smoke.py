@@ -94,6 +94,81 @@ async def main():
 sys.exit(asyncio.run(main()))
 """
 
+NATURAL_VOICE_CHECK=r"""
+import asyncio,os,sys,re,json
+from app.api.voice import get_stt
+from app.core.config import get_settings
+from app.content.whiteboard.speechify import SpeechifySpeechProvider
+from app.voice.silence import speech_text
+from app.voice.stt import STTError
+from app.api.dispatcher import get_dispatcher_llm
+from app.dispatcher.decision import DispatcherDecision,SYSTEM_PROMPT,build_user_message
+from app.llm.schemas import LLMRequest,LLMMessage
+
+async def main():
+    settings=get_settings()
+    key=os.getenv("SPEECHIFY_API_KEY","")
+    voice=os.getenv("SPEECHIFY_VOICE_ID","")
+    if not key or not voice:
+        print("NATURAL_VOICE_CHECK_FAILURE=tts_not_configured")
+        return 2
+    try:
+        audio=await SpeechifySpeechProvider(api_key=key,voice_override=voice).synthesize(
+            "В карточке записи поставь завтра в пятнадцать тридцать.",language="ru-RU",voice=voice)
+        print("NATURAL_TTS=ok; bytes="+str(len(audio)),flush=True)
+    except Exception as exc:
+        code=getattr(getattr(exc,"response",None),"status_code",None)
+        print("NATURAL_VOICE_CHECK_FAILURE=tts; type="+type(exc).__name__+"; status="+str(code),flush=True)
+        return 2
+    try:
+        stt=get_stt(settings)
+        if stt is None:
+            print("NATURAL_VOICE_CHECK_FAILURE=stt_not_configured")
+            return 2
+        result=await stt.transcribe(audio,filename="booking-smoke.mp3",content_type="audio/mpeg",language="ru")
+        transcript=speech_text(result).strip()
+        normalized=transcript.casefold()
+        if "завтр" not in normalized or "запис" not in normalized:
+            print("NATURAL_VOICE_CHECK_FAILURE=phrase_mismatch; chars="+str(len(transcript)),flush=True)
+            return 2
+        print("LIVE_STT_NATURAL_SYNTHETIC=ok; model="+result.model,flush=True)
+    except STTError as exc:
+        print("NATURAL_VOICE_CHECK_FAILURE=stt; "+str(exc)[:180],flush=True)
+        return 2
+    except Exception as exc:
+        print("NATURAL_VOICE_CHECK_FAILURE=stt; type="+type(exc).__name__,flush=True)
+        return 2
+    try:
+        llm=get_dispatcher_llm(settings)
+        if llm is None:
+            print("NATURAL_VOICE_CHECK_FAILURE=dispatcher_not_configured")
+            return 2
+        context={"pending_booking_cards":[{"confirmation_id":"synthetic-card","revision":0,
+            "operation":"create_booking","editable_fields":["day","relative_day","time"],
+            "service_id":4,"resource_id":5,"day":"2026-12-03","time":"12:00"}]}
+        req=LLMRequest(system_prompt=SYSTEM_PROMPT,
+            messages=[LLMMessage(role="user",content=build_user_message(context,transcript))],
+            model=settings.dispatcher_llm_model if settings.llm_provider=="xai" else settings.llm_model,
+            max_tokens=900,response_schema=DispatcherDecision.model_json_schema(),
+            metadata={"team_role":"dispatcher","task_type":"dispatcher","reasoning_effort":"low"})
+        response=await llm.generate(req)
+        raw=json.loads(response.content)
+        if isinstance(raw,str): raw=json.loads(raw)
+        decision=DispatcherDecision.model_validate(raw)
+        if (decision.intent!="edit_card" or decision.params.get("confirmation_id")!="synthetic-card"
+            or decision.params.get("revision")!="0" or decision.params.get("relative_day")!="tomorrow"
+            or decision.params.get("time")!="15:30"):
+            print("NATURAL_VOICE_CHECK_FAILURE=dispatcher_semantic; intent="+decision.intent,flush=True)
+            return 2
+        print("LIVE_DISPATCHER_VOICE_SEMANTIC=ok; no_booking_write=yes",flush=True)
+        return 0
+    except Exception as exc:
+        print("NATURAL_VOICE_CHECK_FAILURE=dispatcher; type="+type(exc).__name__,flush=True)
+        return 2
+sys.exit(asyncio.run(main()))
+"""
+
+
 def main():
     client=paramiko.SSHClient()
     client.set_missing_host_key_policy(PinnedKey())
@@ -104,8 +179,16 @@ def main():
         assert isinstance(json.loads(owners),dict)
         cmd="docker exec -i ai-growth-os-api-1 python -c "+shlex.quote(GROWTH_CHECK)
         print(run(client,cmd+" <<'JSON_OWNERS'\n"+owners+"\nJSON_OWNERS",timeout=100))
-        # One synthetic test utterance, no real customer audio or mutations.
-        if os.environ.get("SMOKE_AUDIO"):
+        # One natural synthetic phrase via the configured Russian TTS, no user data.
+        if os.environ.get("SMOKE_TTS")=="1":
+            cmd="docker exec ai-growth-os-api-1 python -c "+shlex.quote(NATURAL_VOICE_CHECK)
+            _,stdout,_=client.exec_command(cmd,timeout=210)
+            out=stdout.read().decode("utf-8","replace")
+            print(out,flush=True)
+            if stdout.channel.recv_exit_status():
+                raise RuntimeError("Natural synthetic speech/dispatcher check failed")
+        # Optional offline generated audio.
+        elif os.environ.get("SMOKE_AUDIO"):
             audio=open(os.environ["SMOKE_AUDIO"],"rb").read()
             stdin,stdout,_=client.exec_command("docker exec -i ai-growth-os-api-1 python -c "+shlex.quote(STT_CHECK),timeout=150)
             stdin.write(audio);stdin.flush();stdin.channel.shutdown_write()
