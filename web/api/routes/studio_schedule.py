@@ -8,6 +8,8 @@ Client name, phone and e-mail are included on purpose (owner decision of 22.10.2
 "who is next". Notes, payment details and Telegram ids are not sent.
 """
 import hmac
+import hashlib
+import time as clock
 import json
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -15,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -340,3 +342,160 @@ async def studio_booking_contacts(
                      "has_phone":bool(r["phone"]),"stage":r["stage"]}
                     for r in result["items"]]},
         headers={"Cache-Control":"private, no-store"})
+
+
+class StudioBookingSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    contact_key: str = Field(pattern=r"^u:[1-9][0-9]{0,17}$")
+    service_id: int = Field(gt=0)
+    resource_id: int = Field(gt=0)
+    day: date
+    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+class StudioBookingCommit(StudioBookingSelection):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: int = Field(gt=0)
+
+
+async def _booking_actor(db,business_id,user_id,key):
+    if not hmac.compare_digest(key.encode(),_secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403,"Forbidden")
+    if user_id<=0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
+        raise HTTPException(403,"Forbidden")
+
+
+async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
+    from .crm import _find, _row
+    from .client import get_slots
+    from database.booking_safety import service_occupies_resource
+    from database.models import VenueTimePricing
+    business=await db.get(Business,business_id,populate_existing=True)
+    if not business or not business.is_active:
+        raise HTTPException(409,"Компания недоступна")
+    if (business.prepayment_enabled or business.legal_documents_enabled
+            or business.business_type=="venue_rental"
+            or (business.working_hours_start and business.working_hours_end
+                and business.working_hours_end<=business.working_hours_start)):
+        raise HTTPException(422,"Для этого типа записи используйте штатную форму записи")
+    today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
+    if not today<=choice.day<=today+timedelta(days=90):
+        raise HTTPException(422,"Выберите дату в пределах 90 дней")
+    service=await db.scalar(select(Service).where(Service.business_id==business_id,
+        Service.id==choice.service_id,Service.is_active.is_(True),Service.is_additional.is_(False)))
+    resource=await db.scalar(select(Employee).where(Employee.business_id==business_id,
+        Employee.id==choice.resource_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"])))
+    if not service or not resource:
+        raise HTTPException(404,"Услуга или мастер не найдены")
+    if (service.pricing_type not in (None,"fixed") or service.tariff_description
+            or service.is_hourly_price or service.price is None or service.price<0
+            or service.group_pricing or service.duration_minutes is None or service.duration_minutes<=0 or not service_occupies_resource(service)
+            or await db.scalar(select(VenueTimePricing.id).where(
+                VenueTimePricing.employee_id==resource.id).limit(1)) is not None):
+        raise HTTPException(422,"Сложный тариф: используйте штатную форму записи")
+    user,meta=await _find(db,business_id,choice.contact_key)
+    if user is None:
+        raise HTTPException(422,"Сначала свяжите контакт с клиентским аккаунтом")
+    has_booking=await db.scalar(select(Booking.id).where(Booking.business_id==business_id,
+        Booking.client_id==user.id).limit(1)) is not None
+    contact=_row(choice.contact_key,user,meta,account_contact=has_booking)
+    digits="".join(c for c in (contact["phone"] or "") if c.isdigit())
+    slots=await get_slots(business_id=business_id,date=choice.day,service_id=service.id,
+        employee_id=resource.id,duration_minutes=None,include_unavailable=False,
+        exclude_booking_id=None,db=db)
+    if choice.time not in {slot.time for slot in slots if slot.available}:
+        raise HTTPException(409,"Слот недоступен. Выберите другое время")
+    preview={"business_id":business_id,**choice.model_dump(mode="json"),
+        "business_name":business.name,"client_name":contact["name"][:160],
+        "phone_hint":"•••• "+digits[-4:] if len(digits)>=7 else None,
+        "service_name":service.name,"resource_name":resource.name,
+        "duration_minutes":service.duration_minutes,"price":service.price,"timezone":SCHEDULE_TZ,
+        "expires_at":expires_at}
+    fingerprint=hmac.new(key.encode(),json.dumps(
+        {"actor":user_id,"preview":preview,"client_id":user.id,
+         "phone":contact["phone"],"email":contact["email"],
+         "account_name":user.full_name,"account_phone":user.phone,"account_email":user.email},
+        sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
+    return {**preview,"fingerprint":fingerprint},user,service
+
+
+@router.post("/internal/studio/booking-preview")
+async def studio_booking_preview(body: StudioBookingSelection,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    preview,_,_=await _booking_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
+    return JSONResponse(preview,headers={"Cache-Control":"private, no-store"})
+
+
+def _booking_receipt(row):
+    return {"business_id":row.business_id,"request_id":row.request_id,
+            "booking_id":row.booking_id,"created":True}
+
+
+@router.post("/internal/studio/booking-confirm")
+async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    from database.booking_safety import lock_resource_days
+    from sqlalchemy.exc import IntegrityError
+    from .admin import insert_manual_visit,notify_manual_visit
+    from ..schemas import ManualBookingIn
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    # Refresh the ORM identity after obtaining the lock, not the pre-lock snapshot.
+    await db.scalar(select(Business).where(Business.id==business_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    # Bind replay to the complete original payload, not only the preview token.
+    request_digest=hashlib.sha256(json.dumps(body.model_dump(mode="json"),
+        sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    prior=await db.get(StudioBookingRequest,body.request_id)
+    if prior:
+        if (prior.business_id!=business_id or prior.actor_id!=user_id
+                or not hmac.compare_digest(prior.fingerprint,request_digest)):
+            raise HTTPException(409,"Квитанция не соответствует запросу")
+        return JSONResponse(_booking_receipt(prior),headers={"Cache-Control":"private, no-store"})
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка записи истекла. Проверьте новые варианты")
+    choice=StudioBookingSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
+    await lock_resource_days(db,choice.resource_id,[choice.day])
+    preview,user,service=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
+    if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
+        raise HTTPException(409,"Условия изменились. Проверьте новую карточку")
+    data=ManualBookingIn(business_id=business_id,service_id=choice.service_id,
+        employee_id=choice.resource_id,date=choice.day,time=choice.time,
+        client_name=user.full_name)
+    try:
+        ids=await insert_manual_visit(db,data,user,service,[choice.day],
+                                     datetime.strptime(choice.time,"%H:%M").time())
+        receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,
+            actor_id=user_id,fingerprint=request_digest,booking_id=ids[0])
+        db.add(receipt)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409,"Запись или квитанция уже существует; проверьте состояние") from exc
+    result=_booking_receipt(receipt)
+    # Commit precedes notifications; a notification failure cannot undo booking.
+    try:
+        from sqlalchemy.orm import selectinload
+        bookings=list((await db.scalars(select(Booking).where(Booking.id.in_(ids)).options(
+            selectinload(Booking.client),selectinload(Booking.service),selectinload(Booking.employee)))).all())
+        await notify_manual_visit(db,bookings)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Studio booking notification failed")
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-result")
+async def studio_booking_result(business_id: int,user_id: int,
+    request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    row=await db.get(StudioBookingRequest,request_id)
+    if not row or row.business_id!=business_id or row.actor_id!=user_id:
+        raise HTTPException(404,"Квитанция не найдена")
+    return JSONResponse(_booking_receipt(row),headers={"Cache-Control":"private, no-store"})
