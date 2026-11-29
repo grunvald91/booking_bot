@@ -505,7 +505,7 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
         sort_keys=True,separators=(",",":")).encode()).hexdigest()
     prior=await db.get(StudioBookingRequest,body.request_id)
     if prior:
-        if (prior.business_id!=business_id or prior.actor_id!=user_id
+        if (prior.business_id!=business_id or prior.actor_id!=user_id or prior.operation!="create"
                 or not hmac.compare_digest(prior.fingerprint,request_digest)):
             raise HTTPException(409,"Квитанция не соответствует запросу")
         return JSONResponse(_booking_receipt(prior),headers={"Cache-Control":"private, no-store"})
@@ -565,6 +565,175 @@ async def studio_booking_result(business_id: int,user_id: int,
     from database.models import StudioBookingRequest
     await _booking_actor(db,business_id,user_id,x_studio_key)
     row=await db.get(StudioBookingRequest,request_id)
-    if not row or row.business_id!=business_id or row.actor_id!=user_id:
+    if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="create":
         raise HTTPException(404,"Квитанция не найдена")
     return JSONResponse(_booking_receipt(row),headers={"Cache-Control":"private, no-store"})
+
+
+class StudioMoveSelection(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    booking_id: int = Field(gt=0)
+    resource_id: int = Field(gt=0)
+    day: date
+    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+class StudioMoveCommit(StudioMoveSelection):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: int = Field(gt=0)
+
+
+async def _move_booking(db,business_id,booking_id,lock=False):
+    from sqlalchemy.orm import selectinload
+    stmt=select(Booking).where(Booking.id==booking_id,Booking.business_id==business_id).options(
+        selectinload(Booking.client),selectinload(Booking.service),
+        selectinload(Booking.employee),selectinload(Booking.business))
+    if lock:
+        stmt=stmt.with_for_update().execution_options(populate_existing=True)
+    booking=await db.scalar(stmt)
+    if not booking:
+        raise HTTPException(404,"Запись не найдена")
+    return booking
+
+
+def _move_summary(b):
+    return {"booking_id":b.id,"client_name":b.client.full_name[:160],
+            "service_id":b.service_id,"service_name":b.service.name,
+            "resource_id":b.employee_id,"resource_name":b.employee.name if b.employee else None,
+            "day":b.booking_date.isoformat(),"time":b.booking_time.strftime("%H:%M"),
+            "duration_minutes":b.resource_duration_minutes,"status":b.status,"version":b.version}
+
+
+@router.get("/internal/studio/booking-move-list")
+async def studio_move_list(business_id: int,user_id: int,
+    day: date | None=None,contact_key: str | None=Query(None,pattern=r"^u:[1-9][0-9]{0,17}$"),
+    booking_id: int | None=Query(None,ge=1),x_studio_key: str=Header(default=""),
+    db: AsyncSession=Depends(get_db)):
+    from sqlalchemy.orm import selectinload
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
+    if booking_id is not None:
+        rows=[await _move_booking(db,business_id,booking_id)]
+    else:
+        stmt=select(Booking).where(Booking.business_id==business_id,
+            Booking.status.in_(["pending","confirmed"]),Booking.booking_date>=(day or today),
+            Booking.booking_date<=(day or today+timedelta(days=30)))
+        if contact_key:
+            stmt=stmt.where(Booking.client_id==int(contact_key[2:]))
+        rows=list((await db.scalars(stmt.options(selectinload(Booking.client),
+            selectinload(Booking.service),selectinload(Booking.employee))
+            .order_by(Booking.booking_date,Booking.booking_time,Booking.id).limit(21))).all())
+    return JSONResponse({"business_id":business_id,"bookings":[_move_summary(b) for b in rows[:20]],
+        "has_more":len(rows)>20},headers={"Cache-Control":"private, no-store"})
+
+
+async def _move_preview(db,business_id,user_id,choice,key,expires_at,booking=None):
+    from database.booking_safety import contiguous_visit_bookings,ACTIVE_BOOKING_STATUSES
+    from .client import get_slots
+    b=booking or await _move_booking(db,business_id,choice.booking_id)
+    biz=b.business
+    if (not biz.is_active or biz.prepayment_enabled or biz.business_type=="venue_rental"
+        or b.status not in ("pending","confirmed") or b.prepayment_amount is not None
+        or b.duration_minutes is not None or not b.occupies_resource or not b.employee_id
+        or not b.service.is_active or b.service.is_additional
+        or (biz.working_hours_start and biz.working_hours_end and biz.working_hours_end<=biz.working_hours_start)):
+        raise HTTPException(422,"Используйте штатное расписание для этой записи")
+    visit=await contiguous_visit_bookings(db,b,statuses=ACTIVE_BOOKING_STATUSES)
+    if len(visit)!=1:
+        raise HTTPException(422,"Составной визит переносится в штатном расписании")
+    today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
+    if not today<=choice.day<=today+timedelta(days=90) or b.booking_date<today:
+        raise HTTPException(422,"Выберите будущую дату")
+    if (b.booking_date,b.booking_time.strftime("%H:%M"),b.employee_id)==(choice.day,choice.time,choice.resource_id):
+        raise HTTPException(409,"Запись уже на этом времени")
+    resource=await db.scalar(select(Employee).where(Employee.id==choice.resource_id,
+        Employee.business_id==business_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"])))
+    if not resource:
+        raise HTTPException(404,"Мастер не найден")
+    slots=await get_slots(business_id=business_id,date=choice.day,service_id=b.service_id,
+        employee_id=choice.resource_id,duration_minutes=b.resource_duration_minutes,
+        include_unavailable=False,exclude_booking_id=b.id,db=db)
+    if choice.time not in {slot.time for slot in slots if slot.available}:
+        raise HTTPException(409,"Новое время недоступно")
+    result={"business_id":business_id,"old":_move_summary(b),
+        "new":{**choice.model_dump(mode="json"),"resource_name":resource.name},
+        "expires_at":expires_at,"timezone":SCHEDULE_TZ}
+    fp=hmac.new(key.encode(),json.dumps({"actor":user_id,"operation":"move",
+        "preview":result,"client_id":b.client_id,"updated":b.updated_at.isoformat() if b.updated_at else None},
+        sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
+    return {**result,"fingerprint":fp}
+
+
+@router.post("/internal/studio/booking-move-preview")
+async def studio_move_preview(body: StudioMoveSelection,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    result=await _move_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+def _move_receipt(row):
+    return {"business_id":row.business_id,"request_id":row.request_id,
+            "booking_id":row.booking_id,"moved":True}
+
+
+@router.post("/internal/studio/booking-move-confirm")
+async def studio_move_confirm(body: StudioMoveCommit,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    from database.booking_safety import lock_resource_days
+    from sqlalchemy.exc import IntegrityError
+    from .admin import move_admin_visit,notify_admin_reschedule
+    from ..schemas import AdminRescheduleIn
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    await db.scalar(select(Business).where(Business.id==business_id).with_for_update()
+        .execution_options(populate_existing=True))
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    digest=hashlib.sha256(json.dumps(body.model_dump(mode="json"),sort_keys=True,
+        separators=(",",":")).encode()).hexdigest()
+    prior=await db.get(StudioBookingRequest,body.request_id)
+    if prior:
+        if (prior.business_id!=business_id or prior.actor_id!=user_id or prior.operation!="move"
+                or not hmac.compare_digest(prior.fingerprint,digest)):
+            raise HTTPException(409,"Квитанция не соответствует запросу")
+        return JSONResponse(_move_receipt(prior),headers={"Cache-Control":"private, no-store"})
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    choice=StudioMoveSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
+    b=await _move_booking(db,business_id,choice.booking_id,lock=True)
+    for rid in sorted({r for r in (b.employee_id,choice.resource_id) if r}):
+        await lock_resource_days(db,rid,[b.booking_date,choice.day])
+    preview=await _move_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at,b)
+    if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
+        raise HTTPException(409,"Запись изменилась. Подготовьте новую карточку")
+    try:
+        visit,old_date,old_time=await move_admin_visit(db,b,AdminRescheduleIn(
+            date=choice.day,time=choice.time,employee_id=choice.resource_id))
+        if len(visit)!=1 or visit[0].id!=choice.booking_id:
+            await db.rollback()
+            raise HTTPException(409,"Состав визита изменился")
+        b.version+=1
+        receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,
+            actor_id=user_id,fingerprint=digest,booking_id=b.id,operation="move")
+        db.add(receipt)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409,"Время уже занято или запрос повторён") from exc
+    result=_move_receipt(receipt)
+    await notify_admin_reschedule(db,visit,old_date,old_time,b.id)
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-move-result")
+async def studio_move_result(business_id: int,user_id: int,
+    request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    row=await db.get(StudioBookingRequest,request_id)
+    if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="move":
+        raise HTTPException(404,"Квитанция не найдена")
+    return JSONResponse(_move_receipt(row),headers={"Cache-Control":"private, no-store"})
