@@ -294,5 +294,49 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),5)
 
 
+    async def test_new_contact_first_booking_preserves_crm_and_receipt(self):
+        from database.models import CRMContact, StudioBookingRequest
+        params={"business_id":self.business_id,"user_id":self.owner_id}
+        headers={"X-Studio-Key":KEY}
+        def post(path,body,query=params):
+            return self.client.post("/internal/studio/"+path,params=query,headers=headers,json=body)
+        new={"name":"Новый клиент","phone":"+7 (999) 111-22-33"}
+        self.assertEqual(post("booking-contacts/new",new,{**params,"user_id":self.stranger_id}).status_code,403)
+        self.assertEqual(post("booking-contacts/new",{"name":"Дубликат","phone":"89990000001"}).status_code,409)
+        created=post("booking-contacts/new",new)
+        self.assertEqual(created.status_code,200,created.text)
+        key=created.json()["contact_key"]
+        self.assertTrue(key.startswith("m:"))
+        self.assertNotIn("9991112233",created.text)
+        self.assertEqual(post("booking-contacts/new",new).status_code,409)
+        async with self.sessions() as db:
+            meta=await db.get(CRMContact,int(key[2:]))
+            self.assertIsNone(meta.user_id)
+            meta.notes="Сохранить заметку"
+            service=await db.scalar(select(Service).where(Service.business_id==self.business_id))
+            choice={"contact_key":key,"service_id":service.id,"resource_id":self.master_id,
+                    "day":self.day.isoformat(),"time":"11:00"}
+            await db.commit()
+        preview=post("booking-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertNotIn("9991112233",preview.text)
+        commit={**choice,"fingerprint":preview.json()["fingerprint"],"expires_at":preview.json()["expires_at"],
+                "request_id":"d"*32}
+        with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
+            confirmed=post("booking-confirm",commit)
+            self.assertEqual(confirmed.status_code,200,confirmed.text)
+            self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
+            self.assertEqual(notify.await_count,1)
+        async with self.sessions() as db:
+            meta=await db.get(CRMContact,int(key[2:]))
+            booking=await db.get(Booking,confirmed.json()["booking_id"])
+            user=await db.get(User,meta.user_id)
+            self.assertEqual(meta.notes,"Сохранить заметку")
+            self.assertEqual(user.phone,"+79991112233")
+            self.assertEqual(booking.client_id,user.id)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(CRMContact)),1)
+
+
 if __name__ == '__main__':
     unittest.main()
