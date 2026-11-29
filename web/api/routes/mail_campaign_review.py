@@ -16,7 +16,7 @@ from ..database import User, get_db
 
 from .mail_campaign_api import campaign
 from .mail_campaign_dispatch import sender_for_campaign
-from .mail_campaign_store import audit, automation_status, initialize, utcnow
+from .mail_campaign_store import audit, automation_status, initialize, summary, utcnow
 from .owner_mail import db_open, mail_owner, owner
 
 router = APIRouter(prefix="/owner-mail/api/campaigns", tags=["mail-reviews"])
@@ -415,13 +415,19 @@ def _studio_launch_snapshot(db, campaign_id):
     approved = [r for r in rows if r["status"] == "approved"]
     sender, _ = sender_for_campaign(c["company_id"])
     automation = automation_status(db)
-    eligible = (c["status"] == "draft" and 1 <= len(approved) <= 25
-                and all(r["status"] in ("approved", "excluded") for r in rows)
+    previously_launched = db.execute(
+        "SELECT 1 FROM campaign_event WHERE campaign_id=? AND event='launched' LIMIT 1",
+        (campaign_id,)).fetchone() is not None
+    allowed = ("approved", "excluded") if c["status"] == "draft" else (
+        "approved", "excluded", "accepted", "rejected", "unknown")
+    eligible = ((c["status"] == "draft" or (c["status"] == "paused" and previously_launched))
+                and 1 <= len(approved) <= 25
+                and all(r["status"] in allowed for r in rows)
                 and all(not r["blocked"] and r["subject"] and r["body"] for r in approved)
                 and bool(sender) and automation["enabled"])
     fingerprint = hashlib.sha256(json.dumps(
         [campaign_id,c["status"],c["name"],c["objective"],c["updated_at"],
-         c["min_interval_seconds"],sender,automation["enabled"],[list(r) for r in rows]],
+         c["min_interval_seconds"],c["not_before"],sender,automation["enabled"],[list(r) for r in rows]],
         ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     return {"campaign_id": campaign_id, "name": c["name"][:160], "status": c["status"],
             "approved": len(approved), "eligible": bool(eligible), "sender": sender,
@@ -470,7 +476,10 @@ async def studio_launch(data: StudioLaunchInput, campaign_id: str, user_id: int,
         preview = _studio_launch_snapshot(db,campaign_id)
         if not preview["eligible"] or not hmac.compare_digest(preview["fingerprint"],data.fingerprint):
             raise HTTPException(409,"Состав, отправитель или состояние изменились; требуется новое подтверждение")
-        result = _launch_campaign(db,campaign_id,CampaignLaunch(legal_basis_confirmed=True))
+        c = _studio_campaign(db,campaign_id)
+        # Resume preserves the original scheduling restriction and terminal recipient states.
+        when = datetime.fromisoformat(c["not_before"]) if c["status"] == "paused" and c["not_before"] else None
+        result = _launch_campaign(db,campaign_id,CampaignLaunch(start_at=when,legal_basis_confirmed=True))
         audit(db,campaign_id,"studio_launch",data.request_id,
               json.dumps({"fingerprint":data.fingerprint,"approved":result["approved"]},separators=(",",":")))
         return {"campaign_id":campaign_id,"request_id":data.request_id,"approved":result["approved"],"launched":True}
@@ -503,17 +512,63 @@ def launch(campaign_id: str, details: CampaignLaunch, _=Depends(mail_owner)):
         return _launch_campaign(db,campaign_id,details)
 
 
+def _pause_campaign(db, campaign_id):
+    c = campaign(db, campaign_id)
+    if c["status"] != "running":
+        raise HTTPException(409, "Кампания не запущена")
+    db.execute("UPDATE campaign SET status='paused',updated_at=? WHERE id=?",
+               (utcnow(), campaign_id))
+    audit(db, campaign_id, "paused")
+    return {"status": "paused"}
+
+
+def _pause_revision(c):
+    return hashlib.sha256(json.dumps([c["id"],c["status"],c["updated_at"]],
+                                    separators=(",",":")).encode()).hexdigest()
+
+
+@router.get("/internal/studio/campaign-status")
+async def studio_campaign_status(campaign_id: str, user_id: int,
+                                 x_studio_key: str = Header(default=""),
+                                 session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN")
+        c = _studio_campaign(db,campaign_id)
+        state = automation_status(db)
+        return JSONResponse({"campaign_id":campaign_id,"name":c["name"][:160],
+            "status":c["status"],"not_before":c["not_before"],"revision":_pause_revision(c),
+            "automation_enabled":state["enabled"],"worker_alive":state["worker_alive"],
+            **summary(db,campaign_id)},headers={"Cache-Control":"private, no-store"})
+
+
+class StudioPauseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/internal/studio/campaign-pause")
+async def studio_campaign_pause(data: StudioPauseInput, campaign_id: str, user_id: int,
+                                x_studio_key: str = Header(default=""),
+                                session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id,x_studio_key,session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        c = _studio_campaign(db,campaign_id)
+        if not hmac.compare_digest(data.revision,_pause_revision(c)):
+            raise HTTPException(409,"Состояние кампании изменилось; обновите данные")
+        result = _pause_campaign(db,campaign_id)
+        return {"campaign_id":campaign_id,**result}
+
+
 @router.post("/{campaign_id}/pause")
 def pause(campaign_id: str, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
-        c = campaign(db, campaign_id)
-        if c["status"] != "running":
-            raise HTTPException(409, "Кампания не запущена")
-        db.execute("UPDATE campaign SET status='paused',updated_at=? WHERE id=?",
-                   (utcnow(), campaign_id))
-        audit(db, campaign_id, "paused")
-    return {"status": "paused"}
+        db.execute("BEGIN IMMEDIATE")
+        return _pause_campaign(db,campaign_id)
 
 
 @router.post("/{campaign_id}/finish")
