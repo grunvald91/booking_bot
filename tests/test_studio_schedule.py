@@ -338,5 +338,60 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(CRMContact)),1)
 
 
+    async def test_studio_move_exact_booking_and_receipt(self):
+        from database.models import StudioBookingRequest
+        params={"business_id":self.business_id,"user_id":self.owner_id}
+        headers={"X-Studio-Key":KEY}
+        def post(path,body,query=params):
+            return self.client.post("/internal/studio/"+path,params=query,headers=headers,json=body)
+        async with self.sessions() as db:
+            b=await db.scalar(select(Booking).where(Booking.business_id==self.business_id,
+                Booking.booking_date==self.day,Booking.status=="confirmed"))
+            bid=b.id
+            old_version=b.version
+            foreign=await db.scalar(select(Booking.id).where(Booking.business_id==self.other_id))
+        listing=self.client.get("/internal/studio/booking-move-list",params={**params,"day":self.day.isoformat()},headers=headers)
+        self.assertEqual(listing.status_code,200,listing.text)
+        self.assertEqual([x["booking_id"] for x in listing.json()["bookings"]],[bid])
+        self.assertNotIn("anna@example.com",listing.text)
+        self.assertNotIn("+79990000001",listing.text)
+        choice={"booking_id":bid,"resource_id":self.master_id,"day":self.day.isoformat(),"time":"13:00"}
+        self.assertEqual(post("booking-move-preview",{**choice,"booking_id":foreign}).status_code,404)
+        self.assertEqual(post("booking-move-preview",{**choice,"time":"12:00"}).status_code,409)
+        preview=post("booking-move-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(preview.json()["old"]["time"],"10:00")
+        commit={**choice,"fingerprint":preview.json()["fingerprint"],
+                "expires_at":preview.json()["expires_at"],"request_id":"e"*32}
+        self.assertEqual(post("booking-move-confirm",commit,{**params,"user_id":self.stranger_id}).status_code,403)
+        self.assertEqual(post("booking-move-confirm",{**commit,"fingerprint":"f"*64}).status_code,409)
+        async with self.sessions() as db:
+            b=await db.get(Booking,bid)
+            b.version+=1
+            await db.commit()
+        self.assertEqual(post("booking-move-confirm",commit).status_code,409)
+        preview=post("booking-move-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        commit.update(fingerprint=preview.json()["fingerprint"],expires_at=preview.json()["expires_at"])
+        with mock.patch("web.api.routes.admin.notify_admin_reschedule",new_callable=mock.AsyncMock) as notify:
+            result=post("booking-move-confirm",commit)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(post("booking-move-confirm",commit).json(),result.json())
+            self.assertEqual(notify.await_count,1)
+            self.assertEqual(post("booking-move-confirm",{**commit,"time":"11:00"}).status_code,409)
+        receipt=self.client.get("/internal/studio/booking-move-result",
+            params={**params,"request_id":"e"*32},headers=headers)
+        self.assertEqual(receipt.json(),result.json())
+        wrong=self.client.get("/internal/studio/booking-result",
+            params={**params,"request_id":"e"*32},headers=headers)
+        self.assertEqual(wrong.status_code,404)
+        async with self.sessions() as db:
+            b=await db.get(Booking,bid)
+            self.assertEqual(b.booking_time,time(13,0))
+            self.assertEqual(b.version,old_version+2)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+
+
 if __name__ == '__main__':
     unittest.main()
