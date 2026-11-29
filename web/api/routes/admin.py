@@ -778,34 +778,8 @@ async def create_manual_booking(
 
 # ---------- PATCH /admin/bookings/{id}/status ----------
 
-@router.patch("/bookings/{booking_id}/status", response_model=AdminBookingOut)
-async def update_booking_status(
-    booking_id: int,
-    data: UpdateBookingStatusIn,
-    user: User = Depends(get_current_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Update a whole visit status and emit the appropriate system event."""
-    if data.status not in ("confirmed", "completed", "cancelled", "pending"):
-        raise HTTPException(status_code=400, detail="Invalid status")
-
-    biz_ids = await _get_owner_business_ids(db, user)
-    result = await db.execute(
-        select(Booking)
-        .where(Booking.id == booking_id)
-        .options(
-            selectinload(Booking.client),
-            selectinload(Booking.business),
-            selectinload(Booking.service),
-            selectinload(Booking.employee),
-        )
-    )
-    booking = result.scalar_one_or_none()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    if booking.business_id not in biz_ids:
-        raise HTTPException(status_code=403, detail="Not your business")
-
+async def apply_admin_visit_status(db, booking, data, actor_id):
+    """Existing visit status mutation; caller controls commit."""
     old_status = booking.status
     if old_status in ("pending_prepayment", "prepayment_sent") and data.status in ("pending", "completed"):
         raise HTTPException(409, "Сначала подтвердите поступление предоплаты или отклоните сообщение об оплате")
@@ -833,7 +807,7 @@ async def update_booking_status(
     if data.status == "confirmed" and old_status in ("prepayment_sent", "pending_prepayment"):
         from database.prepayment import review_payment, PaymentWindowError
         try:
-            visit = await review_payment(db, booking, user.id, "confirm")
+            visit = await review_payment(db, booking, actor_id, "confirm")
             payment_reviewed = True
         except PaymentWindowError as exc:
             raise HTTPException(exc.status_code, exc.detail) from None
@@ -869,7 +843,7 @@ async def update_booking_status(
         if not payment_reviewed:
             if data.status == "cancelled" and old_status in ("prepayment_sent", "pending_prepayment"):
                 from database.models import PrepaymentReview
-                db.add(PrepaymentReview(booking_id=item.id, reviewer_id=user.id,
+                db.add(PrepaymentReview(booking_id=item.id, reviewer_id=actor_id,
                     decision="cancel", booking_version=item.version))
             item.status = data.status
             item.version += 1
@@ -881,18 +855,10 @@ async def update_booking_status(
         ):
             item.prepayment_confirmed_at = confirmed_at
 
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        message = str(exc).lower()
-        if "bookings_no_active_resource_overlap" in message or "exclusion" in message:
-            raise HTTPException(
-                status_code=409,
-                detail="Нельзя вернуть запись: это время уже занято",
-            ) from exc
-        raise
+    return visit, old_status
 
+
+async def notify_admin_status(db, visit, old_status, data, booking_id):
     event_kind = None
     if data.status == "cancelled" and old_status != "cancelled":
         event_kind = "booking_cancelled"
@@ -921,6 +887,51 @@ async def update_booking_status(
                 notification_error,
                 exc_info=True,
             )
+
+
+@router.patch("/bookings/{booking_id}/status", response_model=AdminBookingOut)
+async def update_booking_status(
+    booking_id: int,
+    data: UpdateBookingStatusIn,
+    user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Update a whole visit status and emit the appropriate system event."""
+    if data.status not in ("confirmed", "completed", "cancelled", "pending"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+
+    biz_ids = await _get_owner_business_ids(db, user)
+    result = await db.execute(
+        select(Booking)
+        .where(Booking.id == booking_id)
+        .options(
+            selectinload(Booking.client),
+            selectinload(Booking.business),
+            selectinload(Booking.service),
+            selectinload(Booking.employee),
+        )
+    )
+    booking = result.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.business_id not in biz_ids:
+        raise HTTPException(status_code=403, detail="Not your business")
+
+    visit, old_status = await apply_admin_visit_status(db, booking, data, user.id)
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        message = str(exc).lower()
+        if "bookings_no_active_resource_overlap" in message or "exclusion" in message:
+            raise HTTPException(
+                status_code=409,
+                detail="Нельзя вернуть запись: это время уже занято",
+            ) from exc
+        raise
+
+    await notify_admin_status(db, visit, old_status, data, booking_id)
 
     refreshed = (
         await db.execute(

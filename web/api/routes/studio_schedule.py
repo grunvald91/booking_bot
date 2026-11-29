@@ -737,3 +737,110 @@ async def studio_move_result(business_id: int,user_id: int,
     if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="move":
         raise HTTPException(404,"Квитанция не найдена")
     return JSONResponse(_move_receipt(row),headers={"Cache-Control":"private, no-store"})
+
+
+class StudioCancelSelection(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    booking_id: int = Field(gt=0)
+
+
+class StudioCancelCommit(StudioCancelSelection):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: int = Field(gt=0)
+
+
+async def _cancel_preview(db,business_id,user_id,choice,key,expires_at,booking=None):
+    from database.booking_safety import contiguous_visit_bookings,ACTIVE_BOOKING_STATUSES
+    b=booking or await _move_booking(db,business_id,choice.booking_id)
+    if b.status=="cancelled":
+        raise HTTPException(409,"Запись уже отменена")
+    # Do not silently handle a payment, rental, or partially selected visit.
+    if (not b.business.is_active or b.business.prepayment_enabled
+        or b.business.business_type=="venue_rental" or b.duration_minutes is not None
+        or b.status not in ("pending","confirmed") or b.prepayment_amount is not None
+        or not b.occupies_resource or not b.employee_id):
+        raise HTTPException(422,"Для этой записи используйте штатное расписание")
+    now=datetime.now(ZoneInfo(SCHEDULE_TZ)).replace(tzinfo=None)
+    if datetime.combine(b.booking_date,b.booking_time)<=now:
+        raise HTTPException(422,"Запись уже началась. Используйте штатное расписание")
+    visit=await contiguous_visit_bookings(db,b,statuses=ACTIVE_BOOKING_STATUSES)
+    if len(visit)!=1 or visit[0].id!=b.id:
+        raise HTTPException(422,"Составной визит отменяется в штатном расписании")
+    result={"business_id":business_id,"old":_move_summary(b),
+        "new_status":"cancelled","expires_at":expires_at,"timezone":SCHEDULE_TZ}
+    fp=hmac.new(key.encode(),json.dumps({"actor":user_id,"operation":"cancel",
+        "preview":result,"client_id":b.client_id,"updated":b.updated_at.isoformat() if b.updated_at else None},
+        sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
+    return {**result,"fingerprint":fp}
+
+
+@router.post("/internal/studio/booking-cancel-preview")
+async def studio_cancel_preview(body: StudioCancelSelection,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    result=await _cancel_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+def _cancel_receipt(row):
+    return {"business_id":row.business_id,"request_id":row.request_id,
+            "booking_id":row.booking_id,"cancelled":True}
+
+
+@router.post("/internal/studio/booking-cancel-confirm")
+async def studio_cancel_confirm(body: StudioCancelCommit,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    from database.booking_safety import lock_resource_days
+    from sqlalchemy.exc import IntegrityError
+    from .admin import apply_admin_visit_status,notify_admin_status
+    from ..schemas import UpdateBookingStatusIn
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    await db.scalar(select(Business).where(Business.id==business_id).with_for_update()
+        .execution_options(populate_existing=True))
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    digest=hashlib.sha256(json.dumps(body.model_dump(mode="json"),sort_keys=True,
+        separators=(",",":")).encode()).hexdigest()
+    prior=await db.get(StudioBookingRequest,body.request_id)
+    if prior:
+        if (prior.business_id!=business_id or prior.actor_id!=user_id or prior.operation!="cancel"
+                or not hmac.compare_digest(prior.fingerprint,digest)):
+            raise HTTPException(409,"Квитанция не соответствует запросу")
+        return JSONResponse(_cancel_receipt(prior),headers={"Cache-Control":"private, no-store"})
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    choice=StudioCancelSelection(booking_id=body.booking_id)
+    b=await _move_booking(db,business_id,choice.booking_id,lock=True)
+    await lock_resource_days(db,b.employee_id,[b.booking_date])
+    preview=await _cancel_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at,b)
+    if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
+        raise HTTPException(409,"Запись изменилась. Подготовьте новую карточку")
+    data=UpdateBookingStatusIn(status="cancelled")
+    try:
+        visit,old_status=await apply_admin_visit_status(db,b,data,user_id)
+        if len(visit)!=1 or visit[0].id!=choice.booking_id:
+            await db.rollback()
+            raise HTTPException(409,"Состав визита изменился")
+        receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,
+            actor_id=user_id,fingerprint=digest,booking_id=b.id,operation="cancel")
+        db.add(receipt)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409,"Запись изменилась или запрос повторён") from exc
+    result=_cancel_receipt(receipt)
+    await notify_admin_status(db,visit,old_status,data,choice.booking_id)
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-cancel-result")
+async def studio_cancel_result(business_id: int,user_id: int,
+    request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    row=await db.get(StudioBookingRequest,request_id)
+    if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="cancel":
+        raise HTTPException(404,"Квитанция не найдена")
+    return JSONResponse(_cancel_receipt(row),headers={"Cache-Control":"private, no-store"})
