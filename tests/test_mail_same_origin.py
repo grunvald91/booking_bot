@@ -264,5 +264,52 @@ class StudioMailSearchTests(unittest.IsolatedAsyncioTestCase):
                     search.RUNNING.pop("a"*32, None)
 
 
+class StudioMailPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preparation_is_scoped_stale_safe_and_idempotent(self):
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+        }):
+            campaign_id = "a"*32
+            with owner_mail.db_open() as db:
+                initialize(db)
+                db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)",
+                           (campaign_id,"Campaign","a","a"))
+                db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,created_at) VALUES (?,?,?,?)",
+                           ("r",campaign_id,"secret@example.org","a"))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7, telegram_id=1)
+            preview = await review.studio_preparation_preview(campaign_id, 7, "k"*40, session)
+            self.assertEqual(preview["eligible"], 1)
+            self.assertNotIn("secret@example.org", str(preview))
+            request = review.StudioPreparationInput(request_id="b"*32, fingerprint=preview["fingerprint"])
+            with self.assertRaises(HTTPException) as denied:
+                await review.studio_prepare(request, campaign_id, 7, "wrong", session)
+            self.assertEqual(denied.exception.status_code, 403)
+            with owner_mail.db_open() as db:
+                db.execute("UPDATE campaign_recipient SET notes='changed' WHERE id='r'")
+            with self.assertRaises(HTTPException) as stale:
+                await review.studio_prepare(request, campaign_id, 7, "k"*40, session)
+            self.assertEqual(stale.exception.status_code, 409)
+            preview = await review.studio_preparation_preview(campaign_id, 7, "k"*40, session)
+            request = request.model_copy(update={"fingerprint": preview["fingerprint"]})
+            result = await review.studio_prepare(request, campaign_id, 7, "k"*40, session)
+            self.assertEqual(result["queued"], 1)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r'").fetchone()[0], "research_queued")
+                db.execute("UPDATE campaign_recipient SET status='draft_error' WHERE id='r'")
+            again = await review.studio_prepare(request, campaign_id, 7, "k"*40, session)
+            self.assertTrue(again["replayed"])
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r'").fetchone()[0], "draft_error")
+                self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (campaign_id,)).fetchone()[0], "draft")
+                db.execute("UPDATE campaign SET company_id='other' WHERE id=?", (campaign_id,))
+            with self.assertRaises(HTTPException) as foreign:
+                await review.studio_preparation_preview(campaign_id, 7, "k"*40, session)
+            self.assertEqual(foreign.exception.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()
