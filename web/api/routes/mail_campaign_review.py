@@ -1,16 +1,22 @@
 """Owner review and lifecycle actions for ServGo Mail campaigns."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from ..database import User, get_db
 
 from .mail_campaign_api import campaign
 from .mail_campaign_dispatch import sender_for_campaign
 from .mail_campaign_store import audit, initialize, utcnow
-from .owner_mail import db_open, mail_owner
+from .owner_mail import db_open, mail_owner, owner
 
 router = APIRouter(prefix="/owner-mail/api/campaigns", tags=["mail-reviews"])
 
@@ -40,13 +46,95 @@ def prepare(campaign_id: str, _=Depends(mail_owner)):
         row = campaign(db, campaign_id)
         if row["status"] not in ("draft", "paused"):
             raise HTTPException(409, "Приостановите кампанию для подготовки")
-        updated = db.execute(
-            "UPDATE campaign_recipient SET status='research_queued' "
-            "WHERE campaign_id=? AND status IN ('new','draft_error')",
-            (campaign_id,),
-        )
-        audit(db, campaign_id, "research_queued", info=str(updated.rowcount))
-        return {"queued": updated.rowcount}
+        return {"queued": _queue_preparation(db, campaign_id)}
+
+
+def _queue_preparation(db, campaign_id: str) -> int:
+    updated = db.execute(
+        "UPDATE campaign_recipient SET status='research_queued' "
+        "WHERE campaign_id=? AND status IN ('new','draft_error')", (campaign_id,))
+    audit(db, campaign_id, "research_queued", info=str(updated.rowcount))
+    return updated.rowcount
+
+
+async def _studio_owner(user_id, key, db):
+    from .studio_sso import _secret
+    if not hmac.compare_digest(key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403, "Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        raise HTTPException(403, "Нет доступа к Mail")
+
+
+def _studio_campaign(db, campaign_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", campaign_id):
+        raise HTTPException(422, "Неверная кампания")
+    row = campaign(db, campaign_id)
+    if row["company_id"] != "":
+        raise HTTPException(404, "Кампания ServGo не найдена")
+    return row
+
+
+def _preparation_snapshot(db, campaign_id):
+    row = _studio_campaign(db, campaign_id)
+    pending = db.execute(
+        "SELECT id,status,email,company,website,notes FROM campaign_recipient "
+        "WHERE campaign_id=? AND status IN ('new','draft_error') ORDER BY id",
+        (campaign_id,)).fetchall()
+    # Bind approval to the exact records and campaign brief, not just a count.
+    fingerprint = hashlib.sha256(json.dumps(
+        [campaign_id, row["status"], row["name"], row["objective"], row["company_brief"],
+         [list(item) for item in pending]], ensure_ascii=False,
+        separators=(",", ":")).encode()).hexdigest()
+    return {"campaign_id": campaign_id, "name": row["name"], "status": row["status"],
+            "eligible": len(pending), "fingerprint": fingerprint}
+
+
+class StudioPreparationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.get("/internal/studio/preparation")
+async def studio_preparation_preview(campaign_id: str, user_id: int,
+                                    x_studio_key: str = Header(default=""),
+                                    session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN")
+        return _preparation_snapshot(db, campaign_id)
+
+
+@router.post("/internal/studio/preparation")
+async def studio_prepare(data: StudioPreparationInput, campaign_id: str, user_id: int,
+                         x_studio_key: str = Header(default=""),
+                         session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        _studio_campaign(db, campaign_id)
+        # Durable receipt in existing event storage. Never requeue on replay,
+        # even if a worker has since produced an error or a ready draft.
+        previous = db.execute(
+            "SELECT campaign_id, info FROM campaign_event WHERE event='studio_prepare' AND recipient_id=?",
+            (data.request_id,)).fetchone()
+        if previous:
+            receipt = json.loads(previous["info"])
+            if previous["campaign_id"] != campaign_id or receipt["fingerprint"] != data.fingerprint:
+                raise HTTPException(409, "Ключ уже использован для другого поручения")
+            return {"campaign_id": campaign_id, "queued": receipt["queued"], "replayed": True}
+        preview = _preparation_snapshot(db, campaign_id)
+        if (preview["status"] not in ("draft", "paused")
+                or not 1 <= preview["eligible"] <= 25
+                or preview["fingerprint"] != data.fingerprint):
+            raise HTTPException(409, "Список или состояние изменились; требуется новое подтверждение")
+        queued = _queue_preparation(db, campaign_id)
+        audit(db, campaign_id, "studio_prepare", data.request_id,
+              json.dumps({"fingerprint": data.fingerprint, "queued": queued}, separators=(",", ":")))
+        return {"campaign_id": campaign_id, "queued": queued, "replayed": False}
 
 
 @router.patch("/{campaign_id}/recipients/{recipient_id}")
