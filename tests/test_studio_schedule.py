@@ -447,5 +447,41 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
 
 
+    async def test_review_move_cancel_refuse_started_and_financial_visits(self):
+        params={"business_id":self.business_id,"user_id":self.owner_id}
+        headers={"X-Studio-Key":KEY}
+        async with self.sessions() as db:
+            b=await db.scalar(select(Booking).where(Booking.business_id==self.business_id,
+                Booking.booking_date==self.day,Booking.status=="confirmed"))
+            bid=b.id
+            b.price_requires_confirmation=True
+            await db.commit()
+        move={"booking_id":bid,"resource_id":self.master_id,"day":self.day.isoformat(),"time":"13:00"}
+        cancel={"booking_id":bid}
+        def post(op,body):
+            return self.client.post("/internal/studio/"+op,params=params,headers=headers,json=body)
+        for field,value in (("price_requires_confirmation",True),("prepayment_confirmed_at",datetime(2026,1,1)),
+                            ("prepayment_requested_at",datetime(2026,1,1))):
+            async with self.sessions() as db:
+                b=await db.get(Booking,bid)
+                setattr(b,field,value)
+                await db.commit()
+            self.assertEqual(post("booking-move-preview",move).status_code,422,field)
+            self.assertEqual(post("booking-cancel-preview",cancel).status_code,422,field)
+            async with self.sessions() as db:
+                setattr(await db.get(Booking,bid),field,False if field=="price_requires_confirmation" else None)
+                await db.commit()
+        async with self.sessions() as db:
+            b=await db.get(Booking,bid)
+            b.booking_date=self.today
+            b.booking_time=time(0,0)
+            await db.commit()
+        self.assertEqual(post("booking-move-preview",move).status_code,422)
+        self.assertEqual(post("booking-cancel-preview",cancel).status_code,422)
+        listing=self.client.get("/internal/studio/booking-move-list",
+            params={**params,"booking_id":bid,"day":self.day.isoformat()},headers=headers)
+        self.assertEqual(listing.status_code,422)
+
+
 if __name__ == '__main__':
     unittest.main()
