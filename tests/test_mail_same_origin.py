@@ -356,7 +356,29 @@ class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r1'").fetchone()[0],"review")
                 self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r2'").fetchone()[0],"approved")
                 self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (cid,)).fetchone()[0],"draft")
+            fresh = json.loads((await review.studio_preparation_drafts(cid,rid,7,"k"*40,session)).body)
+            approval = review.StudioDraftApproval(recipient_id="r1",revision=fresh["drafts"][0]["revision"])
+            with self.assertRaises(HTTPException) as stale_approval:
+                await review.studio_preparation_draft_approve(
+                    approval.model_copy(update={"revision":edit.revision}),cid,rid,7,"k"*40,session)
+            self.assertEqual(stale_approval.exception.status_code,409)
+            with self.assertRaises(HTTPException) as foreign_approval:
+                await review.studio_preparation_draft_approve(
+                    approval.model_copy(update={"recipient_id":"r2"}),cid,rid,7,"k"*40,session)
+            self.assertEqual(foreign_approval.exception.status_code,404)
+            result = await review.studio_preparation_draft_approve(approval,cid,rid,7,"k"*40,session)
+            self.assertEqual(json.loads(result.body),{"approved":True,"status":"approved"})
+            with self.assertRaises(HTTPException) as repeated:
+                await review.studio_preparation_draft_approve(approval,cid,rid,7,"k"*40,session)
+            self.assertEqual(repeated.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (cid,)).fetchone()[0],"draft")
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r1'").fetchone()[0],"approved")
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='approved' AND recipient_id='r1'").fetchone()[0],1)
             session.get.return_value = mock.Mock(id=8, telegram_id=1)
+            with self.assertRaises(HTTPException) as forbidden_approval:
+                await review.studio_preparation_draft_approve(approval,cid,rid,8,"k"*40,session)
+            self.assertEqual(forbidden_approval.exception.status_code,403)
             with self.assertRaises(HTTPException) as denied:
                 await review.studio_preparation_drafts(cid,rid,8,"k"*40,session)
             self.assertEqual(denied.exception.status_code,403)
