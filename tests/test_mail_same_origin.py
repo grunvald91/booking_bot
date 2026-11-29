@@ -317,5 +317,50 @@ class StudioMailPreparationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(foreign.exception.status_code, 404)
 
 
+class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_draft_cohort_edit_rejects_stale_and_revokes_approval(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize, audit
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+        }):
+            cid, rid = "a"*32, "b"*32
+            with owner_mail.db_open() as db:
+                initialize(db)
+                db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)", (cid,"Test","a","a"))
+                for item in ("r1","r2"):
+                    db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,company,status,subject,body,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                               (item,cid,item+"@example.org","Company","approved","Old subject","Original draft text long enough for validation","a"))
+                audit(db,cid,"studio_prepare",rid,'{"queued":1}')
+                audit(db,cid,"studio_prepare_recipient","r1",rid)
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7, telegram_id=1)
+            response = await review.studio_preparation_drafts(cid,rid,7,"k"*40,session)
+            data = json.loads(response.body)
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            self.assertEqual([r["id"] for r in data["drafts"]], ["r1"])
+            self.assertNotIn("@example.org", str(data))
+            edit = review.StudioDraftEdit(recipient_id="r1", revision=data["drafts"][0]["revision"],
+                                         subject="New subject",body="Updated draft content long enough for validation")
+            with self.assertRaises(HTTPException) as foreign:
+                await review.studio_preparation_draft_edit(edit.model_copy(update={"recipient_id":"r2"}),cid,rid,7,"k"*40,session)
+            self.assertEqual(foreign.exception.status_code,404)
+            saved = await review.studio_preparation_draft_edit(edit,cid,rid,7,"k"*40,session)
+            self.assertEqual(json.loads(saved.body)["status"],"review")
+            with self.assertRaises(HTTPException) as stale:
+                await review.studio_preparation_draft_edit(edit,cid,rid,7,"k"*40,session)
+            self.assertEqual(stale.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r1'").fetchone()[0],"review")
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r2'").fetchone()[0],"approved")
+                self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (cid,)).fetchone()[0],"draft")
+            session.get.return_value = mock.Mock(id=8, telegram_id=1)
+            with self.assertRaises(HTTPException) as denied:
+                await review.studio_preparation_drafts(cid,rid,8,"k"*40,session)
+            self.assertEqual(denied.exception.status_code,403)
+
+
 if __name__ == "__main__":
     unittest.main()
