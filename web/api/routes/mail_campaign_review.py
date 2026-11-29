@@ -44,6 +44,7 @@ class ReplyTag(BaseModel):
 def prepare(campaign_id: str, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         row = campaign(db, campaign_id)
         if row["status"] not in ("draft", "paused"):
             raise HTTPException(409, "Приостановите кампанию для подготовки")
@@ -281,6 +282,7 @@ def edit_message(campaign_id: str, recipient_id: str, data: EditedMessage,
         raise HTTPException(422, "Недопустимая тема")
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         row = campaign(db, campaign_id)
         if row["status"] not in ("draft", "paused"):
             raise HTTPException(409, "Приостановите кампанию для редактирования")
@@ -575,6 +577,7 @@ def pause(campaign_id: str, _=Depends(mail_owner)):
 def finish(campaign_id: str, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         c = campaign(db, campaign_id)
         if c["status"] not in ("draft", "running", "paused"):
             raise HTTPException(409, "Кампания уже закрыта")
@@ -588,6 +591,7 @@ def finish(campaign_id: str, _=Depends(mail_owner)):
 def exclude(campaign_id: str, recipient_id: str, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         item = db.execute(
             "SELECT email FROM campaign_recipient WHERE campaign_id=? AND id=?",
             (campaign_id, recipient_id),
@@ -599,7 +603,7 @@ def exclude(campaign_id: str, recipient_id: str, _=Depends(mail_owner)):
         db.execute(
             "UPDATE campaign_recipient SET status='excluded' "
             "WHERE email=? AND status IN "
-            "('new','research_queued','draft_error','review','approved')",
+            "('new','research_queued','researching','draft_error','review','approved')",
             (item["email"],),
         )
         audit(db, campaign_id, "excluded", recipient_id)
