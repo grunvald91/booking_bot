@@ -28,7 +28,9 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .mail_campaign_api import RecipientInput, RecipientList, add_recipients
+from .mail_campaign_api import (CampaignInput, RecipientInput, RecipientList,
+                                add_recipients_in_db, create_campaign_in_db)
+from .mail_campaign_store import audit
 from .mail_campaign_store import initialize as init_campaigns, utcnow
 from .mail_campaign_research import SERVGO, sender_company
 from .owner_mail import ADDRESS, db_open, hub, mail_owner, owner, research_public_site, studio_get
@@ -908,11 +910,147 @@ def review_hit(job_id: str, firm_id: str, data: HitReview, _=Depends(mail_owner)
         return _view(db, job_id)
 
 
+def _recipient_from_hit(row):
+    facts = [row["rubrics"], row["address"]]
+    if row["phones"]:
+        facts.append("тел. " + row["phones"])
+    if row["rating"] is not None:
+        facts.append(f"рейтинг ({row['source']}) {row['rating']}")
+    return RecipientInput(email=row["email"], company=row["name"][:160],
+                          website=row["website"][:500],
+                          notes=(row["source"] + ": " + "; ".join(x for x in facts if x))[:2500])
+
+
+class StudioCampaignInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=3, max_length=160)
+    objective: str = Field(min_length=3, max_length=800)
+
+
+class StudioCampaignCommit(StudioCampaignInput):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _studio_import_job(db, job_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(422, "Неверный поиск")
+    job = db.execute("SELECT * FROM search_job WHERE id=? AND company_id=''", (job_id,)).fetchone()
+    if job is None:
+        raise HTTPException(404, "Поиск ServGo не найден")
+    return job
+
+
+def _studio_import_snapshot(db, job_id, name, objective):
+    job = _studio_import_job(db, job_id)
+    if job["status"] != "done":
+        raise HTTPException(409, "Дождитесь завершения поиска")
+    rows = db.execute("""
+        SELECT h.* FROM search_hit h
+        WHERE h.job_id=? AND h.fit=1 AND h.email!='' AND h.imported=0
+        AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(h.email)))
+        ORDER BY h.firm_id LIMIT 26
+    """, (job_id,)).fetchall()
+    if not 1 <= len(rows) <= 25:
+        raise HTTPException(409, "Нужно от 1 до 25 подходящих неимпортированных организаций с почтой")
+    fingerprint = hashlib.sha256(json.dumps(
+        [job_id, job["status"], job["company_brief"], name, objective,
+         [dict(row) for row in rows]], ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode()).hexdigest()
+    return rows, fingerprint
+
+
+@router.get("/internal/studio/campaign-preview")
+async def studio_campaign_preview(job_id: str, name: str, objective: str, user_id: int,
+                                  x_studio_key: str = Header(default=""),
+                                  session: AsyncSession = Depends(get_db)):
+    from .mail_campaign_review import _studio_owner
+    await _studio_owner(user_id, x_studio_key, session)
+    try:
+        data = StudioCampaignInput(name=name, objective=objective)
+    except ValueError:
+        raise HTTPException(422, "Проверьте название и цель кампании") from None
+    with db_open() as db:
+        initialize(db)
+        init_campaigns(db)
+        db.execute("BEGIN")
+        rows, fingerprint = _studio_import_snapshot(db, job_id, data.name, data.objective)
+        return {"job_id": job_id, "selected": len(rows), "fingerprint": fingerprint,
+                "organizations": [row["name"][:160] for row in rows]}
+
+
+def _studio_import_receipt(db, job_id, campaign_id):
+    row = db.execute(
+        "SELECT e.info FROM campaign_event e JOIN campaign c ON c.id=e.campaign_id "
+        "WHERE e.campaign_id=? AND e.recipient_id=? AND e.event='studio_search_import' AND c.company_id=''",
+        (campaign_id, job_id)).fetchone()
+    return json.loads(row["info"]) if row else None
+
+
+@router.post("/internal/studio/campaign-create")
+async def studio_campaign_create(data: StudioCampaignCommit, job_id: str, user_id: int,
+                                  x_studio_key: str = Header(default=""),
+                                  session: AsyncSession = Depends(get_db)):
+    from .mail_campaign_review import _studio_owner
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        init_campaigns(db)
+        db.execute("BEGIN IMMEDIATE")
+        job = _studio_import_job(db, job_id)
+        existing = _studio_import_receipt(db, job_id, data.request_id)
+        if existing is not None:
+            if existing["fingerprint"] != data.fingerprint:
+                raise HTTPException(409, "Ключ уже использован для другого поручения")
+            return {"campaign_id": data.request_id, "job_id": job_id, **existing}
+        if db.execute("SELECT 1 FROM campaign WHERE id=?", (data.request_id,)).fetchone():
+            raise HTTPException(409, "Ключ уже использован")
+        rows, fingerprint = _studio_import_snapshot(db, job_id, data.name, data.objective)
+        if fingerprint != data.fingerprint:
+            raise HTTPException(409, "Результаты изменились; требуется новое подтверждение")
+        create_campaign_in_db(db, data.request_id, CampaignInput(name=data.name, objective=data.objective))
+        db.execute("UPDATE campaign SET company_brief=? WHERE id=?",
+                   (job["company_brief"], data.request_id))
+        recipients = RecipientList(recipients=[_recipient_from_hit(row) for row in rows])
+        totals = add_recipients_in_db(db, data.request_id, recipients)
+        if not totals["added"]:
+            raise HTTPException(409, "Нет адресатов, прошедших проверку импорта")
+        db.executemany(
+            "UPDATE search_hit SET imported=1 WHERE job_id=? AND firm_id=? "
+            "AND LOWER(TRIM(email)) IN (SELECT email FROM campaign_recipient WHERE campaign_id=?)",
+            [(job_id, row["firm_id"], data.request_id) for row in rows])
+        receipt = {"fingerprint": fingerprint, "selected": len(rows), **totals}
+        audit(db, data.request_id, "studio_search_import", job_id,
+              json.dumps(receipt, separators=(",", ":")))
+        return {"campaign_id": data.request_id, "job_id": job_id, **receipt}
+
+
+@router.get("/internal/studio/campaign-result")
+async def studio_campaign_result(job_id: str, campaign_id: str, user_id: int,
+                                  x_studio_key: str = Header(default=""),
+                                  session: AsyncSession = Depends(get_db)):
+    from .mail_campaign_review import _studio_owner
+    await _studio_owner(user_id, x_studio_key, session)
+    if not re.fullmatch(r"[0-9a-f]{32}", campaign_id):
+        raise HTTPException(422, "Неверная кампания")
+    with db_open() as db:
+        initialize(db)
+        init_campaigns(db)
+        db.execute("BEGIN")
+        _studio_import_job(db, job_id)
+        receipt = _studio_import_receipt(db, job_id, campaign_id)
+        if receipt is None:
+            return {"found": False}
+        return {"found": True, "job_id": job_id, "campaign_id": campaign_id,
+                **{k: v for k, v in receipt.items() if k != "fingerprint"}}
+
+
 @router.post("/{job_id}/to-campaign")
 def to_campaign(job_id: str, data: ToCampaign, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
         init_campaigns(db)
+        db.execute("BEGIN IMMEDIATE")
         job = db.execute("SELECT company_id,company_name,company_brief FROM search_job WHERE id=?",
                          (job_id,)).fetchone()
         if job is None:
@@ -941,30 +1079,20 @@ def to_campaign(job_id: str, data: ToCampaign, _=Depends(mail_owner)):
             filters += " AND firm_id IN (" + ",".join("?" for _ in data.firm_ids) + ")"
             args.extend(data.firm_ids)
         rows = db.execute(filters, args).fetchall()
-    recipients = []
-    for row in rows:
-        facts = [row["rubrics"], row["address"]]
-        if row["phones"]:
-            facts.append("тел. " + row["phones"])
-        if row["rating"] is not None:
-            facts.append(f"рейтинг в 2ГИС {row['rating']}")
-        recipients.append(RecipientInput(email=row["email"], company=row["name"][:160], website=row["website"][:500],
-                                         notes=(row["source"] + ": " + "; ".join(x for x in facts if x))[:2500]))
-    totals = {"added": 0, "duplicates": 0, "invalid": 0, "excluded": 0}
-    if not recipients:
-        return {"selected": 0, **totals}
-    for start_at in range(0, len(recipients), 1000):
-        outcome = add_recipients(data.campaign_id, RecipientList(recipients=recipients[start_at:start_at + 1000]), None)
-        for key in totals:
-            totals[key] += outcome[key]
-    with db_open() as db:
-        initialize(db)
+        totals = {"added": 0, "duplicates": 0, "invalid": 0, "excluded": 0}
+        recipients = [_recipient_from_hit(row) for row in rows]
+        if not recipients:
+            return {"selected": 0, **totals}
+        for start_at in range(0, len(recipients), 1000):
+            outcome = add_recipients_in_db(db, data.campaign_id,
+                RecipientList(recipients=recipients[start_at:start_at + 1000]))
+            for key in totals:
+                totals[key] += outcome[key]
         if totals["added"] and campaign_company is None:
-            # The campaign's letters now speak for this company.
             db.execute("UPDATE campaign SET company_id=?,company_brief=? WHERE id=? AND company_brief=''",
                        (job["company_id"], job["company_brief"], data.campaign_id))
         db.executemany(
             "UPDATE search_hit SET imported=1 WHERE job_id=? AND firm_id=? "
-            "AND LOWER(email) IN (SELECT email FROM campaign_recipient WHERE campaign_id=?)",
+            "AND LOWER(TRIM(email)) IN (SELECT email FROM campaign_recipient WHERE campaign_id=?)",
             [(job_id, row["firm_id"], data.campaign_id) for row in rows])
-    return {"selected": len(rows), **totals}
+        return {"selected": len(rows), **totals}
