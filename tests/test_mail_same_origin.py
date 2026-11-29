@@ -488,6 +488,66 @@ class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],0)
 
 
+    async def test_studio_pause_resume_and_status_keep_terminal_recipients(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize, put_setting, AUTOMATION_KEY, audit
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+            "SERVGO_MAIL_FROM": "sender@example.org",
+        }):
+            cid = "a"*32
+            schedule = "2027-01-01T10:00:00+00:00"
+            with owner_mail.db_open() as db:
+                initialize(db)
+                put_setting(db,AUTOMATION_KEY,"on")
+                db.execute("INSERT INTO campaign(id,name,status,created_at,updated_at,not_before) VALUES (?,?,?,?,?,?)",
+                           (cid,"Test","running","a","a",schedule))
+                audit(db,cid,"launched")
+                for i,state in enumerate(("approved","accepted","unknown","rejected","sending")):
+                    db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,status,subject,body,created_at) VALUES (?,?,?,?,?,?,?)",
+                               (str(i),cid,str(i)+"@example.org",state,"Subject","Body","a"))
+                db.execute("UPDATE campaign_recipient SET accepted_at='a',reply_at='b',reply_status='interested' WHERE id='1'")
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            async def status():
+                return json.loads((await review.studio_campaign_status(cid,7,"k"*40,session)).body)
+            async def preview():
+                return json.loads((await review.studio_launch_preview(cid,7,"k"*40,session)).body)
+            initial = await status()
+            self.assertEqual(initial["status_counts"],{"approved":1,"accepted":1,"unknown":1,"rejected":1,"sending":1})
+            self.assertEqual((initial["smtp_accepted"],initial["replies"],initial["interested"]),(1,1,1))
+            self.assertNotIn("@example.org",str(initial))
+            pause = review.StudioPauseInput(revision=initial["revision"])
+            session.get.return_value = mock.Mock(id=8,telegram_id=1)
+            with self.assertRaises(HTTPException) as forbidden:
+                await review.studio_campaign_pause(pause,cid,8,"k"*40,session)
+            self.assertEqual(forbidden.exception.status_code,403)
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            self.assertEqual(await review.studio_campaign_pause(pause,cid,7,"k"*40,session),
+                             {"campaign_id":cid,"status":"paused"})
+            self.assertFalse((await preview())["eligible"])
+            with owner_mail.db_open() as db:
+                db.execute("UPDATE campaign_recipient SET status='unknown' WHERE id='4'")
+            ready = await preview()
+            self.assertTrue(ready["eligible"])
+            self.assertEqual(ready["approved"],1)
+            data = review.StudioLaunchInput(request_id="b"*32,fingerprint=ready["fingerprint"],legal_basis_confirmed=True)
+            result = await review.studio_launch(data,cid,7,"k"*40,session)
+            self.assertEqual(result["approved"],1)
+            self.assertEqual(await review.studio_launch(data,cid,7,"k"*40,session),result)
+            with self.assertRaises(HTTPException) as stale:
+                await review.studio_campaign_pause(pause,cid,7,"k"*40,session)
+            self.assertEqual(stale.exception.status_code,409)
+            final = await status()
+            self.assertEqual(final["status"],"running")
+            self.assertEqual(final["not_before"],schedule)
+            self.assertEqual(final["status_counts"],{"approved":1,"accepted":1,"unknown":2,"rejected":1})
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],0)
+
+
 class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
     async def test_atomic_import_stale_and_replay(self):
         from web.api.routes.mail_campaign_store import initialize
@@ -531,6 +591,87 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as denied:
                 await search.studio_campaign_result(jid,cid,8,"k"*40,session)
             self.assertEqual(denied.exception.status_code,403)
+
+
+    async def test_full_studio_mail_chain_with_mocked_ai_and_smtp(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes import mail_campaign_research as research
+        from web.api.routes import mail_campaign_dispatch as dispatch
+        from web.api.routes.mail_campaign_store import initialize, put_setting, AUTOMATION_KEY
+        from web.api.routes.mail_campaign_analytics import label_reply, ReplyLabel
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+            "SERVGO_MAIL_SESSION_SECRET": "s"*48, "SERVGO_MAIL_FROM": "sender@example.org",
+        }):
+            jid,cid,rid,lid = "a"*32,"b"*32,"c"*32,"d"*32
+            with owner_mail.db_open() as db:
+                search.initialize(db)
+                initialize(db)
+                put_setting(db,AUTOMATION_KEY,"on")
+                db.execute("INSERT INTO search_job(id,niche,city,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                           (jid,"salons","Sochi","done","a","a"))
+                for i in range(2):
+                    db.execute("INSERT INTO search_hit(job_id,firm_id,name,email,fit) VALUES (?,?,?,?,?)",
+                               (jid,str(i),"Company "+str(i),str(i)+"@example.org",1))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            imp = await search.studio_campaign_preview(jid,"Campaign","Offer",7,"k"*40,session)
+            created = await search.studio_campaign_create(search.StudioCampaignCommit(
+                name="Campaign",objective="Offer",request_id=cid,fingerprint=imp["fingerprint"]),jid,7,"k"*40,session)
+            self.assertEqual(created["added"],2)
+            pre = await review.studio_preparation_preview(cid,7,"k"*40,session)
+            queued = await review.studio_prepare(review.StudioPreparationInput(request_id=rid,
+                fingerprint=pre["fingerprint"]),cid,7,"k"*40,session)
+            self.assertEqual(queued["queued"],2)
+            draft = {"subject":"Subject","body":"A neutral and sufficiently long draft for this organization."}
+            with mock.patch.object(research,"research_public_site",return_value=""), mock.patch.object(
+                    research,"hub",new=mock.AsyncMock(side_effect=[draft,{"critical":False},draft,{"critical":False}])):
+                self.assertTrue(await research.prepare_one())
+                self.assertTrue(await research.prepare_one())
+                self.assertFalse(await research.prepare_one())
+            progress = await review.studio_preparation_progress(cid,rid,7,"k"*40,session)
+            self.assertEqual(progress["status_counts"],{"review":2})
+            drafts = json.loads((await review.studio_preparation_drafts(cid,rid,7,"k"*40,session)).body)["drafts"]
+            approval = review.StudioDraftBatchApproval(selections=[
+                review.StudioDraftApproval(recipient_id=r["id"],revision=r["revision"]) for r in drafts])
+            self.assertEqual(json.loads((await review.studio_preparation_drafts_approve(
+                approval,cid,rid,7,"k"*40,session)).body)["approved"],2)
+            self.assertIsNone(dispatch.reserve_send())
+            preview = json.loads((await review.studio_launch_preview(cid,7,"k"*40,session)).body)
+            self.assertTrue(preview["eligible"])
+            params = review.StudioLaunchInput(request_id=lid,fingerprint=preview["fingerprint"],legal_basis_confirmed=True)
+            self.assertEqual((await review.studio_launch(params,cid,7,"k"*40,session))["approved"],2)
+            with mock.patch.object(dispatch,"send_local_smtp") as smtp:
+                self.assertTrue(await dispatch.dispatch_one())
+                smtp.assert_called_once()
+            async def current():
+                return json.loads((await review.studio_campaign_status(cid,7,"k"*40,session)).body)
+            state = await current()
+            self.assertEqual(state["smtp_accepted"],1)
+            await review.studio_campaign_pause(review.StudioPauseInput(revision=state["revision"]),cid,7,"k"*40,session)
+            self.assertIsNone(dispatch.reserve_send())
+            resume = json.loads((await review.studio_launch_preview(cid,7,"k"*40,session)).body)
+            self.assertTrue(resume["eligible"])
+            self.assertEqual(resume["approved"],1)
+            await review.studio_launch(review.StudioLaunchInput(request_id="e"*32,
+                fingerprint=resume["fingerprint"],legal_basis_confirmed=True),cid,7,"k"*40,session)
+            with owner_mail.db_open() as db:
+                sent = db.execute("SELECT id FROM campaign_recipient WHERE status='accepted'").fetchone()[0]
+                # Simulate elapsed rate-limit interval without waiting or changing production configuration.
+                db.execute("UPDATE campaign_event SET occurred_at='2000-01-01T00:00:00+00:00' WHERE event='send_attempt'")
+            label_reply(cid,sent,ReplyLabel(status="interested"),None)
+            with mock.patch.object(dispatch,"send_local_smtp",side_effect=TimeoutError) as smtp:
+                self.assertTrue(await dispatch.dispatch_one())
+                smtp.assert_called_once()
+            self.assertIsNone(dispatch.reserve_send())
+            final = await current()
+            self.assertEqual(final["status_counts"],{"accepted":1,"unknown":1})
+            self.assertEqual((final["smtp_accepted"],final["replies"],final["interested"],final["delivery_unknown"]),(1,1,1,1))
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT count(DISTINCT recipient_id) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],2)
 
 
 if __name__ == "__main__":

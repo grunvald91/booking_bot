@@ -16,15 +16,18 @@ from .mail_campaign_store import (
 from .owner_mail import db_open
 
 
-def recover_stalled() -> int:
+def recover_stalled(*, worker_restart: bool = False) -> int:
     """A previously reserved SMTP message is never retried automatically."""
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        # The process lock is held before startup recovery: no earlier worker
+        # can still own a reservation, regardless of its age.
         stuck = db.execute("""
             SELECT id,campaign_id,status FROM campaign_recipient
-            WHERE status IN ('sending','researching') AND reserved_at<?
-        """, (cutoff,)).fetchall()
+            WHERE status IN ('sending','researching') AND (? OR reserved_at<?)
+        """, (worker_restart, cutoff)).fetchall()
         for row in stuck:
             next_status = "unknown" if row["status"] == "sending" else "draft_error"
             db.execute("UPDATE campaign_recipient SET status=? WHERE id=?",
@@ -59,7 +62,7 @@ async def loop() -> None:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("ServGo Mail worker already running")
-        recover_stalled()
+        recover_stalled(worker_restart=True)
         last_check = 0.0
         while True:
             did_work = False
