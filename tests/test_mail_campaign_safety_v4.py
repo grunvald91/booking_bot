@@ -70,3 +70,54 @@ def test_company_identity_requires_verified_configuration(mailenv):
     mapping[company]["verified"] = False
     mailenv.setenv("SERVGO_MAIL_COMPANY_SENDERS", json.dumps(mapping))
     assert sender_for_campaign(company) == ("", "")
+
+
+def test_send_reservation_rechecks_automation_and_pause(mailenv):
+    from web.api.routes.mail_campaign_dispatch import reserve_send
+    from web.api.routes.mail_campaign_review import pause
+    from web.api.routes.mail_campaign_store import put_setting, AUTOMATION_KEY
+    cid = approved_campaign()
+    launch(cid, CampaignLaunch(legal_basis_confirmed=True), None)
+    assert reserve_send() is None
+    with owner_mail.db_open() as db:
+        put_setting(db,AUTOMATION_KEY,"on")
+    pause(cid,None)
+    assert reserve_send() is None
+    launch(cid, CampaignLaunch(legal_basis_confirmed=True), None)
+    assert reserve_send() is not None
+    assert reserve_send() is None
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT status FROM campaign_recipient WHERE id='r1'").fetchone()[0] == "sending"
+        assert db.execute("SELECT count(*) FROM campaign_event WHERE event='send_attempt'").fetchone()[0] == 1
+
+
+def test_worker_restart_recovers_even_recent_reservations_without_resending(mailenv):
+    from web.api.routes.mail_campaign_dispatch import reserve_send
+    from web.api.routes.mail_campaign_worker import recover_stalled
+    from web.api.routes.mail_campaign_store import put_setting, AUTOMATION_KEY, utcnow
+    cid = approved_campaign()
+    launch(cid, CampaignLaunch(legal_basis_confirmed=True), None)
+    with owner_mail.db_open() as db:
+        put_setting(db,AUTOMATION_KEY,"on")
+        db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,status,created_at,reserved_at) VALUES (?,?,?,?,?,?)",
+                   ("r2",cid,"two@example.org","researching",utcnow(),utcnow()))
+    assert reserve_send() is not None
+    assert recover_stalled() == 0
+    assert recover_stalled(worker_restart=True) == 2
+    assert recover_stalled(worker_restart=True) == 0
+    assert reserve_send() is None
+    with owner_mail.db_open() as db:
+        assert {r["id"]:r["status"] for r in db.execute("SELECT id,status FROM campaign_recipient")} == {"r1":"unknown","r2":"draft_error"}
+
+
+def test_not_interested_excludes_all_pending_copies_including_research(mailenv):
+    from web.api.routes.mail_campaign_analytics import label_reply, ReplyLabel
+    cid = approved_campaign()
+    other = create_campaign(CampaignInput(name="Another campaign"), None)["id"]
+    with owner_mail.db_open() as db:
+        db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,status,created_at) VALUES (?,?,?,?,?)",
+                   ("r2",other,"one@example.org","researching","a"))
+    label_reply(cid,"r1",ReplyLabel(status="not_interested"),None)
+    with owner_mail.db_open() as db:
+        assert {r["status"] for r in db.execute("SELECT status FROM campaign_recipient")} == {"excluded"}
+        assert db.execute("SELECT count(*) FROM campaign_exclusions").fetchone()[0] == 1
