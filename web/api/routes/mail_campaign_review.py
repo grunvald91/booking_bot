@@ -16,7 +16,7 @@ from ..database import User, get_db
 
 from .mail_campaign_api import campaign
 from .mail_campaign_dispatch import sender_for_campaign
-from .mail_campaign_store import audit, initialize, utcnow
+from .mail_campaign_store import audit, automation_status, initialize, utcnow
 from .owner_mail import db_open, mail_owner, owner
 
 router = APIRouter(prefix="/owner-mail/api/campaigns", tags=["mail-reviews"])
@@ -380,35 +380,127 @@ def approve(campaign_id: str, selection: ReviewSelection, _=Depends(mail_owner))
     return {"approved": count}
 
 
-@router.post("/{campaign_id}/launch")
-def launch(campaign_id: str, details: CampaignLaunch, _=Depends(mail_owner)):
+def _launch_campaign(db, campaign_id, details):
     when = details.start_at
     if when and when.tzinfo is None:
         raise HTTPException(422, "Время должно включать часовой пояс")
     start_at = when.astimezone(timezone.utc).isoformat() if when else ""
     if not details.legal_basis_confirmed:
         raise HTTPException(422, "Подтвердите законное основание связи с выбранными адресатами")
+    c = campaign(db, campaign_id)
+    if c["status"] not in ("draft", "paused"):
+        raise HTTPException(409, "Кампания уже запущена или завершена")
+    if c["company_id"] and not sender_for_campaign(c["company_id"])[0]:
+        raise HTTPException(409, "Для этой организации не подтверждён адрес отправителя. "
+                            "Настройте SERVGO_MAIL_COMPANY_SENDERS на сервере")
+    approved = db.execute(
+        "SELECT count(*) FROM campaign_recipient WHERE campaign_id=? AND status='approved'",
+        (campaign_id,),).fetchone()[0]
+    if not approved:
+        raise HTTPException(409, "Нет согласованных писем")
+    db.execute("UPDATE campaign SET status='running',not_before=?,updated_at=? WHERE id=?",
+               (start_at, utcnow(), campaign_id))
+    audit(db, campaign_id, "legal_basis_confirmed_by_owner")
+    audit(db, campaign_id, "launched", info=start_at)
+    return {"status": "running", "approved": approved}
+
+
+def _studio_launch_snapshot(db, campaign_id):
+    c = _studio_campaign(db, campaign_id)
+    rows = db.execute("""
+        SELECT r.id,r.email,r.company,r.subject,r.body,r.status,
+               EXISTS(SELECT 1 FROM campaign_exclusions x WHERE x.email=r.email) AS blocked
+        FROM campaign_recipient r WHERE r.campaign_id=? ORDER BY r.id
+    """, (campaign_id,)).fetchall()
+    approved = [r for r in rows if r["status"] == "approved"]
+    sender, _ = sender_for_campaign(c["company_id"])
+    automation = automation_status(db)
+    eligible = (c["status"] == "draft" and 1 <= len(approved) <= 25
+                and all(r["status"] in ("approved", "excluded") for r in rows)
+                and all(not r["blocked"] and r["subject"] and r["body"] for r in approved)
+                and bool(sender) and automation["enabled"])
+    fingerprint = hashlib.sha256(json.dumps(
+        [campaign_id,c["status"],c["name"],c["objective"],c["updated_at"],
+         c["min_interval_seconds"],sender,automation["enabled"],[list(r) for r in rows]],
+        ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    return {"campaign_id": campaign_id, "name": c["name"][:160], "status": c["status"],
+            "approved": len(approved), "eligible": bool(eligible), "sender": sender,
+            "automation_enabled": automation["enabled"], "worker_alive": automation["worker_alive"],
+            "fingerprint": fingerprint,
+            "recipients": [{"company":r["company"][:160],"email":r["email"],"subject":r["subject"]}
+                           for r in approved[:25]]}
+
+
+class StudioLaunchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    legal_basis_confirmed: Literal[True]
+
+
+@router.get("/internal/studio/launch-preview")
+async def studio_launch_preview(campaign_id: str, user_id: int,
+                                x_studio_key: str = Header(default=""),
+                                session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
     with db_open() as db:
         initialize(db)
-        c = campaign(db, campaign_id)
-        if c["status"] not in ("draft", "paused"):
-            raise HTTPException(409, "Кампания уже запущена или завершена")
-        if c["company_id"] and not sender_for_campaign(c["company_id"])[0]:
-            raise HTTPException(409, "Для этой организации не подтверждён адрес отправителя. "
-                                "Настройте SERVGO_MAIL_COMPANY_SENDERS на сервере")
-        approved = db.execute(
-            "SELECT count(*) FROM campaign_recipient "
-            "WHERE campaign_id=? AND status='approved'", (campaign_id,),
-        ).fetchone()[0]
-        if not approved:
-            raise HTTPException(409, "Нет согласованных писем")
-        db.execute(
-            "UPDATE campaign SET status='running',not_before=?,updated_at=? WHERE id=?",
-            (start_at, utcnow(), campaign_id),
-        )
-        audit(db, campaign_id, "legal_basis_confirmed_by_owner")
-        audit(db, campaign_id, "launched", info=start_at)
-    return {"status": "running", "approved": approved}
+        db.execute("BEGIN")
+        result = _studio_launch_snapshot(db, campaign_id)
+        return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+@router.post("/internal/studio/launch")
+async def studio_launch(data: StudioLaunchInput, campaign_id: str, user_id: int,
+                        x_studio_key: str = Header(default=""),
+                        session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        _studio_campaign(db, campaign_id)
+        previous = db.execute(
+            "SELECT campaign_id,info FROM campaign_event WHERE event='studio_launch' AND recipient_id=?",
+            (data.request_id,)).fetchone()
+        if previous:
+            receipt = json.loads(previous["info"])
+            if previous["campaign_id"] != campaign_id or receipt["fingerprint"] != data.fingerprint:
+                raise HTTPException(409,"Ключ уже использован для другого поручения")
+            return {"campaign_id":campaign_id,"request_id":data.request_id,"approved":receipt["approved"],"launched":True}
+        preview = _studio_launch_snapshot(db,campaign_id)
+        if not preview["eligible"] or not hmac.compare_digest(preview["fingerprint"],data.fingerprint):
+            raise HTTPException(409,"Состав, отправитель или состояние изменились; требуется новое подтверждение")
+        result = _launch_campaign(db,campaign_id,CampaignLaunch(legal_basis_confirmed=True))
+        audit(db,campaign_id,"studio_launch",data.request_id,
+              json.dumps({"fingerprint":data.fingerprint,"approved":result["approved"]},separators=(",",":")))
+        return {"campaign_id":campaign_id,"request_id":data.request_id,"approved":result["approved"],"launched":True}
+
+
+@router.get("/internal/studio/launch-result")
+async def studio_launch_result(campaign_id: str, request_id: str, user_id: int,
+                               x_studio_key: str = Header(default=""),
+                               session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    if not re.fullmatch(r"[0-9a-f]{32}",request_id):
+        raise HTTPException(422,"Неверное поручение")
+    with db_open() as db:
+        initialize(db)
+        _studio_campaign(db,campaign_id)
+        previous = db.execute(
+            "SELECT info FROM campaign_event WHERE campaign_id=? AND event='studio_launch' AND recipient_id=?",
+            (campaign_id,request_id)).fetchone()
+        if not previous:
+            return {"found":False,"campaign_id":campaign_id,"request_id":request_id}
+        return {"found":True,"campaign_id":campaign_id,"request_id":request_id,
+                "approved":json.loads(previous["info"])["approved"],"launched":True}
+
+
+@router.post("/{campaign_id}/launch")
+def launch(campaign_id: str, details: CampaignLaunch, _=Depends(mail_owner)):
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        return _launch_campaign(db,campaign_id,details)
 
 
 @router.post("/{campaign_id}/pause")

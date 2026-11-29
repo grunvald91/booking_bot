@@ -436,6 +436,58 @@ class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (cid,)).fetchone()[0],"draft")
 
 
+    async def test_studio_launch_snapshot_and_receipt(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize, put_setting, AUTOMATION_KEY
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+            "SERVGO_MAIL_FROM": "sender@example.org",
+        }):
+            cid, rid = "a"*32, "b"*32
+            with owner_mail.db_open() as db:
+                initialize(db)
+                put_setting(db,AUTOMATION_KEY,"on")
+                db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)",(cid,"Test","a","a"))
+                db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,company,status,subject,body,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                           ("r1",cid,"client@example.org","Company","approved","Subject","Original body","a"))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            async def preview():
+                return json.loads((await review.studio_launch_preview(cid,7,"k"*40,session)).body)
+            initial = await preview()
+            self.assertTrue(initial["eligible"])
+            self.assertEqual(initial["recipients"],[{"company":"Company","email":"client@example.org","subject":"Subject"}])
+            self.assertNotIn("Original body",str(initial))
+            data = review.StudioLaunchInput(request_id=rid,fingerprint=initial["fingerprint"],legal_basis_confirmed=True)
+            with owner_mail.db_open() as db:
+                db.execute("UPDATE campaign_recipient SET subject='Changed' WHERE id='r1'")
+            with self.assertRaises(HTTPException) as stale:
+                await review.studio_launch(data,cid,7,"k"*40,session)
+            self.assertEqual(stale.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM campaign").fetchone()[0],"draft")
+            fresh = await preview()
+            data = data.model_copy(update={"fingerprint":fresh["fingerprint"]})
+            session.get.return_value = mock.Mock(id=8,telegram_id=1)
+            with self.assertRaises(HTTPException) as forbidden:
+                await review.studio_launch(data,cid,8,"k"*40,session)
+            self.assertEqual(forbidden.exception.status_code,403)
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            result = await review.studio_launch(data,cid,7,"k"*40,session)
+            self.assertEqual(result,{"campaign_id":cid,"request_id":rid,"approved":1,"launched":True})
+            self.assertEqual(await review.studio_launch(data,cid,7,"k"*40,session),result)
+            self.assertEqual(await review.studio_launch_result(cid,rid,7,"k"*40,session),{"found":True,**result})
+            with self.assertRaises(HTTPException) as duplicate:
+                await review.studio_launch(data.model_copy(update={"request_id":"c"*32}),cid,7,"k"*40,session)
+            self.assertEqual(duplicate.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='launched'").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT status FROM campaign_recipient").fetchone()[0],"approved")
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],0)
+
+
 class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
     async def test_atomic_import_stale_and_replay(self):
         from web.api.routes.mail_campaign_store import initialize
