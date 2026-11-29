@@ -75,7 +75,7 @@ def _studio_campaign(db, campaign_id):
     return row
 
 
-def _preparation_snapshot(db, campaign_id):
+def _preparation_snapshot(db, campaign_id, *, include_ids=False):
     row = _studio_campaign(db, campaign_id)
     pending = db.execute(
         "SELECT id,status,email,company,website,notes FROM campaign_recipient "
@@ -86,8 +86,11 @@ def _preparation_snapshot(db, campaign_id):
         [campaign_id, row["status"], row["name"], row["objective"], row["company_brief"],
          [list(item) for item in pending]], ensure_ascii=False,
         separators=(",", ":")).encode()).hexdigest()
-    return {"campaign_id": campaign_id, "name": row["name"], "status": row["status"],
-            "eligible": len(pending), "fingerprint": fingerprint}
+    result = {"campaign_id": campaign_id, "name": row["name"], "status": row["status"],
+              "eligible": len(pending), "fingerprint": fingerprint}
+    if include_ids:
+        result["recipient_ids"] = [item["id"] for item in pending]
+    return result
 
 
 class StudioPreparationInput(BaseModel):
@@ -126,15 +129,66 @@ async def studio_prepare(data: StudioPreparationInput, campaign_id: str, user_id
             if previous["campaign_id"] != campaign_id or receipt["fingerprint"] != data.fingerprint:
                 raise HTTPException(409, "Ключ уже использован для другого поручения")
             return {"campaign_id": campaign_id, "queued": receipt["queued"], "replayed": True}
-        preview = _preparation_snapshot(db, campaign_id)
+        preview = _preparation_snapshot(db, campaign_id, include_ids=True)
         if (preview["status"] not in ("draft", "paused")
                 or not 1 <= preview["eligible"] <= 25
                 or preview["fingerprint"] != data.fingerprint):
             raise HTTPException(409, "Список или состояние изменились; требуется новое подтверждение")
         queued = _queue_preparation(db, campaign_id)
+        if queued != len(preview["recipient_ids"]):
+            raise HTTPException(409, "Список изменился; требуется новое подтверждение")
+        for recipient_id in preview["recipient_ids"]:
+            audit(db, campaign_id, "studio_prepare_recipient", recipient_id, data.request_id)
         audit(db, campaign_id, "studio_prepare", data.request_id,
               json.dumps({"fingerprint": data.fingerprint, "queued": queued}, separators=(",", ":")))
         return {"campaign_id": campaign_id, "queued": queued, "replayed": False}
+
+
+@router.get("/internal/studio/preparation-progress")
+async def studio_preparation_progress(campaign_id: str, request_id: str, user_id: int,
+                                     x_studio_key: str = Header(default=""),
+                                     session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise HTTPException(422, "Неверное поручение")
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN")
+        _studio_campaign(db, campaign_id)
+        receipt = db.execute(
+            "SELECT info FROM campaign_event WHERE campaign_id=? AND event='studio_prepare' AND recipient_id=?",
+            (campaign_id, request_id)).fetchone()
+        if receipt is None:
+            return {"found": False}
+        queued = json.loads(receipt["info"])["queued"]
+        rows = db.execute("""
+            SELECT r.status, COUNT(*) AS total FROM campaign_event e
+            LEFT JOIN campaign_recipient r ON r.id=e.recipient_id AND r.campaign_id=e.campaign_id
+            WHERE e.campaign_id=? AND e.event='studio_prepare_recipient' AND e.info=?
+            GROUP BY r.status
+        """, (campaign_id, request_id)).fetchall()
+        counts = {row["status"] or "missing": row["total"] for row in rows}
+        if sum(counts.values()) != queued:
+            raise HTTPException(409, "Неполная запись поручения")
+        return {"found": True, "campaign_id": campaign_id, "request_id": request_id,
+                "queued": queued, "status_counts": counts}
+
+
+@router.get("/internal/studio/preparation-campaigns")
+async def studio_preparation_campaigns(user_id: int, x_studio_key: str = Header(default=""),
+                                      session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        rows = db.execute("""
+            SELECT c.id,c.name,c.status,COUNT(r.id) AS eligible
+            FROM campaign c LEFT JOIN campaign_recipient r
+              ON r.campaign_id=c.id AND r.status IN ('new','draft_error')
+            WHERE c.company_id='' AND c.status IN ('draft','paused')
+            GROUP BY c.id,c.name,c.status,c.updated_at
+            ORDER BY c.updated_at DESC,c.id DESC LIMIT 20
+        """).fetchall()
+        return {"campaigns": [dict(row) for row in rows]}
 
 
 @router.patch("/{campaign_id}/recipients/{recipient_id}")
