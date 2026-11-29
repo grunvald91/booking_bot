@@ -9,6 +9,8 @@ Client name, phone and e-mail are included on purpose (owner decision of 22.10.2
 """
 import hmac
 import hashlib
+import re
+import secrets
 import time as clock
 import json
 from datetime import date, datetime, timedelta
@@ -346,7 +348,7 @@ async def studio_booking_contacts(
 
 class StudioBookingSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    contact_key: str = Field(pattern=r"^u:[1-9][0-9]{0,17}$")
+    contact_key: str = Field(pattern=r"^[um]:[1-9][0-9]{0,17}$")
     service_id: int = Field(gt=0)
     resource_id: int = Field(gt=0)
     day: date
@@ -364,6 +366,54 @@ async def _booking_actor(db,business_id,user_id,key):
         raise HTTPException(403,"Forbidden")
     if user_id<=0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
         raise HTTPException(403,"Forbidden")
+
+
+def _contact_phone(value):
+    # Require an international number; accept formatted Russian 8-prefix.
+    clean=re.sub(r"[ ()-]","",(value or "").strip())
+    if re.fullmatch(r"8[0-9]{10}",clean):
+        clean="+7"+clean[1:]
+    if not re.fullmatch(r"\+[1-9][0-9]{9,14}",clean):
+        raise HTTPException(422,"Укажите телефон с кодом страны")
+    return clean
+
+
+async def _duplicate_contact(db,business_id,phone,except_key=None):
+    from .crm import _list_contacts
+    # Use CRM's own tenant-scoped visibility and digit search. A possible
+    # match is a reason to ask the operator, never to merge automatically.
+    result=await _list_contacts(db,business_id,phone[-10:],"all",1,100)
+    return result["total"]>len(result["items"]) or any(
+        row["key"]!=except_key for row in result["items"])
+
+
+class StudioNewContact(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name: str = Field(min_length=1,max_length=160)
+    phone: str = Field(min_length=10,max_length=32)
+
+
+@router.post("/internal/studio/booking-contacts/new")
+async def studio_new_booking_contact(body: StudioNewContact,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from .crm import ContactCreateIn,insert_contact
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    business=await db.scalar(select(Business).where(Business.id==business_id)
+        .with_for_update().execution_options(populate_existing=True))
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    if not business or not business.is_active:
+        raise HTTPException(409,"Компания недоступна")
+    phone=_contact_phone(body.phone)
+    name=body.name.strip()
+    if not name or not all(c.isprintable() for c in name):
+        raise HTTPException(422,"Укажите имя клиента")
+    if await _duplicate_contact(db,business_id,phone):
+        raise HTTPException(409,"В CRM есть возможное совпадение. Выберите существующий контакт")
+    meta=await insert_contact(db,business_id,ContactCreateIn(name=name,phone=phone))
+    await db.commit()
+    return JSONResponse({"business_id":business_id,"contact_key":f"m:{meta.id}",
+                         "phone_hint":"•••• "+phone[-4:]},
+                        headers={"Cache-Control":"private, no-store"})
 
 
 async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
@@ -396,11 +446,13 @@ async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
                 VenueTimePricing.employee_id==resource.id).limit(1)) is not None):
         raise HTTPException(422,"Сложный тариф: используйте штатную форму записи")
     user,meta=await _find(db,business_id,choice.contact_key)
-    if user is None:
-        raise HTTPException(422,"Сначала свяжите контакт с клиентским аккаунтом")
-    has_booking=await db.scalar(select(Booking.id).where(Booking.business_id==business_id,
+    has_booking=user is not None and await db.scalar(select(Booking.id).where(Booking.business_id==business_id,
         Booking.client_id==user.id).limit(1)) is not None
     contact=_row(choice.contact_key,user,meta,account_contact=has_booking)
+    if user is None:
+        phone=_contact_phone(contact["phone"])
+        if await _duplicate_contact(db,business_id,phone,except_key=choice.contact_key):
+            raise HTTPException(409,"В CRM есть возможный дубликат. Выберите существующего клиента")
     digits="".join(c for c in (contact["phone"] or "") if c.isdigit())
     slots=await get_slots(business_id=business_id,date=choice.day,service_id=service.id,
         employee_id=resource.id,duration_minutes=None,include_unavailable=False,
@@ -414,18 +466,19 @@ async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
         "duration_minutes":service.duration_minutes,"price":service.price,"timezone":SCHEDULE_TZ,
         "expires_at":expires_at}
     fingerprint=hmac.new(key.encode(),json.dumps(
-        {"actor":user_id,"preview":preview,"client_id":user.id,
+        {"actor":user_id,"preview":preview,"client_id":user.id if user else None,"manual_id":meta.id if user is None else None,
          "phone":contact["phone"],"email":contact["email"],
-         "account_name":user.full_name,"account_phone":user.phone,"account_email":user.email},
+         "account_name":user.full_name if user else None,"account_phone":user.phone if user else None,
+         "account_email":user.email if user else None},
         sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
-    return {**preview,"fingerprint":fingerprint},user,service
+    return {**preview,"fingerprint":fingerprint},user,service,meta
 
 
 @router.post("/internal/studio/booking-preview")
 async def studio_booking_preview(body: StudioBookingSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
-    preview,_,_=await _booking_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
+    preview,_,_,_=await _booking_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
     return JSONResponse(preview,headers={"Cache-Control":"private, no-store"})
 
 
@@ -460,13 +513,29 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
         raise HTTPException(410,"Карточка записи истекла. Проверьте новые варианты")
     choice=StudioBookingSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
     await lock_resource_days(db,choice.resource_id,[choice.day])
-    preview,user,service=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
+    preview,user,service,meta=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
     if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
         raise HTTPException(409,"Условия изменились. Проверьте новую карточку")
-    data=ManualBookingIn(business_id=business_id,service_id=choice.service_id,
-        employee_id=choice.resource_id,date=choice.day,time=choice.time,
-        client_name=user.full_name)
     try:
+        if user is None:
+            # Lock and re-read the manual contact. Its CRM row is retained;
+            # no global search/merge or guest helper with an early commit.
+            meta=await db.scalar(select(CRMContact).where(
+                CRMContact.id==meta.id,CRMContact.business_id==business_id,
+                CRMContact.user_id.is_(None)).with_for_update().execution_options(populate_existing=True))
+            if meta is None:
+                raise HTTPException(409,"Контакт уже изменился. Выберите клиента заново")
+            fresh,_,_,_=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
+            if not hmac.compare_digest(fresh["fingerprint"],body.fingerprint):
+                raise HTTPException(409,"Контакт изменился. Проверьте новую карточку")
+            user=User(telegram_id=-secrets.randbelow(2**60)-1,full_name=meta.name or "Клиент",
+                      phone=_contact_phone(meta.phone))
+            db.add(user)
+            await db.flush()
+            meta.user_id=user.id
+        data=ManualBookingIn(business_id=business_id,service_id=choice.service_id,
+            employee_id=choice.resource_id,date=choice.day,time=choice.time,
+            client_name=user.full_name)
         ids=await insert_manual_visit(db,data,user,service,[choice.day],
                                      datetime.strptime(choice.time,"%H:%M").time())
         receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,

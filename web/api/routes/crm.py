@@ -222,6 +222,14 @@ async def create_contact(
     db: AsyncSession = Depends(get_db),
 ):
     await _guard(db, owner, business_id)
+    meta = await insert_contact(db,business_id,body)
+    await db.commit()
+    await db.refresh(meta)
+    return _row(f"m:{meta.id}", None, meta)
+
+
+async def insert_contact(db,business_id,body: ContactCreateIn):
+    """Common CRM insert. Caller controls transaction and permissions."""
     name = body.name.strip()
     if not name:
         raise HTTPException(422, detail="Укажите имя")
@@ -231,9 +239,8 @@ async def create_contact(
         follow_up_on=body.follow_up_on,
     )
     db.add(meta)
-    await db.commit()
-    await db.refresh(meta)
-    return _row(f"m:{meta.id}", None, meta)
+    await db.flush()
+    return meta
 
 
 @router.get("/businesses/{business_id}/contacts/{key}")
