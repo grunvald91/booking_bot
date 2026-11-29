@@ -867,3 +867,147 @@ async def studio_cancel_result(business_id: int,user_id: int,
     if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="cancel":
         raise HTTPException(404,"Квитанция не найдена")
     return JSONResponse(_cancel_receipt(row),headers={"Cache-Control":"private, no-store"})
+
+
+class StudioServiceSelection(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    booking_id: int = Field(gt=0)
+    service_id: int = Field(gt=0)
+
+
+class StudioServiceCommit(StudioServiceSelection):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: int = Field(gt=0)
+
+
+def _fixed_service(s):
+    return (s is not None and s.is_active and not s.is_additional
+        and s.pricing_type in (None,"fixed") and not s.is_hourly_price
+        and not s.group_pricing and not s.tariff_description
+        and s.price is not None and s.price>=0
+        and s.duration_minutes is not None and 0<s.duration_minutes<=1440)
+
+
+async def _service_preview(db,business_id,user_id,choice,key,expires_at,booking=None):
+    from database.booking_safety import contiguous_visit_bookings,ACTIVE_BOOKING_STATUSES
+    from database.models import VenueTimePricing
+    from .client import get_slots
+    b=booking or await _move_booking(db,business_id,choice.booking_id)
+    _require_simple_future_visit(b)
+    biz=b.business
+    if (not _fixed_service(b.service) or biz.legal_documents_enabled
+        or (biz.working_hours_start and biz.working_hours_end and biz.working_hours_end<=biz.working_hours_start)
+        or await db.scalar(select(VenueTimePricing.id).where(
+            VenueTimePricing.employee_id==b.employee_id).limit(1)) is not None):
+        raise HTTPException(422,"Для этого тарифа используйте штатное расписание")
+    if b.service_id==choice.service_id:
+        raise HTTPException(409,"В записи уже эта услуга")
+    visit=await contiguous_visit_bookings(db,b,statuses=ACTIVE_BOOKING_STATUSES)
+    if len(visit)!=1 or visit[0].id!=b.id:
+        raise HTTPException(422,"Составной визит изменяется в штатном расписании")
+    service=await db.scalar(select(Service).where(Service.id==choice.service_id,
+        Service.business_id==business_id).execution_options(populate_existing=True))
+    if service is None:
+        raise HTTPException(404,"Услуга не найдена")
+    if not _fixed_service(service):
+        raise HTTPException(422,"Для этого тарифа используйте штатное расписание")
+    resource=await db.scalar(select(Employee).where(Employee.id==b.employee_id,
+        Employee.business_id==business_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"])))
+    if not resource:
+        raise HTTPException(422,"Мастер недоступен")
+    slots=await get_slots(business_id=business_id,date=b.booking_date,service_id=service.id,
+        employee_id=b.employee_id,duration_minutes=service.duration_minutes,
+        include_unavailable=False,exclude_booking_id=b.id,db=db)
+    if b.booking_time.strftime("%H:%M") not in {slot.time for slot in slots if slot.available}:
+        raise HTTPException(409,"Новая услуга не помещается в текущее время")
+    result={"business_id":business_id,"old":{**_move_summary(b),"price":b.service.price,
+        "estimated_price":b.estimated_price},
+        "new":{**choice.model_dump(mode="json"),"service_name":service.name,
+            "duration_minutes":service.duration_minutes,"price":service.price},
+        "expires_at":expires_at,"timezone":SCHEDULE_TZ}
+    fp=hmac.new(key.encode(),json.dumps({"actor":user_id,"operation":"service",
+        "preview":result,"client_id":b.client_id,"old_service_version":b.service.version,
+        "new_service_version":service.version,"updated":b.updated_at.isoformat() if b.updated_at else None},
+        sort_keys=True,ensure_ascii=False,separators=(",",":")).encode(),hashlib.sha256).hexdigest()
+    return {**result,"fingerprint":fp}
+
+
+@router.post("/internal/studio/booking-service-preview")
+async def studio_service_preview(body: StudioServiceSelection,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    result=await _service_preview(db,business_id,user_id,body,x_studio_key,int(clock.time())+600)
+    return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
+
+
+def _service_receipt(row):
+    return {"business_id":row.business_id,"request_id":row.request_id,
+            "booking_id":row.booking_id,"service_changed":True}
+
+
+@router.post("/internal/studio/booking-service-confirm")
+async def studio_service_confirm(body: StudioServiceCommit,business_id: int,user_id: int,
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    from database.booking_safety import lock_resource_days
+    from database.booking_changes import change_booking_service,BookingChangeError
+    from sqlalchemy.exc import IntegrityError
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    await db.scalar(select(Business).where(Business.id==business_id).with_for_update()
+        .execution_options(populate_existing=True))
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    digest=hashlib.sha256(json.dumps(body.model_dump(mode="json"),sort_keys=True,
+        separators=(",",":")).encode()).hexdigest()
+    prior=await db.get(StudioBookingRequest,body.request_id)
+    if prior:
+        if (prior.business_id!=business_id or prior.actor_id!=user_id or prior.operation!="service"
+                or not hmac.compare_digest(prior.fingerprint,digest)):
+            raise HTTPException(409,"Квитанция не соответствует запросу")
+        return JSONResponse(_service_receipt(prior),headers={"Cache-Control":"private, no-store"})
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    choice=StudioServiceSelection(booking_id=body.booking_id,service_id=body.service_id)
+    b=await _move_booking(db,business_id,choice.booking_id,lock=True)
+    _require_simple_future_visit(b)
+    await lock_resource_days(db,b.employee_id,[b.booking_date])
+    # Freeze both catalogue rows in ID order through the commit.
+    services=list((await db.scalars(select(Service).where(Service.business_id==business_id,
+        Service.id.in_([b.service_id,choice.service_id])).order_by(Service.id)
+        .with_for_update().execution_options(populate_existing=True))).all())
+    if len(services)!=2:
+        raise HTTPException(409,"Услуга не найдена или уже выбрана")
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    preview=await _service_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at,b)
+    if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
+        raise HTTPException(409,"Запись или цена изменилась. Подготовьте новую карточку")
+    try:
+        await change_booking_service(db,b,choice.service_id)
+        # Ordinary booking: keep any stored price estimate consistent with the approved catalogue price.
+        b.estimated_price=preview["new"]["price"]
+        receipt=StudioBookingRequest(request_id=body.request_id,business_id=business_id,
+            actor_id=user_id,fingerprint=digest,booking_id=b.id,operation="service")
+        db.add(receipt)
+        await db.commit()
+    except BookingChangeError as exc:
+        await db.rollback()
+        raise HTTPException(exc.status_code,exc.detail) from None
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409,"Запись изменилась или время занято") from exc
+    return JSONResponse(_service_receipt(receipt),headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-service-result")
+async def studio_service_result(business_id: int,user_id: int,
+    request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
+    x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
+    from database.models import StudioBookingRequest
+    await _booking_actor(db,business_id,user_id,x_studio_key)
+    row=await db.get(StudioBookingRequest,request_id)
+    if not row or row.business_id!=business_id or row.actor_id!=user_id or row.operation!="service":
+        raise HTTPException(404,"Квитанция не найдена")
+    return JSONResponse(_service_receipt(row),headers={"Cache-Control":"private, no-store"})
