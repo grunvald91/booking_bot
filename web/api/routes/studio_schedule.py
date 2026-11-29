@@ -300,3 +300,33 @@ async def studio_booking_options(
         "slots":slots,"prepayment_enabled":bool(business.prepayment_enabled),
         "business_type":business.business_type,
     },headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-contacts")
+async def studio_booking_contacts(
+    business_id: int, user_id: int,
+    q: str = Query(..., min_length=2, max_length=100),
+    page: int = Query(1, ge=1, le=10000),
+    x_studio_key: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reuse CRM's tenant-filtered search without exporting full contacts."""
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403,"Forbidden")
+    if user_id<=0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
+        raise HTTPException(403,"Forbidden")
+    q=q.strip()
+    if len(q)<2:
+        raise HTTPException(422,"Уточните имя или номер клиента")
+    from .crm import _list_contacts
+    result=await _list_contacts(db,business_id,q,"all",page,10)
+    def masked(phone):
+        digits="".join(c for c in (phone or "") if c.isdigit())
+        return "•••• "+digits[-4:] if len(digits)>=7 else None
+    return JSONResponse({"business_id":business_id,"page":page,
+        "has_more":result["total"]>page*10,
+        "contacts":[{"key":r["key"],"name":r["name"][:160],
+                     "phone_hint":masked(r["phone"]),
+                     "has_phone":bool(r["phone"]),"stage":r["stage"]}
+                    for r in result["items"]]},
+        headers={"Cache-Control":"private, no-store"})
