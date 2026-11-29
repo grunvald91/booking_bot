@@ -691,7 +691,7 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
                            (foreign,"Кампания Сочи","running","other","a","z"))
                 for i in range(11):
                     db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)",
-                               (f"{i:032x}","Other "+str(i),"a","a"))
+                               (f"{i:032x}","Straße "+str(i),"a","a"))
                 db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,status,created_at) VALUES (?,?,?,?,?)",
                            ("r1",cid,"private@example.org","approved","a"))
                 audit(db,cid,"studio_prepare",rid,json.dumps({"queued":1,"fingerprint":"d"*64}))
@@ -705,6 +705,8 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             second = await listing(page=2)
             self.assertFalse(second["has_more"])
             self.assertEqual(len(second["campaigns"]),2)
+            self.assertTrue((await listing("STRASSE"))["has_more"])
+            self.assertEqual(len((await listing("STRASSE", 2))["campaigns"]), 1)
             filtered = await listing("сочи")
             self.assertEqual([r["id"] for r in filtered["campaigns"]],[cid])
             self.assertEqual(filtered["campaigns"][0]["approved"],1)
@@ -715,6 +717,11 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(context["preparations"][0]["request_id"],rid)
             self.assertEqual(context["status"],"running")
             self.assertNotIn("fingerprint",str(context))
+            with owner_mail.db_open() as db:
+                audit(db, cid, "studio_prepare", "e"*32, "not-json")
+            with self.assertRaises(HTTPException) as bad_receipt:
+                await review.studio_campaign_context(cid, 7, 1, "k"*40, session)
+            self.assertEqual(bad_receipt.exception.status_code, 409)
             with self.assertRaises(HTTPException) as wrong_company:
                 await review.studio_campaign_context(foreign,7,1,"k"*40,session)
             self.assertEqual(wrong_company.exception.status_code,404)
@@ -743,6 +750,10 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             session.get.return_value = mock.Mock(id=7,telegram_id=1)
             preview = await search.studio_resume_preview(jid,7,"k"*40,session)
             self.assertEqual((preview["status"],preview["found"],preview["ready"]),("interrupted",1,1))
+            self.assertEqual(search.detail(jid, None)["job"]["status"], "interrupted")
+            self.assertEqual(search.recent(None)[0]["status"], "interrupted")
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM search_job").fetchone()[0], "running")
             data = search.StudioResumeInput(request_id=rid,revision=preview["revision"])
             with self.assertRaises(HTTPException) as stale:
                 await search.studio_resume(data.model_copy(update={"revision":"0"*64}),jid,7,"k"*40,session)

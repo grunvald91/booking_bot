@@ -536,29 +536,23 @@ async def studio_campaigns(user_id: int, query: str = "", page: int = 1,
     await _studio_owner(user_id,x_studio_key,session)
     if not 1 <= page <= 10000 or len(query) > 160:
         raise HTTPException(422,"Неверные параметры списка")
+    query = query.strip().casefold()
     with db_open() as db:
         initialize(db)
         db.execute("BEGIN")
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
         rows = db.execute("""
+            WITH page AS (
+                SELECT id,name,status,updated_at FROM campaign
+                WHERE company_id='' AND (?='' OR instr(casefold(name),?)>0)
+                ORDER BY updated_at DESC,id DESC LIMIT 11 OFFSET ?
+            )
             SELECT c.id,c.name,c.status,COUNT(r.id) AS total,
                    COUNT(CASE WHEN r.status='approved' THEN 1 END) AS approved
-            FROM campaign c LEFT JOIN campaign_recipient r ON r.campaign_id=c.id
-            WHERE c.company_id='' AND instr(lower(c.name),lower(?))>0
+            FROM page c LEFT JOIN campaign_recipient r ON r.campaign_id=c.id
             GROUP BY c.id,c.name,c.status,c.updated_at
-            ORDER BY c.updated_at DESC,c.id DESC LIMIT 11 OFFSET ?
-        """,(query.strip(),(page-1)*10)).fetchall()
-        # SQLite lower() only handles ASCII; use Python casefold for non-ASCII queries.
-        if query and not query.isascii():
-            all_rows = db.execute("""
-                SELECT c.id,c.name,c.status,COUNT(r.id) AS total,
-                       COUNT(CASE WHEN r.status='approved' THEN 1 END) AS approved
-                FROM campaign c LEFT JOIN campaign_recipient r ON r.campaign_id=c.id
-                WHERE c.company_id=''
-                GROUP BY c.id,c.name,c.status,c.updated_at
-                ORDER BY c.updated_at DESC,c.id DESC
-            """).fetchall()
-            matches = [r for r in all_rows if query.strip().casefold() in r["name"].casefold()]
-            rows = matches[(page-1)*10:page*10+1]
+            ORDER BY c.updated_at DESC,c.id DESC
+        """, (query, query, (page-1)*10)).fetchall()
         return JSONResponse({"page":page,"has_more":len(rows)>10,
             "campaigns":[{**dict(r),"name":r["name"][:160]} for r in rows[:10]]},
             headers={"Cache-Control":"private, no-store"})
@@ -585,7 +579,10 @@ async def studio_campaign_context(campaign_id: str, user_id: int, page: int = 1,
             rid = row["recipient_id"]
             if not isinstance(rid,str) or not re.fullmatch(r"[0-9a-f]{32}",rid):
                 raise HTTPException(409,"Некорректная квитанция подготовки")
-            queued = json.loads(row["info"])["queued"]
+            try:
+                queued = json.loads(row["info"])["queued"]
+            except (TypeError, ValueError, KeyError):
+                raise HTTPException(409, "Некорректная квитанция подготовки") from None
             if type(queued) is not int or not 1 <= queued <= 25:
                 raise HTTPException(409,"Некорректная квитанция подготовки")
             cohorts.append({"request_id":rid,"queued":queued,"created_at":row["occurred_at"]})
