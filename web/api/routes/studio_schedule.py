@@ -14,6 +14,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -228,3 +229,74 @@ async def studio_schedule(
         services=[ServiceOut(id=item.id, name=item.name, duration_minutes=item.duration_minutes,
                              price_estimate=item.price) for item in active_services],
         bookings=bookings, paused_client_ids=paused_client_ids, free_slots=free_slots)
+
+
+@router.get("/internal/studio/booking-options")
+async def studio_booking_options(
+    business_id: int, user_id: int,
+    day: date | None = None,
+    service_id: int | None = Query(None, ge=1),
+    resource_id: int | None = Query(None, ge=1),
+    service_query: str = Query("", max_length=100),
+    resource_query: str = Query("", max_length=100),
+    x_studio_key: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Live role check and a contact-free booking catalogue/availability read."""
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403, "Forbidden")
+    if user_id <= 0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
+        raise HTTPException(403,"Forbidden")
+    today = datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
+    if day is not None and not today <= day <= today + timedelta(days=90):
+        raise HTTPException(422,"Выберите дату в пределах 90 дней")
+    business = await db.get(Business,business_id)
+    if business is None or not business.is_active:
+        raise HTTPException(409,"Запись в эту компанию недоступна")
+    services = list((await db.scalars(select(Service).where(
+        Service.business_id == business_id, Service.is_active.is_(True),
+        Service.is_additional.is_(False)).order_by(Service.sort_order,Service.id))).all())
+    resources = list((await db.scalars(select(Employee).where(
+        Employee.business_id == business_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"])).order_by(Employee.id))).all())
+    if service_id is not None and not any(s.id==service_id for s in services):
+        raise HTTPException(404,"Услуга не найдена")
+    if resource_id is not None and not any(r.id==resource_id for r in resources):
+        raise HTTPException(404,"Мастер или ресурс не найден")
+    if service_query:
+        services = [s for s in services if service_query.strip().casefold() in s.name.casefold()]
+    if service_id is not None:
+        services = [s for s in services if s.id==service_id]
+    if resource_query:
+        resources = [r for r in resources if resource_query.strip().casefold() in r.name.casefold()]
+    if resource_id is not None:
+        resources = [r for r in resources if r.id==resource_id]
+    # Never silently pick an arbitrary resource or truncate a choice.
+    if len(services)>50 or len(resources)>50:
+        raise HTTPException(422,"Уточните название услуги или мастера")
+    selected = services[0] if len(services)==1 and service_id is not None else None
+    from .client import get_slots
+    slots = []
+    if selected is not None and day is not None:
+        # Use the same service-specific duration, duty calendar, breaks and
+        # resource/service compatibility as public booking; no PII returned.
+        for resource in resources:
+            try:
+                available = await get_slots(business_id=business_id,date=day,service_id=selected.id,
+                    employee_id=resource.id,duration_minutes=None,include_unavailable=False,
+                    exclude_booking_id=None,db=db)
+            except HTTPException as exc:
+                if exc.status_code==422:
+                    continue
+                raise
+            slots.append({"resource_id":resource.id,"times":[item.time for item in available]})
+        # No resource-specific booking can be prepared until a resource exists.
+    return JSONResponse({
+        "business_id":business_id,"today":today.isoformat(),"timezone":SCHEDULE_TZ,
+        "day":day.isoformat() if day else None,"service_id":service_id,
+        "services":[{"id":s.id,"name":s.name,"duration_minutes":s.duration_minutes,
+                     "price_estimate":s.price} for s in services],
+        "resources":[{"id":r.id,"name":r.name} for r in resources],
+        "slots":slots,"prepayment_enabled":bool(business.prepayment_enabled),
+        "business_type":business.business_type,
+    },headers={"Cache-Control":"private, no-store"})
