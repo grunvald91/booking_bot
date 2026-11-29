@@ -337,6 +337,15 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
             self.assertEqual(await db.scalar(select(func.count()).select_from(CRMContact)),1)
 
+        listing=self.client.get("/internal/studio/booking-move-list",
+            params={**params,"contact_key":key,"day":self.day.isoformat()},headers=headers)
+        self.assertEqual(listing.status_code,200,listing.text)
+        self.assertEqual([r["booking_id"] for r in listing.json()["bookings"]],[confirmed.json()["booking_id"]])
+        other=self.client.get("/internal/studio/booking-move-list",
+            params={**params,"business_id":self.other_id,"contact_key":key,"day":self.day.isoformat()},headers=headers)
+        self.assertEqual(other.status_code,200,other.text)
+        self.assertEqual(other.json()["bookings"],[])
+
 
     async def test_studio_move_exact_booking_and_receipt(self):
         from database.models import StudioBookingRequest
