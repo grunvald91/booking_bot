@@ -295,30 +295,61 @@ def edit_message(campaign_id: str, recipient_id: str, data: EditedMessage,
     return {"status": "review"}
 
 
-@router.post("/{campaign_id}/approve")
-def approve(campaign_id: str, selection: ReviewSelection, _=Depends(mail_owner)):
-    unique = list(dict.fromkeys(selection.recipient_ids))
+def _approve_recipients(db, campaign_id: str, recipient_ids: list[str]):
+    unique = list(dict.fromkeys(recipient_ids))
     placeholders = ",".join("?" for _ in unique)
+    c = campaign(db, campaign_id)
+    if c["status"] not in ("draft", "paused"):
+        raise HTTPException(409, "Приостановите кампанию для согласования")
+    rows = db.execute(
+        "SELECT id FROM campaign_recipient WHERE campaign_id=? "
+        "AND status='review' AND subject!='' AND body!='' "
+        "AND id IN (" + placeholders + ")",
+        (campaign_id, *unique),
+    ).fetchall()
+    if {row["id"] for row in rows} != set(unique):
+        raise HTTPException(409, "Некоторые письма не готовы к согласованию")
+    for rid in unique:
+        db.execute("UPDATE campaign_recipient SET status='approved' WHERE id=?", (rid,))
+        audit(db, campaign_id, "approved", rid)
+    return len(unique)
+
+
+class StudioDraftApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recipient_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_-]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/internal/studio/preparation-draft-approve")
+async def studio_preparation_draft_approve(data: StudioDraftApproval, campaign_id: str,
+                                           request_id: str, user_id: int,
+                                           x_studio_key: str = Header(default=""),
+                                           session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
     with db_open() as db:
         initialize(db)
-        c = campaign(db, campaign_id)
-        if c["status"] not in ("draft", "paused"):
-            raise HTTPException(409, "Приостановите кампанию для согласования")
-        rows = db.execute(
-            "SELECT id FROM campaign_recipient WHERE campaign_id=? "
-            "AND status='review' AND subject!='' AND body!='' "
-            "AND id IN (" + placeholders + ")",
-            (campaign_id, *unique),
-        ).fetchall()
-        if {row["id"] for row in rows} != set(unique):
-            raise HTTPException(409, "Некоторые письма не готовы к согласованию")
-        for rid in unique:
-            db.execute(
-                "UPDATE campaign_recipient SET status='approved' WHERE id=?",
-                (rid,),
-            )
-            audit(db, campaign_id, "approved", rid)
-    return {"approved": len(unique)}
+        db.execute("BEGIN IMMEDIATE")
+        c, rows = _draft_cohort(db, campaign_id, request_id)
+        row = next((r for r in rows if r["id"] == data.recipient_id), None)
+        if row is None:
+            raise HTTPException(404, "Черновик не найден")
+        if (c["status"] not in ("draft", "paused") or row["status"] != "review"
+                or not hmac.compare_digest(data.revision,
+                    _draft_revision(campaign_id, request_id, c["status"], row))):
+            raise HTTPException(409, "Черновик изменился; загрузите актуальную версию")
+        _approve_recipients(db, campaign_id, [data.recipient_id])
+        return JSONResponse({"approved": True, "status": "approved"},
+                            headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/{campaign_id}/approve")
+def approve(campaign_id: str, selection: ReviewSelection, _=Depends(mail_owner)):
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        count = _approve_recipients(db, campaign_id, selection.recipient_ids)
+    return {"approved": count}
 
 
 @router.post("/{campaign_id}/launch")
