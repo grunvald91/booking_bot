@@ -239,6 +239,13 @@ def initialize(db) -> None:
             pages_total INTEGER NOT NULL DEFAULT 0, found_total INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS search_page_cache (
+            job_id TEXT NOT NULL, page INTEGER NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(job_id,page)
+        );
+        CREATE TABLE IF NOT EXISTS search_resume_receipt (
+            request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS search_hit (
             job_id TEXT NOT NULL, firm_id TEXT NOT NULL, name TEXT NOT NULL,
             address TEXT NOT NULL DEFAULT '', rubrics TEXT NOT NULL DEFAULT '', rating REAL,
@@ -259,6 +266,25 @@ def initialize(db) -> None:
 
 
 RUNNING: dict[str, asyncio.Task] = {}
+
+
+def _saved_page(job_id, page):
+    with db_open() as db:
+        initialize(db)
+        row = db.execute("SELECT payload FROM search_page_cache WHERE job_id=? AND page=?",
+                         (job_id,page)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+
+def _save_page(job_id, page, payload):
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
+            return False
+        db.execute("INSERT OR IGNORE INTO search_page_cache VALUES (?,?,?)",
+                   (job_id,page,json.dumps(payload,ensure_ascii=False,separators=(",",":"))))
+        return True
 
 
 def _touch(db, job_id: str, **values) -> None:
@@ -364,12 +390,18 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
             while True:
                 if not _is_running(job_id):
                     return
-                html = await fetch(client, search_url(city, niche, page))
-                if html is None:
-                    if page == 1:
-                        raise Blocked("2ГИС вернул HTTP 404 для первой страницы поиска")
-                    break
-                found = parse_search_page(html, page)
+                cached = _saved_page(job_id,page)
+                if cached is None:
+                    html = await fetch(client, search_url(city, niche, page))
+                    if html is None:
+                        if page == 1:
+                            raise Blocked("2ГИС вернул HTTP 404 для первой страницы поиска")
+                        break
+                    found = parse_search_page(html, page)
+                    cached = {"ids":list(found.ids),"pages":found.pages,"total":found.total}
+                    if not _save_page(job_id,page,cached):
+                        return
+                found = SearchPage(ids=cached["ids"],pages=cached["pages"],total=cached["total"])
                 with db_open() as db:
                     initialize(db)
                     _touch(db, job_id, pages_total=found.pages, found_total=found.total)
@@ -397,8 +429,11 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                         fit, reason = None, "Email не найден — ИИ-оценка пропущена"
                     with db_open() as db:
                         initialize(db)
+                        db.execute("BEGIN IMMEDIATE")
+                        if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
+                            return
                         db.execute(
-                            "INSERT OR REPLACE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
+                            "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                             "email,email_source,website,telegram,whatsapp,fit,fit_reason) "
                             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (job_id, firm_id, card["name"], card["address"], "; ".join(card["rubrics"]),
@@ -437,39 +472,49 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
         return
     brief = brief or dict(SERVGO)
     try:
-        budget = max(10, min(50, int(os.getenv("SERVGO_EXA_MAX_RESULTS", "20"))))
-        count = min(budget, max(10, (want or 10) * 2))
-        query = f"{niche} компании {city} официальный сайт контакты email"
-        async with httpx.AsyncClient(timeout=35) as client:
-            response = await client.post(
-                "https://api.exa.ai/search",
-                headers={"x-api-key": key, "Content-Type": "application/json"},
-                json={"query": query, "type": "auto", "numResults": count,
-                      "contents": {"highlights": True}})
-            response.raise_for_status()
-            payload = response.json()
-        rows = payload.get("results") or []
-        if not isinstance(rows, list):
-            raise ValueError("Неверный ответ поиска Exa")
-        seen: set[str] = set()
-        candidates = []
-        for result in rows:
-            if not isinstance(result, dict):
-                continue
-            website = clean_website(str(result.get("url") or ""))
-            if not website:
-                continue
-            host = urlsplit(website).hostname
-            if not host or host in seen:
-                continue
-            seen.add(host)
-            title = str(result.get("title") or host).strip()[:160]
-            highlights = result.get("highlights") or []
-            if not isinstance(highlights, list):
-                highlights = []
-            excerpts = " ".join(str(x) for x in highlights if isinstance(x, str))[:700]
-            candidates.append({"id": "exa-" + hashlib.sha256(host.encode()).hexdigest()[:24],
-                               "name": title or host, "website": website, "evidence": excerpts})
+        with db_open() as db:
+            initialize(db)
+            ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",(job_id,)).fetchone()[0]
+        if want and ready >= want:
+            _finish(job_id,"done","Подходящих компаний с почтой уже достаточно")
+            return
+        candidates = _saved_page(job_id,0)
+        if candidates is None:
+            budget = max(10, min(50, int(os.getenv("SERVGO_EXA_MAX_RESULTS", "20"))))
+            count = min(budget, max(10, (want or 10) * 2))
+            query = f"{niche} компании {city} официальный сайт контакты email"
+            async with httpx.AsyncClient(timeout=35) as client:
+                response = await client.post(
+                    "https://api.exa.ai/search",
+                    headers={"x-api-key": key, "Content-Type": "application/json"},
+                    json={"query": query, "type": "auto", "numResults": count,
+                          "contents": {"highlights": True}})
+                response.raise_for_status()
+                payload = response.json()
+            rows = payload.get("results") or []
+            if not isinstance(rows, list):
+                raise ValueError("Неверный ответ поиска Exa")
+            seen: set[str] = set()
+            candidates = []
+            for result in rows:
+                if not isinstance(result, dict):
+                    continue
+                website = clean_website(str(result.get("url") or ""))
+                if not website:
+                    continue
+                host = urlsplit(website).hostname
+                if not host or host in seen:
+                    continue
+                seen.add(host)
+                title = str(result.get("title") or host).strip()[:160]
+                highlights = result.get("highlights") or []
+                if not isinstance(highlights, list):
+                    highlights = []
+                excerpts = " ".join(str(x) for x in highlights if isinstance(x, str))[:700]
+                candidates.append({"id": "exa-" + hashlib.sha256(host.encode()).hexdigest()[:24],
+                                   "name": title or host, "website": website, "evidence": excerpts})
+            if not _save_page(job_id,0,candidates):
+                return
         with db_open() as db:
             initialize(db)
             _touch(db, job_id, pages_total=1, found_total=len(candidates))
@@ -497,6 +542,9 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 return False
             with db_open() as db:
                 initialize(db)
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
+                    return False
                 db.execute(
                     "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                     "email,email_source,website,telegram,whatsapp,fit,fit_reason,source) "
@@ -546,6 +594,9 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
             ready = db.execute(
                 "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                 (job_id,)).fetchone()[0]
+        if want and ready >= want:
+            _finish(job_id,"done","Подходящих компаний с почтой уже достаточно")
+            return
         pages = max(1, min(41, int(os.getenv("SERVGO_YANDEX_MAIL_MAX_PAGES", "41"))))
         count = 0
         seen = set(known_ids)
@@ -554,11 +605,15 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                 return
             url = "/studio/internal/yandex-organizations/search?" + urlencode(
                 {"query": niche, "city": city, "skip": page * 25})
-            data = await studio_get(url)
-            if not isinstance(data, dict) or not isinstance(data.get("organizations"), list):
-                _finish(job_id, "error", "Яндекс API недоступен; проверьте соединение и ответ сервиса")
-                return
-            cards = data["organizations"]
+            cards = _saved_page(job_id,page)
+            if cards is None:
+                data = await studio_get(url)
+                if not isinstance(data, dict) or not isinstance(data.get("organizations"), list):
+                    _finish(job_id, "error", "Яндекс API недоступен; проверьте соединение и ответ сервиса")
+                    return
+                cards = data["organizations"]
+                if not _save_page(job_id,page,cards):
+                    return
             if not cards:
                 break
             count += len(cards)
@@ -595,6 +650,9 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                     fit, reason = None, "На сайте компании email не найден"
                 with db_open() as db:
                     initialize(db)
+                    db.execute("BEGIN IMMEDIATE")
+                    if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
+                        return
                     db.execute(
                         "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                         "email,email_source,website,telegram,whatsapp,fit,fit_reason,source)"
