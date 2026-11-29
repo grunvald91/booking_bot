@@ -259,6 +259,22 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual(post("booking-confirm",{**commit,"fingerprint":"b"*64}).status_code,409)
         self.assertEqual(post("booking-confirm",commit,{**params,"user_id":self.stranger_id}).status_code,403)
+        async with self.sessions() as db:
+            business=await db.get(Business,self.business_id)
+            business.studio_admin_access=True
+            db.add(Employee(business_id=self.business_id,name="Оператор",role="administrator",
+                            telegram_id=2,is_active=True))
+            await db.commit()
+        admin_params={**params,"user_id":self.stranger_id}
+        admin_preview=post("booking-preview",choice,admin_params)
+        self.assertEqual(admin_preview.status_code,200,admin_preview.text)
+        admin_commit={**choice,"fingerprint":admin_preview.json()["fingerprint"],
+                      "expires_at":admin_preview.json()["expires_at"],"request_id":"c"*32}
+        async with self.sessions() as db:
+            (await db.get(Business,self.business_id)).studio_admin_access=False
+            await db.commit()
+        self.assertEqual(post("booking-confirm",admin_commit,admin_params).status_code,403)
+
         with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
             confirmed=post("booking-confirm",commit)
             self.assertEqual(confirmed.status_code,200,confirmed.text)
