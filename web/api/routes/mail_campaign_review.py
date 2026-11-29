@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import User, get_db
@@ -189,6 +190,88 @@ async def studio_preparation_campaigns(user_id: int, x_studio_key: str = Header(
             ORDER BY c.updated_at DESC,c.id DESC LIMIT 20
         """).fetchall()
         return {"campaigns": [dict(row) for row in rows]}
+
+
+def _draft_cohort(db, campaign_id, request_id):
+    campaign_row = _studio_campaign(db, campaign_id)
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise HTTPException(422, "Неверное поручение")
+    receipt = db.execute(
+        "SELECT info FROM campaign_event WHERE campaign_id=? AND event='studio_prepare' AND recipient_id=?",
+        (campaign_id, request_id)).fetchone()
+    if receipt is None:
+        raise HTTPException(404, "Поручение не найдено")
+    rows = db.execute("""
+        SELECT r.id,r.company,r.status,r.subject,r.body
+        FROM campaign_event e JOIN campaign_recipient r
+          ON r.id=e.recipient_id AND r.campaign_id=e.campaign_id
+        WHERE e.campaign_id=? AND e.event='studio_prepare_recipient' AND e.info=?
+        AND r.status IN ('review','approved') AND r.subject!='' AND r.body!=''
+        ORDER BY r.id LIMIT 26
+    """, (campaign_id, request_id)).fetchall()
+    if len(rows) > 25:
+        raise HTTPException(409, "Некорректный состав поручения")
+    return campaign_row, rows
+
+
+def _draft_revision(campaign_id, request_id, campaign_status, row):
+    return hashlib.sha256(json.dumps(
+        [campaign_id, request_id, campaign_status, *list(row)],
+        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+@router.get("/internal/studio/preparation-drafts")
+async def studio_preparation_drafts(campaign_id: str, request_id: str, user_id: int,
+                                   x_studio_key: str = Header(default=""),
+                                   session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN")
+        c, rows = _draft_cohort(db, campaign_id, request_id)
+        drafts = [{"id": r["id"], "company": r["company"][:160], "status": r["status"],
+                   "subject": r["subject"], "body": r["body"],
+                   "revision": _draft_revision(campaign_id, request_id, c["status"], r)}
+                  for r in rows]
+        return JSONResponse({"campaign_id": campaign_id, "request_id": request_id,
+                             "editable": c["status"] in ("draft", "paused"), "drafts": drafts},
+                            headers={"Cache-Control": "private, no-store"})
+
+
+class StudioDraftEdit(EditedMessage):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    recipient_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-zA-Z_-]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/internal/studio/preparation-draft-edit")
+async def studio_preparation_draft_edit(data: StudioDraftEdit, campaign_id: str,
+                                       request_id: str, user_id: int,
+                                       x_studio_key: str = Header(default=""),
+                                       session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in data.subject):
+        raise HTTPException(422, "Недопустимая тема")
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        c, rows = _draft_cohort(db, campaign_id, request_id)
+        row = next((r for r in rows if r["id"] == data.recipient_id), None)
+        if row is None:
+            raise HTTPException(404, "Черновик не найден")
+        if c["status"] not in ("draft", "paused") or not hmac.compare_digest(
+                data.revision, _draft_revision(campaign_id, request_id, c["status"], row)):
+            raise HTTPException(409, "Черновик изменился; загрузите актуальную версию")
+        updated = db.execute(
+            "UPDATE campaign_recipient SET subject=?,body=?,status='review',review_note=? "
+            "WHERE campaign_id=? AND id=? AND status IN ('review','approved')",
+            (data.subject, data.body, "Изменено владельцем; новая проверка ИИ не выполнялась",
+             campaign_id, data.recipient_id))
+        if updated.rowcount != 1:
+            raise HTTPException(409, "Черновик изменился")
+        audit(db, campaign_id, "edited", data.recipient_id)
+        return JSONResponse({"saved": True, "status": "review"},
+                            headers={"Cache-Control": "private, no-store"})
 
 
 @router.patch("/{campaign_id}/recipients/{recipient_id}")
