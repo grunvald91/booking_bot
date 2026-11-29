@@ -246,13 +246,26 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview.status_code,200,preview.text)
         self.assertNotIn("anna@example.com",preview.text)
         self.assertNotIn("+79990000001",preview.text)
-        commit={**choice,"fingerprint":preview.json()["fingerprint"],"request_id":"a"*32}
+        commit={**choice,"fingerprint":preview.json()["fingerprint"],"request_id":"a"*32,
+                "expires_at":preview.json()["expires_at"]}
+        with mock.patch("web.api.routes.studio_schedule.clock.time",return_value=commit["expires_at"]):
+            self.assertEqual(post("booking-confirm",commit).status_code,410)
+        async with self.sessions() as db:
+            (await db.get(Service,choice["service_id"])).price=1600
+            await db.commit()
+        self.assertEqual(post("booking-confirm",commit).status_code,409)
+        async with self.sessions() as db:
+            (await db.get(Service,choice["service_id"])).price=1500
+            await db.commit()
         self.assertEqual(post("booking-confirm",{**commit,"fingerprint":"b"*64}).status_code,409)
         self.assertEqual(post("booking-confirm",commit,{**params,"user_id":self.stranger_id}).status_code,403)
         with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
             confirmed=post("booking-confirm",commit)
             self.assertEqual(confirmed.status_code,200,confirmed.text)
             self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
+            self.assertEqual(post("booking-confirm",{**commit,"time":"13:00"}).status_code,409)
+            with mock.patch("web.api.routes.studio_schedule.clock.time",return_value=commit["expires_at"]):
+                self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
             self.assertEqual(notify.await_count,1)
         receipt=self.client.get("/internal/studio/booking-result",params={**params,"request_id":"a"*32},headers=headers)
         self.assertEqual(receipt.json(),confirmed.json())
