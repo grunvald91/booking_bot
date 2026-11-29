@@ -483,5 +483,57 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listing.status_code,422)
 
 
+    async def test_studio_service_change_exact_quote_and_receipt(self):
+        from database.models import StudioBookingRequest, EmployeeService
+        params={"business_id":self.business_id,"user_id":self.owner_id}
+        headers={"X-Studio-Key":KEY}
+        def post(op,body,query=params):
+            return self.client.post("/internal/studio/"+op,params=query,headers=headers,json=body)
+        async with self.sessions() as db:
+            b=await db.scalar(select(Booking).where(Booking.business_id==self.business_id,
+                Booking.booking_date==self.day,Booking.status=="confirmed"))
+            bid=b.id
+            original_service=b.service_id
+            version=b.version
+            new=Service(business_id=self.business_id,name="Укладка",duration_minutes=90,price=2000)
+            too_long=Service(business_id=self.business_id,name="Длинная услуга",duration_minutes=180,price=3000)
+            db.add_all([new,too_long]); await db.flush()
+            sid,too_long_id=new.id,too_long.id
+            await db.commit()
+        choice={"booking_id":bid,"service_id":sid}
+        self.assertEqual(post("booking-service-preview",{**choice,"service_id":too_long_id}).status_code,409)
+        self.assertEqual(post("booking-service-preview",{**choice,"service_id":original_service}).status_code,409)
+        self.assertEqual(post("booking-service-preview",choice,{**params,"user_id":self.stranger_id}).status_code,403)
+        preview=post("booking-service-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(preview.json()["new"]["price"],2000)
+        self.assertEqual(preview.json()["new"]["duration_minutes"],90)
+        self.assertNotIn("+79990000001",preview.text)
+        commit={**choice,"fingerprint":preview.json()["fingerprint"],
+                "expires_at":preview.json()["expires_at"],"request_id":"7"*32}
+        async with self.sessions() as db:
+            (await db.get(Service,sid)).price=2100
+            await db.commit()
+        self.assertEqual(post("booking-service-confirm",commit).status_code,409)
+        preview=post("booking-service-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        commit.update(fingerprint=preview.json()["fingerprint"],expires_at=preview.json()["expires_at"])
+        result=post("booking-service-confirm",commit)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(post("booking-service-confirm",commit).json(),result.json())
+        self.assertEqual(post("booking-service-confirm",{**commit,"service_id":too_long_id}).status_code,409)
+        receipt=self.client.get("/internal/studio/booking-service-result",
+            params={**params,"request_id":"7"*32},headers=headers)
+        self.assertEqual(receipt.json(),result.json())
+        self.assertEqual(self.client.get("/internal/studio/booking-result",
+            params={**params,"request_id":"7"*32},headers=headers).status_code,404)
+        async with self.sessions() as db:
+            b=await db.get(Booking,bid)
+            self.assertEqual((b.service_id,b.resource_duration_minutes,b.estimated_price,b.version),
+                             (sid,90,2100,version+1))
+            self.assertEqual(b.booking_time,time(10,0))
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+
+
 if __name__ == '__main__':
     unittest.main()
