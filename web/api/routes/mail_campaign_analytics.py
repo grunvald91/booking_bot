@@ -47,6 +47,7 @@ def label_reply(campaign_id: str, recipient_id: str, label: ReplyLabel,
                 _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         item = db.execute(
             "SELECT email FROM campaign_recipient WHERE campaign_id=? AND id=?",
             (campaign_id, recipient_id),
@@ -64,6 +65,10 @@ def label_reply(campaign_id: str, recipient_id: str, label: ReplyLabel,
                 "INSERT OR IGNORE INTO campaign_exclusions VALUES (?,?,?)",
                 (item["email"], "not_interested", utcnow()),
             )
+            db.execute(
+                "UPDATE campaign_recipient SET status='excluded' WHERE email=? "
+                "AND status IN ('new','research_queued','researching','draft_error','review','approved')",
+                (item["email"],))
     return {"status": label.status}
 
 
