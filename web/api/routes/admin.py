@@ -981,34 +981,8 @@ async def change_booking_service_route(
     return _admin_booking_out(refreshed)
 
 
-# ---------- POST /admin/bookings/{id}/reschedule ----------
-
-@router.post("/bookings/{booking_id}/reschedule", response_model=AdminBookingOut)
-async def admin_reschedule_booking(
-    booking_id: int,
-    data: AdminRescheduleIn,
-    user: User = Depends(get_current_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Move a whole visit atomically and notify every affected party."""
-    biz_ids = await _get_owner_business_ids(db, user)
-
-    result = await db.execute(
-        select(Booking)
-        .where(Booking.id == booking_id)
-        .options(
-            selectinload(Booking.client),
-            selectinload(Booking.business),
-            selectinload(Booking.service),
-            selectinload(Booking.employee),
-        )
-        .with_for_update()
-    )
-    booking = result.scalar_one_or_none()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    if booking.business_id not in biz_ids:
-        raise HTTPException(status_code=403, detail="Not your business")
+async def move_admin_visit(db, booking, data):
+    """Existing visit move, without commit: caller owns transaction."""
     if booking.status not in ACTIVE_BOOKING_STATUSES:
         raise HTTPException(status_code=400, detail="Эту запись нельзя перенести")
 
@@ -1109,15 +1083,10 @@ async def admin_reschedule_booking(
     from bot.services.notification_events import clear_upcoming_reminder_deliveries
     await clear_upcoming_reminder_deliveries(visit, db)
 
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        message = str(exc).lower()
-        if "bookings_no_active_resource_overlap" in message or "exclusion" in message:
-            raise HTTPException(status_code=409, detail="На это время уже есть запись") from exc
-        raise
+    return visit, old_date, old_time
 
+
+async def notify_admin_reschedule(db, visit, old_date, old_time, booking_id):
     try:
         from bot.services.notification_events import dispatch_booking_event
         await dispatch_booking_event(
@@ -1136,6 +1105,48 @@ async def admin_reschedule_booking(
             notification_error,
             exc_info=True,
         )
+
+
+# ---------- POST /admin/bookings/{id}/reschedule ----------
+
+@router.post("/bookings/{booking_id}/reschedule", response_model=AdminBookingOut)
+async def admin_reschedule_booking(
+    booking_id: int,
+    data: AdminRescheduleIn,
+    user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Move a whole visit atomically and notify every affected party."""
+    biz_ids = await _get_owner_business_ids(db, user)
+
+    result = await db.execute(
+        select(Booking)
+        .where(Booking.id == booking_id)
+        .options(
+            selectinload(Booking.client),
+            selectinload(Booking.business),
+            selectinload(Booking.service),
+            selectinload(Booking.employee),
+        )
+        .with_for_update()
+    )
+    booking = result.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.business_id not in biz_ids:
+        raise HTTPException(status_code=403, detail="Not your business")
+    visit, old_date, old_time = await move_admin_visit(db, booking, data)
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        message = str(exc).lower()
+        if "bookings_no_active_resource_overlap" in message or "exclusion" in message:
+            raise HTTPException(status_code=409, detail="На это время уже есть запись") from exc
+        raise
+
+    await notify_admin_reschedule(db, visit, old_date, old_time, booking_id)
 
     refreshed = (
         await db.execute(
