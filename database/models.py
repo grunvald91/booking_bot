@@ -200,6 +200,18 @@ class UserAccountMerge(Base):
     merged_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class StudioBookingRequest(Base):
+    """Durable idempotency receipt for one confirmed Studio admin booking."""
+    __tablename__ = "studio_booking_requests"
+    request_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    # Preserve the original receipt even if the booking is later deleted.
+    booking_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
 class BookingReceipt(Base):
     __tablename__ = "booking_receipts"
     id: Mapped[int] = mapped_column(primary_key=True)
