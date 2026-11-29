@@ -300,3 +300,43 @@ async def studio_booking_options(
         "slots":slots,"prepayment_enabled":bool(business.prepayment_enabled),
         "business_type":business.business_type,
     },headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/internal/studio/booking-contacts")
+async def studio_booking_contacts(
+    business_id: int, user_id: int,
+    q: str = Query("", max_length=100),
+    contact_key: str | None = Query(None, pattern=r"^[um]:[1-9][0-9]{0,17}$"),
+    page: int = Query(1, ge=1, le=10000),
+    x_studio_key: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reuse CRM's tenant-filtered search without exporting full contacts."""
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403,"Forbidden")
+    if user_id<=0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
+        raise HTTPException(403,"Forbidden")
+    q=q.strip()
+    if contact_key is not None:
+        if q or page != 1:
+            raise HTTPException(422,"Выберите один контакт")
+        from .crm import _find, _row
+        user, meta = await _find(db,business_id,contact_key)
+        has_booking = user is not None and await db.scalar(select(Booking.id).where(
+            Booking.business_id==business_id,Booking.client_id==user.id).limit(1)) is not None
+        result={"total":1,"items":[_row(contact_key,user,meta,account_contact=has_booking)]}
+    else:
+        if len(q)<2:
+            raise HTTPException(422,"Уточните имя или номер клиента")
+        from .crm import _list_contacts
+        result=await _list_contacts(db,business_id,q,"all",page,10)
+    def masked(phone):
+        digits="".join(c for c in (phone or "") if c.isdigit())
+        return "•••• "+digits[-4:] if len(digits)>=7 else None
+    return JSONResponse({"business_id":business_id,"page":page,
+        "has_more":result["total"]>page*10,
+        "contacts":[{"key":r["key"],"name":r["name"][:160],
+                     "phone_hint":masked(r["phone"]),
+                     "has_phone":bool(r["phone"]),"stage":r["stage"]}
+                    for r in result["items"]]},
+        headers={"Cache-Control":"private, no-store"})

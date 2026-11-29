@@ -65,6 +65,8 @@ class CRMApiTests(unittest.IsolatedAsyncioTestCase):
 
         app = FastAPI()
         app.include_router(router, prefix="/admin")
+        from web.api.routes.studio_schedule import router as studio_router
+        app.include_router(studio_router)
         async def session():
             async with self.sessions() as db:
                 yield db
@@ -80,6 +82,43 @@ class CRMApiTests(unittest.IsolatedAsyncioTestCase):
 
     def url(self, business_id, suffix=""):
         return f"/admin/businesses/{business_id}/contacts{suffix}"
+
+    async def test_studio_contact_choices_are_masked_and_scoped(self):
+        from unittest.mock import patch
+        from database.models import Employee
+        with patch.dict(os.environ,{"STUDIO_INTERNAL_KEY":"k"*40}):
+            def ask(q="Клиент",**extra):
+                return self.client.get("/internal/studio/booking-contacts",
+                    headers={"X-Studio-Key":"k"*40},params={"business_id":self.a,"user_id":self.owner_id,"q":q,**extra})
+            self.client.patch(self.url(self.a,f"/u:{self.booked_id}"),
+                              json={"notes":"SECRET","email":"private@example.org"})
+            response=ask()
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.headers["cache-control"],"private, no-store")
+            rows={r["key"]:r for r in response.json()["contacts"]}
+            self.assertEqual(rows[f"u:{self.booked_id}"]["phone_hint"],"•••• 0001")
+            self.assertIsNone(rows[f"u:{self.chatted_id}"]["phone_hint"])
+            self.assertNotIn("+79990000001",response.text)
+            self.assertNotIn("SECRET",response.text)
+            self.assertNotIn("private@example.org",response.text)
+            self.assertEqual(len(ask("0001").json()["contacts"]),1)
+            selected=ask("",contact_key=f"u:{self.booked_id}")
+            self.assertEqual(selected.status_code,200)
+            self.assertEqual(selected.json()["contacts"],[rows[f"u:{self.booked_id}"]])
+            self.assertEqual(ask("",contact_key=f"u:{self.foreign_client_id}").status_code,404)
+            self.assertEqual(ask(business_id=self.foreign).status_code,403)
+            self.assertEqual(ask(user_id=self.chatted_id).status_code,403)
+            async with self.sessions() as db:
+                business=await db.get(Business,self.a)
+                business.studio_admin_access=True
+                db.add(Employee(business_id=self.a,name="Админ",role="administrator",
+                                telegram_id=904,is_active=True))
+                await db.commit()
+            self.assertEqual(ask(user_id=self.chatted_id).status_code,200)
+            async with self.sessions() as db:
+                (await db.get(Business,self.a)).studio_admin_access=False
+                await db.commit()
+            self.assertEqual(ask(user_id=self.chatted_id).status_code,403)
 
     async def test_list_auto_includes_bookings_and_registered_chat_only(self):
         response = self.client.get(self.url(self.a))

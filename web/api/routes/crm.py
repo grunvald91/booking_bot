@@ -152,6 +152,10 @@ async def list_contacts(
     db: AsyncSession = Depends(get_db),
 ):
     await _guard(db, owner, business_id)
+    return await _list_contacts(db,business_id,q,stage,page,page_size)
+
+
+async def _list_contacts(db, business_id, q, stage, page, page_size):
     stats = await _booking_stats(db, business_id)
     booked = await db.execute(
         select(User, CRMContact, stats.c.total, stats.c.completed,
