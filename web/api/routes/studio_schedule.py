@@ -614,11 +614,15 @@ async def studio_move_list(business_id: int,user_id: int,
     await _booking_actor(db,business_id,user_id,x_studio_key)
     today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
     if booking_id is not None:
+        if day is not None or contact_key is not None:
+            raise HTTPException(422,"Выберите номер записи либо фильтры")
         rows=[await _move_booking(db,business_id,booking_id)]
     else:
         stmt=select(Booking).where(Booking.business_id==business_id,
             Booking.status.in_(["pending","confirmed"]),Booking.booking_date>=(day or today),
             Booking.booking_date<=(day or today+timedelta(days=30)))
+        if day is None or day==today:
+            stmt=stmt.where((Booking.booking_date>today) | (Booking.booking_time>datetime.now(ZoneInfo(SCHEDULE_TZ)).time()))
         if contact_key:
             stmt=stmt.where(Booking.client_id==int(contact_key[2:]))
         rows=list((await db.scalars(stmt.options(selectinload(Booking.client),
@@ -628,15 +632,29 @@ async def studio_move_list(business_id: int,user_id: int,
         "has_more":len(rows)>20},headers={"Cache-Control":"private, no-store"})
 
 
+def _require_simple_future_visit(b):
+    """Never change a financial or already-started visit through the narrow Studio API."""
+    if (not b.business.is_active or b.business.prepayment_enabled
+        or b.business.business_type=="venue_rental" or b.duration_minutes is not None
+        or b.status not in ("pending","confirmed") or b.prepayment_amount is not None
+        or b.prepayment_requested_at is not None or b.prepayment_confirmed_at is not None
+        or b.subscription_usage_id is not None or b.price_requires_confirmation
+        or not b.occupies_resource or not b.employee_id or b.resource_duration_minutes<=0):
+        raise HTTPException(422,"Для этой записи используйте штатное расписание")
+    now=datetime.now(ZoneInfo(SCHEDULE_TZ)).replace(tzinfo=None)
+    if datetime.combine(b.booking_date,b.booking_time)<=now:
+        raise HTTPException(422,"Запись уже началась. Используйте штатное расписание")
+
+
 async def _move_preview(db,business_id,user_id,choice,key,expires_at,booking=None):
     from database.booking_safety import contiguous_visit_bookings,ACTIVE_BOOKING_STATUSES
     from .client import get_slots
     b=booking or await _move_booking(db,business_id,choice.booking_id)
     biz=b.business
-    if (not biz.is_active or biz.prepayment_enabled or biz.business_type=="venue_rental"
-        or b.status not in ("pending","confirmed") or b.prepayment_amount is not None
-        or b.duration_minutes is not None or not b.occupies_resource or not b.employee_id
-        or not b.service.is_active or b.service.is_additional
+    _require_simple_future_visit(b)
+    if (not b.service.is_active or b.service.is_additional
+        or b.service.pricing_type not in (None,"fixed") or b.service.is_hourly_price
+        or b.service.group_pricing or b.service.tariff_description
         or (biz.working_hours_start and biz.working_hours_end and biz.working_hours_end<=biz.working_hours_start)):
         raise HTTPException(422,"Используйте штатное расписание для этой записи")
     visit=await contiguous_visit_bookings(db,b,statuses=ACTIVE_BOOKING_STATUSES)
@@ -703,8 +721,17 @@ async def studio_move_confirm(body: StudioMoveCommit,business_id: int,user_id: i
         raise HTTPException(410,"Карточка истекла")
     choice=StudioMoveSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
     b=await _move_booking(db,business_id,choice.booking_id,lock=True)
+    # Check tenant/resource before taking advisory locks; reject forged foreign IDs.
+    if not await db.scalar(select(Employee.id).where(Employee.id==choice.resource_id,
+        Employee.business_id==business_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"]))):
+        raise HTTPException(404,"Мастер не найден")
+    _require_simple_future_visit(b)
     for rid in sorted({r for r in (b.employee_id,choice.resource_id) if r}):
         await lock_resource_days(db,rid,[b.booking_date,choice.day])
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    await _booking_actor(db,business_id,user_id,x_studio_key)
     preview=await _move_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at,b)
     if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
         raise HTTPException(409,"Запись изменилась. Подготовьте новую карточку")
@@ -755,15 +782,7 @@ async def _cancel_preview(db,business_id,user_id,choice,key,expires_at,booking=N
     b=booking or await _move_booking(db,business_id,choice.booking_id)
     if b.status=="cancelled":
         raise HTTPException(409,"Запись уже отменена")
-    # Do not silently handle a payment, rental, or partially selected visit.
-    if (not b.business.is_active or b.business.prepayment_enabled
-        or b.business.business_type=="venue_rental" or b.duration_minutes is not None
-        or b.status not in ("pending","confirmed") or b.prepayment_amount is not None
-        or not b.occupies_resource or not b.employee_id):
-        raise HTTPException(422,"Для этой записи используйте штатное расписание")
-    now=datetime.now(ZoneInfo(SCHEDULE_TZ)).replace(tzinfo=None)
-    if datetime.combine(b.booking_date,b.booking_time)<=now:
-        raise HTTPException(422,"Запись уже началась. Используйте штатное расписание")
+    _require_simple_future_visit(b)
     visit=await contiguous_visit_bookings(db,b,statuses=ACTIVE_BOOKING_STATUSES)
     if len(visit)!=1 or visit[0].id!=b.id:
         raise HTTPException(422,"Составной визит отменяется в штатном расписании")
@@ -812,7 +831,11 @@ async def studio_cancel_confirm(body: StudioCancelCommit,business_id: int,user_i
         raise HTTPException(410,"Карточка истекла")
     choice=StudioCancelSelection(booking_id=body.booking_id)
     b=await _move_booking(db,business_id,choice.booking_id,lock=True)
+    _require_simple_future_visit(b)
     await lock_resource_days(db,b.employee_id,[b.booking_date])
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка истекла")
+    await _booking_actor(db,business_id,user_id,x_studio_key)
     preview=await _cancel_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at,b)
     if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
         raise HTTPException(409,"Запись изменилась. Подготовьте новую карточку")
