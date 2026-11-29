@@ -297,11 +297,17 @@ class StudioMailPreparationTests(unittest.IsolatedAsyncioTestCase):
             request = request.model_copy(update={"fingerprint": preview["fingerprint"]})
             result = await review.studio_prepare(request, campaign_id, 7, "k"*40, session)
             self.assertEqual(result["queued"], 1)
+            progress = await review.studio_preparation_progress(campaign_id, request.request_id, 7, "k"*40, session)
+            self.assertEqual(progress["status_counts"], {"research_queued": 1})
             with owner_mail.db_open() as db:
                 self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r'").fetchone()[0], "research_queued")
                 db.execute("UPDATE campaign_recipient SET status='draft_error' WHERE id='r'")
             again = await review.studio_prepare(request, campaign_id, 7, "k"*40, session)
             self.assertTrue(again["replayed"])
+            progress = await review.studio_preparation_progress(campaign_id, request.request_id, 7, "k"*40, session)
+            self.assertEqual(progress["status_counts"], {"draft_error": 1})
+            listing = await review.studio_preparation_campaigns(7, "k"*40, session)
+            self.assertEqual(listing["campaigns"][0]["eligible"], 1)
             with owner_mail.db_open() as db:
                 self.assertEqual(db.execute("SELECT status FROM campaign_recipient WHERE id='r'").fetchone()[0], "draft_error")
                 self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (campaign_id,)).fetchone()[0], "draft")
