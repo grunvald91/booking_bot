@@ -674,5 +674,55 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT count(DISTINCT recipient_id) FROM campaign_event WHERE event='send_attempt'").fetchone()[0],2)
 
 
+    async def test_reopen_campaigns_without_chat_history(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize, audit
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+        }):
+            cid,foreign,rid = "a"*32,"b"*32,"c"*32
+            with owner_mail.db_open() as db:
+                initialize(db)
+                db.execute("INSERT INTO campaign(id,name,status,created_at,updated_at) VALUES (?,?,?,?,?)",
+                           (cid,"Кампания Сочи","running","a","z"))
+                db.execute("INSERT INTO campaign(id,name,status,company_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                           (foreign,"Кампания Сочи","running","other","a","z"))
+                for i in range(11):
+                    db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)",
+                               (f"{i:032x}","Other "+str(i),"a","a"))
+                db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,status,created_at) VALUES (?,?,?,?,?)",
+                           ("r1",cid,"private@example.org","approved","a"))
+                audit(db,cid,"studio_prepare",rid,json.dumps({"queued":1,"fingerprint":"d"*64}))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            async def listing(query="",page=1):
+                return json.loads((await review.studio_campaigns(7,query,page,"k"*40,session)).body)
+            first = await listing()
+            self.assertTrue(first["has_more"])
+            self.assertEqual(len(first["campaigns"]),10)
+            second = await listing(page=2)
+            self.assertFalse(second["has_more"])
+            self.assertEqual(len(second["campaigns"]),2)
+            filtered = await listing("сочи")
+            self.assertEqual([r["id"] for r in filtered["campaigns"]],[cid])
+            self.assertEqual(filtered["campaigns"][0]["approved"],1)
+            self.assertNotIn("private@example.org",str(filtered))
+            response = await review.studio_campaign_context(cid,7,1,"k"*40,session)
+            self.assertEqual(response.headers["cache-control"],"private, no-store")
+            context = json.loads(response.body)
+            self.assertEqual(context["preparations"][0]["request_id"],rid)
+            self.assertEqual(context["status"],"running")
+            self.assertNotIn("fingerprint",str(context))
+            with self.assertRaises(HTTPException) as wrong_company:
+                await review.studio_campaign_context(foreign,7,1,"k"*40,session)
+            self.assertEqual(wrong_company.exception.status_code,404)
+            session.get.return_value = mock.Mock(id=8,telegram_id=1)
+            with self.assertRaises(HTTPException) as denied:
+                await listing()
+            self.assertEqual(denied.exception.status_code,403)
+
+
 if __name__ == "__main__":
     unittest.main()
