@@ -62,16 +62,36 @@ import asyncio,sys,re
 from app.api.voice import get_stt
 from app.core.config import get_settings
 from app.voice.silence import speech_text
+from app.voice.stt import STTError
 async def main():
     audio=sys.stdin.buffer.read()
-    assert len(audio)>1024
-    stt=get_stt(get_settings())
-    assert stt is not None,"STT not configured"
-    result=await stt.transcribe(audio,filename="booking-smoke.wav",content_type="audio/wav",language="ru")
-    text=speech_text(result).casefold()
-    assert "завтр" in text and ("запис" in text or "перенес" in text),"Synthetic command not recognized"
-    print("LIVE_STT_SYNTHETIC_COMMAND=ok; model="+result.model)
-asyncio.run(main())
+    print("SYNTHETIC_AUDIO_BYTES="+str(len(audio)),flush=True)
+    if len(audio)<=1024:
+        print("STT_CHECK_FAILURE=audio_transport",flush=True)
+        return 2
+    settings=get_settings()
+    print("STT_CONFIG="+str(bool(settings.openrouter_api_key))+"; proxy="+str(bool(settings.whiteboard_proxy_url))+"; model="+str(settings.voice_stt_model),flush=True)
+    try:
+        stt=get_stt(settings)
+        if stt is None:
+            print("STT_CHECK_FAILURE=not_configured",flush=True)
+            return 2
+        result=await stt.transcribe(audio,filename="booking-smoke.wav",content_type="audio/wav",language="ru")
+        text=speech_text(result).casefold()
+        print("STT_RESPONSE=received; chars="+str(len(text))+"; tomorrow="+str("завтр" in text)+"; booking="+str("запис" in text or "перенес" in text),flush=True)
+        if "завтр" not in text or not ("запис" in text or "перенес" in text):
+            print("STT_CHECK_FAILURE=synthetic_phrase_mismatch",flush=True)
+            return 2
+        print("LIVE_STT_SYNTHETIC_COMMAND=ok; model="+result.model,flush=True)
+        return 0
+    except STTError as exc:
+        # STTError has controlled sanitized status messages, no credentials or audio.
+        print("STT_CHECK_FAILURE=provider; "+str(exc)[:180],flush=True)
+        return 2
+    except Exception as exc:
+        print("STT_CHECK_FAILURE=runtime; "+type(exc).__name__,flush=True)
+        return 2
+sys.exit(asyncio.run(main()))
 """
 
 def main():
@@ -90,9 +110,9 @@ def main():
             stdin,stdout,_=client.exec_command("docker exec -i ai-growth-os-api-1 python -c "+shlex.quote(STT_CHECK),timeout=150)
             stdin.write(audio);stdin.flush();stdin.channel.shutdown_write()
             out=stdout.read().decode("utf-8","replace")
+            print(out,flush=True)
             if stdout.channel.recv_exit_status():
                 raise RuntimeError("Live STT synthetic command check failed (no customer data sent)")
-            print(out)
     finally:
         client.close()
 
