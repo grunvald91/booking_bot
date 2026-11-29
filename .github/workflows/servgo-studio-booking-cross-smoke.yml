@@ -1,0 +1,32 @@
+name: Studio booking live integration and voice smoke
+on:
+  push:
+    branches: [ops/studio-booking-release]
+    paths:
+      - '.github/workflows/servgo-studio-booking-cross-smoke.yml'
+      - 'scripts/studio_booking_cross_component_smoke.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: servgo-studio-backend-deploy
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+      - name: Generate a non-personal synthetic Russian test phrase
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng
+          espeak-ng -v ru -s 135 -w /tmp/booking-smoke.wav 'Перенеси запись на завтра в пятнадцать тридцать'
+      - name: Verify live services and one synthetic speech recognition
+        env:
+          SMOKE_AUDIO: /tmp/booking-smoke.wav
+        run: python -m scripts.studio_booking_cross_component_smoke
