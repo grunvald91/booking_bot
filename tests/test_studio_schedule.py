@@ -193,5 +193,43 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(body['free_slots'][0]['resource_id'])
 
 
+    async def test_booking_options_are_service_specific_and_private(self):
+        def options(**extra):
+            return self.client.get("/internal/studio/booking-options",headers={"X-Studio-Key":KEY},
+                params={"business_id":self.business_id,"user_id":self.owner_id,"day":self.day.isoformat(),**extra})
+        catalogue = options(service_query="СТРИЖКА")
+        self.assertEqual(catalogue.status_code,200)
+        self.assertEqual(catalogue.headers["cache-control"],"private, no-store")
+        result = catalogue.json()
+        self.assertEqual([s["name"] for s in result["services"]],["Стрижка"])
+        self.assertEqual([r["name"] for r in result["resources"]],["Мария"])
+        self.assertEqual(result["slots"],[])
+        sid = result["services"][0]["id"]
+        available = options(service_id=sid,resource_id=self.master_id)
+        self.assertEqual(available.status_code,200)
+        self.assertEqual(available.json()["slots"],[{"resource_id":self.master_id,"times":["11:00","13:00"]}])
+        self.assertNotIn("anna@example.com",available.text)
+        self.assertNotIn("Анна Петрова",available.text)
+        self.assertEqual(options(user_id=self.stranger_id).status_code,403)
+        self.assertEqual(options(resource_id=999999).status_code,404)
+        self.assertEqual(options(service_id=999999).status_code,404)
+        self.assertEqual(options(day=(self.today-timedelta(days=1)).isoformat()).status_code,422)
+        missing = self.client.get("/internal/studio/booking-options",headers={"X-Studio-Key":KEY},
+                                  params={"business_id":self.business_id})
+        self.assertEqual(missing.status_code,422)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
+            business = await db.get(Business,self.business_id)
+            business.studio_admin_access = True
+            db.add(Employee(business_id=self.business_id,name="Оператор",role="administrator",
+                            telegram_id=2,is_active=True))
+            await db.commit()
+        self.assertEqual(options(user_id=self.stranger_id,service_id=sid).status_code,200)
+        async with self.sessions() as db:
+            (await db.get(Business,self.business_id)).studio_admin_access = False
+            await db.commit()
+        self.assertEqual(options(user_id=self.stranger_id).status_code,403)
+
+
 if __name__ == '__main__':
     unittest.main()
