@@ -305,7 +305,8 @@ async def studio_booking_options(
 @router.get("/internal/studio/booking-contacts")
 async def studio_booking_contacts(
     business_id: int, user_id: int,
-    q: str = Query(..., min_length=2, max_length=100),
+    q: str = Query("", max_length=100),
+    contact_key: str | None = Query(None, pattern=r"^[um]:[1-9][0-9]{0,17}$"),
     page: int = Query(1, ge=1, le=10000),
     x_studio_key: str = Header(default=""),
     db: AsyncSession = Depends(get_db),
@@ -316,10 +317,19 @@ async def studio_booking_contacts(
     if user_id<=0 or await studio_role(db,user_id,business_id) not in ("owner","co_owner","administrator"):
         raise HTTPException(403,"Forbidden")
     q=q.strip()
-    if len(q)<2:
-        raise HTTPException(422,"Уточните имя или номер клиента")
-    from .crm import _list_contacts
-    result=await _list_contacts(db,business_id,q,"all",page,10)
+    if contact_key is not None:
+        if q or page != 1:
+            raise HTTPException(422,"Выберите один контакт")
+        from .crm import _find, _row
+        user, meta = await _find(db,business_id,contact_key)
+        has_booking = user is not None and await db.scalar(select(Booking.id).where(
+            Booking.business_id==business_id,Booking.client_id==user.id).limit(1)) is not None
+        result={"total":1,"items":[_row(contact_key,user,meta,account_contact=has_booking)]}
+    else:
+        if len(q)<2:
+            raise HTTPException(422,"Уточните имя или номер клиента")
+        from .crm import _list_contacts
+        result=await _list_contacts(db,business_id,q,"all",page,10)
     def masked(phone):
         digits="".join(c for c in (phone or "") if c.isdigit())
         return "•••• "+digits[-4:] if len(digits)>=7 else None
