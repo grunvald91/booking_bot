@@ -268,6 +268,25 @@ def initialize(db) -> None:
 RUNNING: dict[str, asyncio.Task] = {}
 
 
+def _active_search(job_id):
+    task = RUNNING.get(job_id)
+    return task is not None and not task.done()
+
+
+def _search_status(job_id, status):
+    if status == "running" and not _active_search(job_id):
+        return "interrupted"
+    return status
+
+
+def _visible_job(row):
+    job = dict(row)
+    status = _search_status(job["id"], job["status"])
+    if status != job["status"]:
+        job.update(status=status, message="Сервис перезапускался; найденное сохранено")
+    return job
+
+
 def _saved_page(job_id, page):
     with db_open() as db:
         initialize(db)
@@ -414,13 +433,19 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                     if not _is_running(job_id):
                         return
                     await asyncio.sleep(pause)
+                    if not _is_running(job_id):
+                        return
                     page_html = await fetch(client, firm_url(city, firm_id))
+                    if not _is_running(job_id):
+                        return
                     card = parse_firm_page(page_html, firm_id) if page_html else None
                     if card is None or not card["name"]:
                         continue
                     source = "2ГИС" if card["email"] else ""
                     if not card["email"] and card["website"]:
                         site = await asyncio.to_thread(research_public_site, card["website"], 3_000_000, True)
+                        if not _is_running(job_id):
+                            return
                         card["email"] = email_from_site(site)
                         source = "сайт" if card["email"] else ""
                     if card["email"]:
@@ -533,6 +558,8 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 email = email_from_site(site or {})
             except Exception:
                 email = ""
+            if not _is_running(job_id):
+                return False
             # Do not pretend the search city or query niche is a verified company attribute.
             evidence = (str((site or {}).get("excerpt") or "") + " " + item["evidence"])[:1000]
             card = {"name": item["name"], "address": "", "rubrics": [],
@@ -559,7 +586,14 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
         for at in range(0, len(candidates), 3):
             if not _is_running(job_id):
                 return
-            ready += sum(await asyncio.gather(*(enrich(c) for c in candidates[at:at + 3])))
+            # Keep this search active until all enrichment tasks in the batch settle.
+            outcome = await asyncio.gather(
+                *(enrich(c) for c in candidates[at:at + 3]), return_exceptions=True,
+            )
+            for result in outcome:
+                if isinstance(result, BaseException):
+                    raise result
+                ready += result
             if want and ready >= want:
                 _finish(job_id, "done", "Найдено запрошенное число подходящих компаний с почтой")
                 return
@@ -644,6 +678,8 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                         card["email"] = email_from_site(site or {})
                     except Exception:
                         pass
+                if not _is_running(job_id):
+                    return
                 if card["email"]:
                     fit, reason = await judge(card, brief)
                 else:
@@ -704,12 +740,7 @@ def _view(db, job_id: str) -> dict:
     job = db.execute("SELECT * FROM search_job WHERE id=?", (job_id,)).fetchone()
     if job is None:
         raise HTTPException(404, "Поиск не найден")
-    job = dict(job)
-    if job["status"] == "running" and job_id not in RUNNING:
-        # The service was restarted while the search ran.
-        db.execute("UPDATE search_job SET status='interrupted',message=? WHERE id=?",
-                   ("Сервис перезапускался; найденное сохранено", job_id))
-        job["status"], job["message"] = "interrupted", "Сервис перезапускался; найденное сохранено"
+    job = _visible_job(job)
     hits = [dict(row) for row in db.execute("SELECT * FROM search_hit WHERE job_id=? ORDER BY rowid", (job_id,))]
     try:
         elapsed = max(0, int((datetime.now(timezone.utc) -
@@ -857,8 +888,8 @@ async def studio_search_progress(user_id: int, job_id: str | None = None,
         raise HTTPException(422, "Неверный идентификатор поиска")
     result = await asyncio.to_thread(_studio_search_progress, job_id)
     job = result.get("job")
-    if job and job["status"] == "running" and not _active_search(job["id"]):
-        job["status"] = "interrupted"
+    if job:
+        job["status"] = _search_status(job["id"], job["status"])
     return result
 
 
@@ -914,7 +945,7 @@ async def _start_search(data: SearchInput, *, request_id: str | None = None):
 def recent(_=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
-        return [dict(row) for row in db.execute("SELECT * FROM search_job ORDER BY created_at DESC LIMIT 30")]
+        return [_visible_job(row) for row in db.execute("SELECT * FROM search_job ORDER BY created_at DESC LIMIT 30")]
 
 
 @router.get("/{job_id}")
@@ -927,18 +958,11 @@ def detail(job_id: str, _=Depends(mail_owner)):
 RESUMABLE = ("interrupted", "error", "blocked", "cancelled")
 
 
-def _active_search(job_id):
-    task = RUNNING.get(job_id)
-    return task is not None and not task.done()
-
-
 def _resume_snapshot(db, job_id, *, studio=False):
     row = db.execute("SELECT * FROM search_job WHERE id=?", (job_id,)).fetchone()
     if row is None or (studio and row["company_id"] != ""):
         raise HTTPException(404,"Поиск не найден")
-    state = row["status"]
-    if state == "running" and not _active_search(job_id):
-        state = "interrupted"
+    state = _search_status(job_id, row["status"])
     found, ready = db.execute(
         "SELECT count(*), COALESCE(SUM(fit=1 AND email!=''),0) FROM search_hit WHERE job_id=?",
         (job_id,)).fetchone()
@@ -980,6 +1004,16 @@ def _resume_receipt(db, job_id, data):
     return None
 
 
+def _validate_resume(row, snapshot, data):
+    if any(not task.done() for task in RUNNING.values()):
+        raise HTTPException(409, "Другой поиск уже выполняется")
+    if snapshot["status"] not in RESUMABLE:
+        raise HTTPException(409, "Этот поиск не требует возобновления")
+    if data is not None and (not hmac.compare_digest(snapshot["revision"], data.revision)
+                             or not isinstance(row["want"], int) or not 1 <= row["want"] <= 25):
+        raise HTTPException(409, "Поиск изменился; требуется новое подтверждение")
+
+
 async def _resume_search(job_id, *, data=None):
     studio = data is not None
     with db_open() as db:
@@ -989,6 +1023,7 @@ async def _resume_search(job_id, *, data=None):
             previous = _resume_receipt(db,job_id,data)
             if previous:
                 return previous
+        _validate_resume(row, snapshot, data)
         provider = row["provider"]
     # Network checks outside SQLite write transactions.
     if provider == "exa" and not os.getenv("EXA_API_KEY","").strip():
@@ -1005,13 +1040,7 @@ async def _resume_search(job_id, *, data=None):
             previous = _resume_receipt(db,job_id,data)
             if previous:
                 return previous
-        if any(not task.done() for task in RUNNING.values()):
-            raise HTTPException(409,"Другой поиск уже выполняется")
-        if snapshot["status"] not in RESUMABLE:
-            raise HTTPException(409,"Этот поиск не требует возобновления")
-        if studio and (not hmac.compare_digest(snapshot["revision"],data.revision)
-                       or not isinstance(row["want"],int) or not 1 <= row["want"] <= 25):
-            raise HTTPException(409,"Поиск изменился; требуется новое подтверждение")
+        _validate_resume(row, snapshot, data)
         params = (job_id,row["niche"],row["city"],row["want"],json.loads(row["company_brief"] or "{}"))
         engine = {"exa":run_exa_job,"yandex":run_yandex_job}.get(row["provider"],run_job)
         db.execute("UPDATE search_job SET status='running',message='',updated_at=? WHERE id=?",(utcnow(),job_id))
