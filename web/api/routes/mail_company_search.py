@@ -855,7 +855,11 @@ async def studio_search_progress(user_id: int, job_id: str | None = None,
         raise HTTPException(403, "Нет доступа к Mail")
     if job_id is not None and not re.fullmatch(r"[0-9a-f]{32}", job_id):
         raise HTTPException(422, "Неверный идентификатор поиска")
-    return await asyncio.to_thread(_studio_search_progress, job_id)
+    result = await asyncio.to_thread(_studio_search_progress, job_id)
+    job = result.get("job")
+    if job and job["status"] == "running" and not _active_search(job["id"]):
+        job["status"] = "interrupted"
+    return result
 
 
 def _existing_search(db, job_id, data, city):
@@ -920,30 +924,119 @@ def detail(job_id: str, _=Depends(mail_owner)):
         return _view(db, job_id)
 
 
-@router.post("/{job_id}/resume")
-async def resume(job_id: str, _=Depends(mail_owner)):
-    if any(not task.done() for task in RUNNING.values()):
-        raise HTTPException(409, "Другой поиск уже выполняется")
+RESUMABLE = ("interrupted", "error", "blocked", "cancelled")
+
+
+def _active_search(job_id):
+    task = RUNNING.get(job_id)
+    return task is not None and not task.done()
+
+
+def _resume_snapshot(db, job_id, *, studio=False):
+    row = db.execute("SELECT * FROM search_job WHERE id=?", (job_id,)).fetchone()
+    if row is None or (studio and row["company_id"] != ""):
+        raise HTTPException(404,"Поиск не найден")
+    state = row["status"]
+    if state == "running" and not _active_search(job_id):
+        state = "interrupted"
+    found, ready = db.execute(
+        "SELECT count(*), COALESCE(SUM(fit=1 AND email!=''),0) FROM search_hit WHERE job_id=?",
+        (job_id,)).fetchone()
+    revision = hashlib.sha256(json.dumps(
+        [job_id,state,row["updated_at"],row["provider"],row["niche"],row["city"],row["want"],
+         row["company_brief"],found,ready],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    return row, {"id":job_id,"status":state,"provider":row["provider"],"want":row["want"],
+                 "found":found,"ready":ready,"revision":revision}
+
+
+class StudioResumeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.get("/internal/studio/resume-preview")
+async def studio_resume_preview(job_id: str, user_id: int,
+                                 x_studio_key: str = Header(default=""),
+                                 session: AsyncSession = Depends(get_db)):
+    from .mail_campaign_review import _studio_owner
+    await _studio_owner(user_id,x_studio_key,session)
+    if not re.fullmatch(r"[0-9a-f]{32}",job_id):
+        raise HTTPException(422,"Неверный поиск")
     with db_open() as db:
         initialize(db)
-        row = db.execute("SELECT * FROM search_job WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            raise HTTPException(404, "Поиск не найден")
-        if row["status"] not in ("interrupted", "error"):
-            raise HTTPException(409, "Продолжить можно только прерванный поиск")
-        company_brief = json.loads(row["company_brief"] or "{}")
-        engine = {"exa": run_exa_job, "yandex": run_yandex_job}.get(row["provider"], run_job)
-        if row["provider"] == "exa" and not os.getenv("EXA_API_KEY", "").strip():
-            raise HTTPException(503, "Exa не настроен на сервере")
-        if row["provider"] == "yandex":
-            cap = await studio_get("/studio/internal/yandex-organizations/capabilities")
-            if not isinstance(cap, dict) or not cap.get("enabled"):
-                raise HTTPException(503, "Яндекс API не настроен в Growth")
-        db.execute("UPDATE search_job SET status='running',message='',updated_at=? WHERE id=?",
-                   (utcnow(), job_id))
-        params = (job_id, row["niche"], row["city"], row["want"], company_brief)
+        db.execute("BEGIN")
+        _,snapshot = _resume_snapshot(db,job_id,studio=True)
+        return snapshot
+
+
+def _resume_receipt(db, job_id, data):
+    row = db.execute("SELECT job_id,revision FROM search_resume_receipt WHERE request_id=?",
+                     (data.request_id,)).fetchone()
+    if row:
+        if row["job_id"] != job_id or row["revision"] != data.revision:
+            raise HTTPException(409,"Ключ уже использован")
+        return {"id":job_id,"request_id":data.request_id,"resumed":True}
+    return None
+
+
+async def _resume_search(job_id, *, data=None):
+    studio = data is not None
+    with db_open() as db:
+        initialize(db)
+        row,snapshot = _resume_snapshot(db,job_id,studio=studio)
+        if studio:
+            previous = _resume_receipt(db,job_id,data)
+            if previous:
+                return previous
+        provider = row["provider"]
+    # Network checks outside SQLite write transactions.
+    if provider == "exa" and not os.getenv("EXA_API_KEY","").strip():
+        raise HTTPException(503,"Exa не настроен на сервере")
+    if provider == "yandex":
+        cap = await studio_get("/studio/internal/yandex-organizations/capabilities")
+        if not isinstance(cap,dict) or not cap.get("enabled"):
+            raise HTTPException(503,"Яндекс API не настроен в Growth")
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        row,snapshot = _resume_snapshot(db,job_id,studio=studio)
+        if studio:
+            previous = _resume_receipt(db,job_id,data)
+            if previous:
+                return previous
+        if any(not task.done() for task in RUNNING.values()):
+            raise HTTPException(409,"Другой поиск уже выполняется")
+        if snapshot["status"] not in RESUMABLE:
+            raise HTTPException(409,"Этот поиск не требует возобновления")
+        if studio and (not hmac.compare_digest(snapshot["revision"],data.revision)
+                       or not isinstance(row["want"],int) or not 1 <= row["want"] <= 25):
+            raise HTTPException(409,"Поиск изменился; требуется новое подтверждение")
+        params = (job_id,row["niche"],row["city"],row["want"],json.loads(row["company_brief"] or "{}"))
+        engine = {"exa":run_exa_job,"yandex":run_yandex_job}.get(row["provider"],run_job)
+        db.execute("UPDATE search_job SET status='running',message='',updated_at=? WHERE id=?",(utcnow(),job_id))
+        if studio:
+            db.execute("INSERT INTO search_resume_receipt VALUES (?,?,?)",(data.request_id,job_id,data.revision))
     RUNNING[job_id] = asyncio.create_task(engine(*params))
-    return {"id": job_id, "status": "running"}
+    if studio:
+        return {"id":job_id,"request_id":data.request_id,"resumed":True}
+    return {"id":job_id,"status":"running"}
+
+
+@router.post("/internal/studio/resume")
+async def studio_resume(data: StudioResumeInput, job_id: str, user_id: int,
+                        x_studio_key: str = Header(default=""),
+                        session: AsyncSession = Depends(get_db)):
+    from .mail_campaign_review import _studio_owner
+    await _studio_owner(user_id,x_studio_key,session)
+    if not re.fullmatch(r"[0-9a-f]{32}",job_id):
+        raise HTTPException(422,"Неверный поиск")
+    return await _resume_search(job_id,data=data)
+
+
+@router.post("/{job_id}/resume")
+async def resume(job_id: str, _=Depends(mail_owner)):
+    return await _resume_search(job_id)
 
 
 @router.post("/{job_id}/cancel")
