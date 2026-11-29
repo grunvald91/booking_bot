@@ -231,5 +231,39 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options(user_id=self.stranger_id).status_code,403)
 
 
+    async def test_studio_booking_confirmation_and_receipt(self):
+        from database.models import StudioBookingRequest
+        async with self.sessions() as db:
+            client = await db.scalar(select(User).where(User.telegram_id==3))
+            service = await db.scalar(select(Service).where(Service.business_id==self.business_id))
+            choice={"contact_key":f"u:{client.id}","service_id":service.id,"resource_id":self.master_id,
+                    "day":self.day.isoformat(),"time":"11:00"}
+        params={"business_id":self.business_id,"user_id":self.owner_id}
+        headers={"X-Studio-Key":KEY}
+        def post(path,body,query=params):
+            return self.client.post("/internal/studio/"+path,params=query,headers=headers,json=body)
+        preview=post("booking-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertNotIn("anna@example.com",preview.text)
+        self.assertNotIn("+79990000001",preview.text)
+        commit={**choice,"fingerprint":preview.json()["fingerprint"],"request_id":"a"*32}
+        self.assertEqual(post("booking-confirm",{**commit,"fingerprint":"b"*64}).status_code,409)
+        self.assertEqual(post("booking-confirm",commit,{**params,"user_id":self.stranger_id}).status_code,403)
+        with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
+            confirmed=post("booking-confirm",commit)
+            self.assertEqual(confirmed.status_code,200,confirmed.text)
+            self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
+            self.assertEqual(notify.await_count,1)
+        receipt=self.client.get("/internal/studio/booking-result",params={**params,"request_id":"a"*32},headers=headers)
+        self.assertEqual(receipt.json(),confirmed.json())
+        self.assertEqual(post("booking-preview",choice).status_code,409)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+            booking=await db.get(Booking,confirmed.json()["booking_id"])
+            self.assertEqual((booking.client_id,booking.status,booking.employee_id),
+                             (client.id,"confirmed",self.master_id))
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),5)
+
+
 if __name__ == '__main__':
     unittest.main()
