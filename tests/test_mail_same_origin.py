@@ -384,6 +384,58 @@ class StudioMailDraftEditTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.exception.status_code,403)
 
 
+    async def test_batch_approval_is_atomic_and_bound_to_cohort(self):
+        import json
+        from web.api.routes import mail_campaign_review as review
+        from web.api.routes.mail_campaign_store import initialize, audit
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR": root, "STUDIO_INTERNAL_KEY": "k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID": "7", "SERVGO_MAIL_OWNER_TELEGRAM_ID": "",
+        }):
+            cid, rid = "a"*32, "b"*32
+            with owner_mail.db_open() as db:
+                initialize(db)
+                db.execute("INSERT INTO campaign(id,name,created_at,updated_at) VALUES (?,?,?,?)",
+                           (cid,"Test","a","a"))
+                for item in ("r1","r2","r3"):
+                    db.execute("INSERT INTO campaign_recipient(id,campaign_id,email,company,status,subject,body,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                               (item,cid,item+"@example.org","Company","review","Subject","Original draft body","a"))
+                audit(db,cid,"studio_prepare",rid,'{"queued":2}')
+                for item in ("r1","r2"):
+                    audit(db,cid,"studio_prepare_recipient",item,rid)
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7, telegram_id=1)
+            data = json.loads((await review.studio_preparation_drafts(cid,rid,7,"k"*40,session)).body)
+            items = [review.StudioDraftApproval(recipient_id=r["id"],revision=r["revision"]) for r in data["drafts"]]
+            async def submit(selections, user_id=7):
+                return await review.studio_preparation_drafts_approve(
+                    review.StudioDraftBatchApproval(selections=selections),cid,rid,user_id,"k"*40,session)
+            for bad, code in (
+                ([items[0],items[1].model_copy(update={"revision":"0"*64})],409),
+                ([items[0],items[1].model_copy(update={"recipient_id":"r3"})],404),
+                ([items[0],items[0]],422),
+            ):
+                with self.assertRaises(HTTPException) as error:
+                    await submit(bad)
+                self.assertEqual(error.exception.status_code,code)
+                with owner_mail.db_open() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM campaign_recipient WHERE status='approved'").fetchone()[0],0)
+            session.get.return_value = mock.Mock(id=8, telegram_id=1)
+            with self.assertRaises(HTTPException) as denied:
+                await submit(items,8)
+            self.assertEqual(denied.exception.status_code,403)
+            session.get.return_value = mock.Mock(id=7, telegram_id=1)
+            result = await submit(items)
+            self.assertEqual(json.loads(result.body),{"approved":2,"status":"approved"})
+            with self.assertRaises(HTTPException) as replay:
+                await submit(items)
+            self.assertEqual(replay.exception.status_code,409)
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_recipient WHERE status='approved'").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT count(*) FROM campaign_event WHERE event='approved'").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT status FROM campaign WHERE id=?", (cid,)).fetchone()[0],"draft")
+
+
 class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
     async def test_atomic_import_stale_and_replay(self):
         from web.api.routes.mail_campaign_store import initialize

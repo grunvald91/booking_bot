@@ -321,6 +321,30 @@ class StudioDraftApproval(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class StudioDraftBatchApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selections: list[StudioDraftApproval] = Field(min_length=1, max_length=25)
+
+
+def _approve_studio_drafts(db, campaign_id, request_id, selections):
+    db.execute("BEGIN IMMEDIATE")
+    c, rows = _draft_cohort(db, campaign_id, request_id)
+    by_id = {r["id"]: r for r in rows}
+    ids = [item.recipient_id for item in selections]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "Повторяющиеся письма")
+    if c["status"] not in ("draft", "paused"):
+        raise HTTPException(409, "Приостановите кампанию для согласования")
+    for item in selections:
+        row = by_id.get(item.recipient_id)
+        if row is None:
+            raise HTTPException(404, "Черновик не найден")
+        if row["status"] != "review" or not hmac.compare_digest(
+                item.revision, _draft_revision(campaign_id, request_id, c["status"], row)):
+            raise HTTPException(409, "Черновик изменился; загрузите актуальную версию")
+    return _approve_recipients(db, campaign_id, ids)
+
+
 @router.post("/internal/studio/preparation-draft-approve")
 async def studio_preparation_draft_approve(data: StudioDraftApproval, campaign_id: str,
                                            request_id: str, user_id: int,
@@ -329,17 +353,21 @@ async def studio_preparation_draft_approve(data: StudioDraftApproval, campaign_i
     await _studio_owner(user_id, x_studio_key, session)
     with db_open() as db:
         initialize(db)
-        db.execute("BEGIN IMMEDIATE")
-        c, rows = _draft_cohort(db, campaign_id, request_id)
-        row = next((r for r in rows if r["id"] == data.recipient_id), None)
-        if row is None:
-            raise HTTPException(404, "Черновик не найден")
-        if (c["status"] not in ("draft", "paused") or row["status"] != "review"
-                or not hmac.compare_digest(data.revision,
-                    _draft_revision(campaign_id, request_id, c["status"], row))):
-            raise HTTPException(409, "Черновик изменился; загрузите актуальную версию")
-        _approve_recipients(db, campaign_id, [data.recipient_id])
+        _approve_studio_drafts(db, campaign_id, request_id, [data])
         return JSONResponse({"approved": True, "status": "approved"},
+                            headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/internal/studio/preparation-drafts-approve")
+async def studio_preparation_drafts_approve(data: StudioDraftBatchApproval, campaign_id: str,
+                                            request_id: str, user_id: int,
+                                            x_studio_key: str = Header(default=""),
+                                            session: AsyncSession = Depends(get_db)):
+    await _studio_owner(user_id, x_studio_key, session)
+    with db_open() as db:
+        initialize(db)
+        count = _approve_studio_drafts(db, campaign_id, request_id, data.selections)
+        return JSONResponse({"approved": count, "status": "approved"},
                             headers={"Cache-Control": "private, no-store"})
 
 
