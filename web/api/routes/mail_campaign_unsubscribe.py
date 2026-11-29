@@ -50,13 +50,14 @@ async def unsubscribe(request: Request):
     address = item["address"].lower()
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
         db.execute(
             "INSERT OR REPLACE INTO campaign_exclusions VALUES (?,?,?)",
             (address, "unsubscribe", utcnow()),
         )
         db.execute(
             "UPDATE campaign_recipient SET status='excluded' WHERE email=? "
-            "AND status IN ('new','research_queued','draft_error','review','approved')",
+            "AND status IN ('new','research_queued','researching','draft_error','review','approved')",
             (address,),
         )
         audit(db, item.get("campaign_id", ""), "unsubscribed",
