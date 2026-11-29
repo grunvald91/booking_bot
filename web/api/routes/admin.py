@@ -644,6 +644,59 @@ async def analytics_overview(
     )
 
 
+async def insert_manual_visit(db, data, guest_user, service, occurrence_dates, booking_time):
+    """Shared manual booking INSERT; caller owns commit and notification."""
+    resource_duration = service.duration_minutes or 30
+    await lock_resource_days(db, data.employee_id, occurrence_dates)
+    for occ_date in occurrence_dates:
+        try:
+            await ensure_resource_available(
+                db,
+                employee_id=data.employee_id,
+                booking_date=occ_date,
+                booking_time=booking_time,
+                duration_minutes=resource_duration,
+                acquire_lock=False,
+            )
+        except BookingConflictError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Занято: {occ_date.strftime('%d.%m')} {data.time}",
+            ) from exc
+
+    created_ids: list[int] = []
+    for occ_date in occurrence_dates:
+        booking = Booking(
+            business_id=data.business_id,
+            client_id=guest_user.id,
+            service_id=data.service_id,
+            employee_id=data.employee_id,
+            booking_date=occ_date,
+            booking_time=booking_time,
+            status="confirmed",
+            notes=data.notes,
+            notify_token=str(uuid.uuid4()),
+            resource_duration_minutes=resource_duration,
+            occupies_resource=service_occupies_resource(service),
+        )
+        db.add(booking)
+        await db.flush()
+        created_ids.append(booking.id)
+
+    return created_ids
+
+
+async def notify_manual_visit(db, bookings):
+    try:
+        from bot.services.notification_events import dispatch_booking_event
+        for created in bookings:
+            await dispatch_booking_event([created], db, "booking_created",
+                                         include_client=True, staff_audience="all")
+    except Exception:
+        logger.exception("Manual booking notification failed ids=%s", [item.id for item in bookings])
+
+
 # ---------- POST /admin/bookings (manual booking) ----------
 
 @router.post("/bookings", response_model=List[AdminBookingOut])
@@ -693,45 +746,8 @@ async def create_manual_booking(
     occurrence_dates = compute_recurring_dates(data.date, data.repeat_weeks or 1)
     guest_user = await get_or_create_guest_user(db, data.client_name, data.client_phone)
 
-    resource_duration = service.duration_minutes or 30
-    await lock_resource_days(db, data.employee_id, occurrence_dates)
-    for occ_date in occurrence_dates:
-        try:
-            await ensure_resource_available(
-                db,
-                employee_id=data.employee_id,
-                booking_date=occ_date,
-                booking_time=booking_time,
-                duration_minutes=resource_duration,
-                acquire_lock=False,
-            )
-        except BookingConflictError as exc:
-            await db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail=f"Занято: {occ_date.strftime('%d.%m')} {data.time}",
-            ) from exc
-
-    created_ids: list[int] = []
-    for occ_date in occurrence_dates:
-        booking = Booking(
-            business_id=data.business_id,
-            client_id=guest_user.id,
-            service_id=data.service_id,
-            employee_id=data.employee_id,
-            booking_date=occ_date,
-            booking_time=booking_time,
-            status="confirmed",
-            notes=data.notes,
-            notify_token=str(uuid.uuid4()),
-            resource_duration_minutes=resource_duration,
-            occupies_resource=service_occupies_resource(service),
-        )
-        db.add(booking)
-        await db.flush()
-        created_ids.append(booking.id)
-
     try:
+        created_ids = await insert_manual_visit(db, data, guest_user, service, occurrence_dates, booking_time)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -755,25 +771,7 @@ async def create_manual_booking(
     )
     bookings = list(result.scalars().all())
 
-    try:
-        from bot.services.notification_events import dispatch_booking_event
-        # Recurring manual bookings are distinct visits, so notify each one
-        # independently rather than presenting the whole series as one visit.
-        for created in bookings:
-            await dispatch_booking_event(
-                [created],
-                db,
-                "booking_created",
-                include_client=True,
-                staff_audience="all",
-            )
-    except Exception as notification_error:
-        logger.error(
-            "Manual booking notification failed ids=%s: %s",
-            [item.id for item in bookings],
-            notification_error,
-            exc_info=True,
-        )
+    await notify_manual_visit(db, bookings)
 
     return [_admin_booking_out(b) for b in bookings]
 
