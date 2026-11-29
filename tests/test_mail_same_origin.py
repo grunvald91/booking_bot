@@ -724,5 +724,51 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.exception.status_code,403)
 
 
+    async def test_resume_same_search_and_cached_exa_without_repeat(self):
+        with TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "SERVGO_MAIL_DATA_DIR":root,"STUDIO_INTERNAL_KEY":"k"*40,
+            "SERVGO_MAIL_OWNER_USER_ID":"7","SERVGO_MAIL_OWNER_TELEGRAM_ID":"",
+            "EXA_API_KEY":"test-key",
+        }):
+            jid,rid = "a"*32,"b"*32
+            with owner_mail.db_open() as db:
+                search.initialize(db)
+                db.execute("INSERT INTO search_job(id,niche,city,want,provider,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                           (jid,"salons","Sochi",2,"exa","running","a","a"))
+                db.execute("INSERT INTO search_hit(job_id,firm_id,name,email,fit,imported) VALUES (?,?,?,?,?,?)",
+                           (jid,"exa-old","Old","old@example.org",1,1))
+            self.assertTrue(search._save_page(jid,0,[{"id":"exa-old","name":"Old","website":"https://old.example.org","evidence":""},
+                {"id":"exa-new","name":"New","website":"https://new.example.org","evidence":""}]))
+            session = mock.AsyncMock()
+            session.get.return_value = mock.Mock(id=7,telegram_id=1)
+            preview = await search.studio_resume_preview(jid,7,"k"*40,session)
+            self.assertEqual((preview["status"],preview["found"],preview["ready"]),("interrupted",1,1))
+            data = search.StudioResumeInput(request_id=rid,revision=preview["revision"])
+            with self.assertRaises(HTTPException) as stale:
+                await search.studio_resume(data.model_copy(update={"revision":"0"*64}),jid,7,"k"*40,session)
+            self.assertEqual(stale.exception.status_code,409)
+            with mock.patch.object(search.httpx,"AsyncClient",side_effect=AssertionError("must use cached Exa page")), \
+                 mock.patch.object(search,"research_public_site",return_value={}) as research, \
+                 mock.patch.object(search,"email_from_site",return_value="new@example.org"), \
+                 mock.patch.object(search,"judge",new=mock.AsyncMock(return_value=(1,"Fit"))) as judge:
+                result = await search.studio_resume(data,jid,7,"k"*40,session)
+                task = search.RUNNING[jid]
+                self.assertEqual(await search.studio_resume(data,jid,7,"k"*40,session),result)
+                await task
+                self.assertEqual(await search.studio_resume(data,jid,7,"k"*40,session),result)
+                research.assert_called_once()
+                judge.assert_awaited_once()
+            with owner_mail.db_open() as db:
+                self.assertEqual(db.execute("SELECT status FROM search_job WHERE id=?",(jid,)).fetchone()[0],"done")
+                self.assertEqual(db.execute("SELECT count(*) FROM search_job").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM search_hit WHERE job_id=?",(jid,)).fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT imported FROM search_hit WHERE firm_id='exa-old'").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM search_resume_receipt").fetchone()[0],1)
+            session.get.return_value = mock.Mock(id=8,telegram_id=1)
+            with self.assertRaises(HTTPException) as denied:
+                await search.studio_resume(data,jid,8,"k"*40,session)
+            self.assertEqual(denied.exception.status_code,403)
+
+
 if __name__ == "__main__":
     unittest.main()
