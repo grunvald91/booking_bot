@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 
-from .mail_campaign_store import audit, initialize, utcnow
+from .mail_campaign_store import audit, automation_enabled, initialize, utcnow
 from .owner_mail import ADDRESS, db_open, sign
 
 
@@ -47,6 +47,9 @@ def reserve_send():
     with db_open() as db:
         initialize(db)
         db.execute("BEGIN IMMEDIATE")
+        # Recheck the owner's switch inside the same transaction as reservation.
+        if not automation_enabled(db):
+            return None
         attempts = db.execute(
             "SELECT count(*) FROM campaign_event WHERE event='send_attempt' "
             "AND occurred_at>=?", (earlier,),
