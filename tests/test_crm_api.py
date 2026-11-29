@@ -102,6 +102,10 @@ class CRMApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("SECRET",response.text)
             self.assertNotIn("private@example.org",response.text)
             self.assertEqual(len(ask("0001").json()["contacts"]),1)
+            selected=ask("",contact_key=f"u:{self.booked_id}")
+            self.assertEqual(selected.status_code,200)
+            self.assertEqual(selected.json()["contacts"],[rows[f"u:{self.booked_id}"]])
+            self.assertEqual(ask("",contact_key=f"u:{self.foreign_client_id}").status_code,404)
             self.assertEqual(ask(business_id=self.foreign).status_code,403)
             self.assertEqual(ask(user_id=self.chatted_id).status_code,403)
             async with self.sessions() as db:
