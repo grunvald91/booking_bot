@@ -441,7 +441,7 @@ async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
         raise HTTPException(404,"Услуга или мастер не найдены")
     if (service.pricing_type not in (None,"fixed") or service.tariff_description
             or service.is_hourly_price or service.price is None or service.price<0
-            or service.group_pricing or service.duration_minutes is None or service.duration_minutes<=0 or not service_occupies_resource(service)
+            or service.group_pricing or service.duration_minutes is None or not 0<service.duration_minutes<=1440 or not service_occupies_resource(service)
             or await db.scalar(select(VenueTimePricing.id).where(
                 VenueTimePricing.employee_id==resource.id).limit(1)) is not None):
         raise HTTPException(422,"Сложный тариф: используйте штатную форму записи")
@@ -512,7 +512,20 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
     if body.expires_at<=int(clock.time()):
         raise HTTPException(410,"Карточка записи истекла. Проверьте новые варианты")
     choice=StudioBookingSelection.model_validate(body.model_dump(exclude={"request_id","fingerprint","expires_at"}))
+    today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
+    if not today<=choice.day<=today+timedelta(days=90):
+        raise HTTPException(422,"Выберите дату в пределах 90 дней")
+    if not await db.scalar(select(Employee.id).where(Employee.id==choice.resource_id,
+        Employee.business_id==business_id,Employee.is_active.is_(True),
+        Employee.role.notin_(["administrator","admin"]))):
+        raise HTTPException(404,"Мастер не найден")
     await lock_resource_days(db,choice.resource_id,[choice.day])
+    if not await db.scalar(select(Service).where(Service.id==choice.service_id,
+        Service.business_id==business_id).with_for_update().execution_options(populate_existing=True)):
+        raise HTTPException(404,"Услуга не найдена")
+    if body.expires_at<=int(clock.time()):
+        raise HTTPException(410,"Карточка записи истекла")
+    await _booking_actor(db,business_id,user_id,x_studio_key)
     preview,user,service,meta=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
     if not hmac.compare_digest(preview["fingerprint"],body.fingerprint):
         raise HTTPException(409,"Условия изменились. Проверьте новую карточку")
@@ -525,6 +538,9 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
                 CRMContact.user_id.is_(None)).with_for_update().execution_options(populate_existing=True))
             if meta is None:
                 raise HTTPException(409,"Контакт уже изменился. Выберите клиента заново")
+            if body.expires_at<=int(clock.time()):
+                raise HTTPException(410,"Карточка записи истекла")
+            await _booking_actor(db,business_id,user_id,x_studio_key)
             fresh,_,_,_=await _booking_preview(db,business_id,user_id,choice,x_studio_key,body.expires_at)
             if not hmac.compare_digest(fresh["fingerprint"],body.fingerprint):
                 raise HTTPException(409,"Контакт изменился. Проверьте новую карточку")
@@ -607,7 +623,7 @@ def _move_summary(b):
 
 @router.get("/internal/studio/booking-move-list")
 async def studio_move_list(business_id: int,user_id: int,
-    day: date | None=None,contact_key: str | None=Query(None,pattern=r"^u:[1-9][0-9]{0,17}$"),
+    day: date | None=None,contact_key: str | None=Query(None,pattern=r"^[um]:[1-9][0-9]{0,17}$"),
     booking_id: int | None=Query(None,ge=1),x_studio_key: str=Header(default=""),
     db: AsyncSession=Depends(get_db)):
     from sqlalchemy.orm import selectinload
@@ -624,7 +640,15 @@ async def studio_move_list(business_id: int,user_id: int,
         if day is None or day==today:
             stmt=stmt.where((Booking.booking_date>today) | (Booking.booking_time>datetime.now(ZoneInfo(SCHEDULE_TZ)).time()))
         if contact_key:
-            stmt=stmt.where(Booking.client_id==int(contact_key[2:]))
+            identifier=int(contact_key[2:])
+            if contact_key.startswith("m:"):
+                linked_id=await db.scalar(select(CRMContact.user_id).where(
+                    CRMContact.id==identifier,CRMContact.business_id==business_id))
+                if linked_id is None:
+                    return JSONResponse({"business_id":business_id,"bookings":[],"has_more":False},
+                        headers={"Cache-Control":"private, no-store"})
+                identifier=linked_id
+            stmt=stmt.where(Booking.client_id==identifier)
         rows=list((await db.scalars(stmt.options(selectinload(Booking.client),
             selectinload(Booking.service),selectinload(Booking.employee))
             .order_by(Booking.booking_date,Booking.booking_time,Booking.id).limit(21))).all())
