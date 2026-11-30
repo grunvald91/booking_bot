@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_source_is_pinned_to_verified_booking_main_and_only_api_files():
     assert BASE_SHA == 'fe6777bf5238559ead8e660157d570dca277fed8'
-    assert len(FILES) == 16
+    assert len(FILES) == 17
+    assert 'web/api/routes/admin_voice.py' in FILES and 'web/api/routes/admin_voice.py' in ADDED_FILES
     required = {
         'web/api/main.py',
         'web/api/routes/client.py',

@@ -23,6 +23,7 @@ BASE_SHA = "fe6777bf5238559ead8e660157d570dca277fed8"
 FILES = (
     "database/models.py",  # SeoBookingAttribution ORM mapping; original DB schema is preserved.
     "web/api/main.py",
+    "web/api/routes/admin_voice.py",
     "web/api/routes/client.py",  # Public business blog feed and article routes
     "web/api/routes/seo_pages.py",  # Server-side HTML and sitemap for company articles.
     "web/api/routes/seo_reporting.py",  # Owner-only booking attribution aggregation.
@@ -41,6 +42,7 @@ FILES = (
 # These are new backend files; they may legitimately be missing on the server.
 # Every other file must exist at BASE_SHA and may only be updated from that baseline.
 ADDED_FILES = frozenset({
+    "web/api/routes/admin_voice.py",
     "web/api/routes/seo_pages.py",
     "web/api/routes/seo_reporting.py",
     "web/api/seo_referrals.py",
