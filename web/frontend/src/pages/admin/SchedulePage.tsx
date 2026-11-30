@@ -1249,7 +1249,7 @@ export function SchedulePage() {
             <ScheduleVoiceButton
               key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
               businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
-              employeeId={selectedEmployeeId} online={online} onManual={() => {
+              employeeId={selectedEmployeeId} online={online} onRefresh={() => { void fetchBookings() }} onManual={() => {
                 const date = viewMode === 'week' ? new Date() : dayDate
                 const isToday = formatDateISO(date) === todayISO
                 const rounded = Math.ceil(nowMin / 5) * 5
