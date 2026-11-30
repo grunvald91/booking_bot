@@ -8,6 +8,7 @@ type Capture = {
   stream?: MediaStream
   recorder?: MediaRecorder
   started: number
+  ended?: number
   stopTimer?: number
   frame?: number
   audioContext?: AudioContext
@@ -31,7 +32,9 @@ function releaseAudio(capture: Capture) {
 }
 function discard(capture: Capture) {
   capture.controller.abort()
-  if (capture.recorder && capture.recorder.state !== 'inactive') capture.recorder.stop()
+  if (capture.recorder && capture.recorder.state !== 'inactive') {
+    try { capture.recorder.stop() } catch { /* Already stopping. */ }
+  }
   releaseAudio(capture)
   capture.chunks = []
 }
@@ -108,6 +111,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     window.clearTimeout(current.stopTimer)
     setHeld(false)
     setPhase('processing')
+    current.ended = performance.now()
     current.recorder.stop()
     releaseAudio(current)
   }
@@ -152,7 +156,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         releaseAudio(current)
         if (capture.current !== current || current.controller.signal.aborted) return
         const maxMs = Math.min(60_000, capability?.max_duration_ms ?? 60_000)
-        const duration = Math.min(maxMs, Math.round(performance.now() - current.started))
+        const duration = Math.min(maxMs, Math.round((current.ended ?? performance.now()) - current.started))
         const audio = new Blob(current.chunks, { type: recorder.mimeType || current.chunks[0]?.type || 'audio/webm' })
         current.chunks = []
         if (duration < MIN_MS || !audio.size) {
