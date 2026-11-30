@@ -48,7 +48,7 @@ jobs:
             github.actor == github.repository_owner) }}
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
