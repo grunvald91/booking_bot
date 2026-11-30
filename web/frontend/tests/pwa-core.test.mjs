@@ -1,0 +1,77 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+const script = readFileSync(new URL('../public/pwa-core.js', import.meta.url), 'utf8')
+function harness({ origin = 'https://servgo.ru', standalone = false, telegram = false, controlled = false, framed = false } = {}) {
+  const events = new Map(), swEvents = new Map(), calls = [], emitted = []
+  const sw = { controller: controlled ? {} : null, register: async (...args) => { calls.push(args); return { update: async () => {} } },
+    addEventListener: (name, fn) => swEvents.set(name, fn) }
+  const window = { matchMedia: q => ({ matches: standalone && q.includes('standalone'), addEventListener() {} }),
+    Telegram: telegram ? { WebApp: { initData: 'present' } } : undefined,
+    addEventListener: (name, fn) => events.set(name, fn), dispatchEvent: e => emitted.push(e) }
+  window.top = framed ? {} : window
+  const document = { readyState: 'loading', documentElement: { dataset: {} } }
+  const context = { window, document, navigator: { serviceWorker: sw }, location: new URL(origin),
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail } } }
+  runInNewContext(script, context)
+  return { api: window.ServGoPWA, events, swEvents, calls, emitted, sw, context, document }
+}
+test('canonical root worker registers once, duplicate script is idempotent', async () => {
+  const h = harness()
+  runInNewContext(script, h.context)
+  await Promise.all([h.api.register(), h.api.register()])
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls[0][0], '/sw.js')
+  assert.equal(h.calls[0][1].scope, '/')
+})
+test('legacy origin and embedded frames cannot register or install', async () => {
+  for (const h of [harness({origin:'https://growth.servgo.ru'}), harness({framed:true})]) {
+    assert.equal(await h.api.register(), null)
+    assert.equal(h.events.has('beforeinstallprompt'), false)
+    assert.equal(h.calls.length, 0)
+  }
+})
+test('install prompt is single use and explicitly triggered', async () => {
+  const h = harness()
+  h.api.enableInstallPrompt()
+  let prevented = 0, prompts = 0
+  h.events.get('beforeinstallprompt')({ preventDefault() { prevented++ }, prompt: async () => { prompts++ }, userChoice: Promise.resolve({ outcome: 'accepted' }) })
+  assert.equal(h.api.state().canInstall, true)
+  assert.equal(prompts, 0)
+  assert.equal(await h.api.install(), 'accepted')
+  assert.equal(await h.api.install(), 'unavailable')
+  assert.equal(prevented, 1)
+  assert.equal(prompts, 1)
+})
+test('installed and Telegram modes do not intercept native install prompt', () => {
+  for (const [options, mode] of [[{standalone:true}, 'installed'], [{telegram:true}, 'telegram']]) {
+    const h = harness(options)
+    h.api.enableInstallPrompt()
+    h.events.get('beforeinstallprompt')({preventDefault() { throw Error('unexpected interception') }})
+    assert.equal(h.api.state().mode, mode)
+    assert.equal(h.api.state().canInstall, false)
+  }
+})
+test('initial controller is not an update, replacement emits update state without reload', () => {
+  const h = harness()
+  h.sw.controller = {}
+  h.swEvents.get('controllerchange')()
+  assert.equal(h.api.state().updateAvailable, false)
+  h.sw.controller = {}
+  h.swEvents.get('controllerchange')()
+  assert.equal(h.api.state().updateAvailable, true)
+})
+test('manifest preserves existing root identity and scope', () => {
+  const m = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url)))
+  assert.equal(m.id, '/')
+  assert.equal(m.start_url, '/')
+  assert.equal(m.scope, '/')
+  assert.equal(m.display, 'standalone')
+})
+
+test('native install offer is preserved until shared UI opts in', () => {
+  const h = harness()
+  h.events.get('beforeinstallprompt')({ preventDefault() { throw Error('native prompt suppressed') } })
+  assert.equal(h.api.state().canInstall, false)
+})
