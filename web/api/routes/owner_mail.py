@@ -544,44 +544,48 @@ async def team_models() -> list[str]:
     return list(chain)
 
 
-async def hub(prompt):
+async def call_mail_model(prompt, model):
+    """One bounded network attempt; the durable planner owns the retry policy."""
     key = os.getenv("CLAUDEHUB_API_KEY") or os.getenv("XAI_API_KEY")
     if not key:
         raise HTTPException(503, "Ключ ClaudeHub не подключён")
-    # The owner's choice on the team page comes first; the env model is the fallback.
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": "Отвечай только JSON без пояснений."},
+                     {"role": "user", "content": prompt}],
+        "max_completion_tokens": int(os.getenv("SERVGO_MAIL_AI_MAX_TOKENS", "32000")),
+    }
+    # Network attempts are finite, but expiry does not cancel a durable plan.
+    async with httpx.AsyncClient(timeout=float(os.getenv("SERVGO_MAIL_AI_TIMEOUT", "300"))) as client:
+        result = await client.post("https://api.claudehub.fun/v1/chat/completions",
+                                   headers={"Authorization": "Bearer " + key}, json=body)
+        result.raise_for_status()
+    raw = result.json()["choices"][0]["message"]["content"]
+    if not isinstance(raw, str):
+        raise ValueError("Missing model content")
+    raw = raw.strip()
+    if raw.startswith(chr(96) * 3):
+        raw = raw.strip(chr(96) + "json\n ")
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("Not JSON object")
+    return parsed
+
+
+async def hub(prompt):
+    """Legacy synchronous callers retain their existing contract."""
+    if not (os.getenv("CLAUDEHUB_API_KEY") or os.getenv("XAI_API_KEY")):
+        raise HTTPException(503, "Ключ ClaudeHub не подключён")
     chain = await team_models() or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]
     for position, model in enumerate(chain):
-        body = {
-            "model": model,
-            "messages": [{"role": "system", "content": "Отвечай только JSON без пояснений."},
-                         {"role": "user", "content": prompt}],
-            # Reasoning models (DeepSeek, Kimi) spend tokens on thinking before the JSON answer;
-            # a small cap cut the JSON off. 32000 fits every model in the ClaudeHub catalog.
-            "max_completion_tokens": int(os.getenv("SERVGO_MAIL_AI_MAX_TOKENS", "32000")),
-        }
         try:
-            async with httpx.AsyncClient(timeout=float(os.getenv("SERVGO_MAIL_AI_TIMEOUT", "300"))) as client:
-                result = await client.post("https://api.claudehub.fun/v1/chat/completions",
-                                           headers={"Authorization": "Bearer " + key}, json=body)
-                result.raise_for_status()
-            raw = result.json()["choices"][0]["message"]["content"].strip()
-            if raw.startswith(chr(96) * 3):
-                raw = raw.strip(chr(96) + "json\n ")
-            parsed = json.loads(raw)
-            if not isinstance(parsed, dict):
-                raise ValueError("Not JSON object")
-            return parsed
+            return await call_mail_model(prompt, model)
         except httpx.HTTPStatusError as err:
-            # Only a busy or broken provider moves on to the next model; a rejected request would fail again.
-            transient = err.response.status_code in {429, 500, 502, 503, 504}
-            if not transient or position == len(chain) - 1:
-                raise HTTPException(502, "Модель не вернула корректный результат") from None
-        except httpx.HTTPError:
+            if err.response.status_code not in {429, 500, 502, 503, 504} or position == len(chain) - 1:
+                break
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             if position == len(chain) - 1:
-                raise HTTPException(502, "Модель не вернула корректный результат") from None
-        except (ValueError, KeyError, IndexError, TypeError):
-            if position == len(chain) - 1:
-                raise HTTPException(502, "Модель не вернула корректный результат") from None
+                break
     raise HTTPException(502, "Модель не вернула корректный результат")
 
 

@@ -88,6 +88,7 @@ def test_release_verifies_routes_key_and_source(server, monkeypatch):
         "/owner-mail/api/campaigns/internal/studio/campaign-context": "get",
         "/owner-mail/api/company-search/internal/studio/resume-preview": "get",
         "/owner-mail/api/company-search/internal/studio/resume": "post",
+        "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
     }
 
     def urlopen(req, **kwargs):
@@ -95,7 +96,7 @@ def test_release_verifies_routes_key_and_source(server, monkeypatch):
         if parts.path == "/health":
             return response({"status": "ok"})
         if parts.path == "/openapi.json":
-            return response({"paths": {path: {method: {}} for path, method in methods.items()}})
+            return response({"paths": {path: {item: {} for item in ((method,) if isinstance(method, str) else method)} for path, method in methods.items()}})
         if "X-studio-key" not in req.headers:
             raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
         assert req.headers["X-studio-key"] == "mock-key"

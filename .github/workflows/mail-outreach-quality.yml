@@ -4,6 +4,10 @@ on:
     paths:
       - 'web/api/routes/mail_company_search.py'
       - 'web/api/routes/mail_campaign_research.py'
+      - 'web/api/routes/mail_campaign_worker.py'
+      - 'web/api/routes/owner_mail.py'
+      - 'scripts/release_studio_mail.py'
+      - 'tests/test_studio_mail_release.py'
       - 'tests/test_mail_company_search.py'
       - '.github/workflows/mail-outreach-quality.yml'
 permissions:
@@ -23,6 +27,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements.txt -r web/api/requirements.txt pytest aiosqlite
-      - run: python -m py_compile web/api/routes/mail_company_search.py web/api/routes/mail_campaign_research.py
-      - run: python -m pytest -q tests/test_mail_company_search.py tests/test_mail_campaign_safety_v4.py
+      - run: python -m pip install -r requirements.txt -r web/api/requirements.txt pytest aiosqlite 'paramiko==3.5.1'
+      - run: python -m py_compile web/api/routes/mail_company_search.py web/api/routes/mail_campaign_research.py web/api/routes/mail_campaign_worker.py web/api/routes/owner_mail.py
+      - run: python -m pytest -q tests/test_mail_company_search.py tests/test_mail_campaign_safety_v4.py tests/test_studio_mail_release.py
