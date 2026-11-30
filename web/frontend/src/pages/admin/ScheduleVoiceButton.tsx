@@ -77,12 +77,16 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   function clearPointer() {
     if (pointer.current) window.clearTimeout(pointer.current.timer)
     pointer.current = null
-    if (holdProgress.current) holdProgress.current.style.transform = 'scaleX(0)'
+    if (holdProgress.current) {
+      holdProgress.current.style.transition = 'transform 120ms ease-out'
+      holdProgress.current.style.transform = 'scaleX(0)'
+    }
     if (holdIcon.current) holdIcon.current.style.transform = ''
-    if (cancelHint.current) cancelHint.current.removeAttribute('data-armed')
+    if (cancelHint.current) { cancelHint.current.removeAttribute('data-armed'); cancelHint.current.style.opacity = '' }
   }
   function cancel(force = false) {
     if (locked.current && !force) return
+    if (force) locked.current = false
     clearPointer()
     if (capture.current) discard(capture.current)
     capture.current = null
@@ -104,6 +108,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
     const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
     const onBlur = () => { if (pointer.current) { suppressClick.current = true; cancel() } }
+    const onAdditionalPointer = (event: globalThis.PointerEvent) => {
+      if (pointer.current && event.pointerId !== pointer.current.id) { suppressClick.current = true; cancel() }
+    }
+    window.addEventListener('pointerdown', onAdditionalPointer)
     window.addEventListener('blur', onBlur)
     window.addEventListener('keydown', onKey)
     window.addEventListener('servgo-offline-context-reset', invalidate)
@@ -114,6 +122,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       clearPointer()
       if (capture.current) discard(capture.current)
       capture.current = null
+      window.removeEventListener('pointerdown', onAdditionalPointer)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('servgo-offline-context-reset', invalidate)
@@ -344,7 +353,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
-    {active && <div className={'sched-voice-overlay' + (held ? ' is-held' : '')}>
+    <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '')}>
       <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} tabIndex={-1} aria-label="Голосовой ввод">
         <div className="sched-voice-heading">
           <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Распознано' : 'Голосовой ввод'}</strong>
@@ -359,7 +368,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         {phase === 'result' && <>
           <label className="sched-voice-label" htmlFor="schedule-voice-text">Исправить текст</label>
           <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} onChange={event => setText(event.target.value)} rows={4} maxLength={8000} />
-          <p className="sched-voice-caption">Проверьте распознанный текст и параметры до подтверждения.</p>
+          <p className="sched-voice-caption">Проверьте параметры до подтверждения.</p>
         </>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
           transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value }} />}
@@ -373,6 +382,6 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
             </>}
         </div>
       </section>
-    </div>}
+    </div>
   </>
 }
