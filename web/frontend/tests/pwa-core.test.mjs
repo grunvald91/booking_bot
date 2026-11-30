@@ -34,6 +34,7 @@ test('legacy origin and embedded frames cannot register or install', async () =>
 })
 test('install prompt is single use and explicitly triggered', async () => {
   const h = harness()
+  h.api.enableInstallPrompt()
   let prevented = 0, prompts = 0
   h.events.get('beforeinstallprompt')({ preventDefault() { prevented++ }, prompt: async () => { prompts++ }, userChoice: Promise.resolve({ outcome: 'accepted' }) })
   assert.equal(h.api.state().canInstall, true)
@@ -46,6 +47,7 @@ test('install prompt is single use and explicitly triggered', async () => {
 test('installed and Telegram modes do not intercept native install prompt', () => {
   for (const [options, mode] of [[{standalone:true}, 'installed'], [{telegram:true}, 'telegram']]) {
     const h = harness(options)
+    h.api.enableInstallPrompt()
     h.events.get('beforeinstallprompt')({preventDefault() { throw Error('unexpected interception') }})
     assert.equal(h.api.state().mode, mode)
     assert.equal(h.api.state().canInstall, false)
@@ -66,4 +68,10 @@ test('manifest preserves existing root identity and scope', () => {
   assert.equal(m.start_url, '/')
   assert.equal(m.scope, '/')
   assert.equal(m.display, 'standalone')
+})
+
+test('native install offer is preserved until shared UI opts in', () => {
+  const h = harness()
+  h.events.get('beforeinstallprompt')({ preventDefault() { throw Error('native prompt suppressed') } })
+  assert.equal(h.api.state().canInstall, false)
 })

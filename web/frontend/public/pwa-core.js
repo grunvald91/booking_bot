@@ -10,6 +10,7 @@
   let installEvent = null
   let registration = null
   let registrationPromise = null
+  let captureInstallPrompt = false
   let installed = false
   let updated = false
   const sw = navigator.serviceWorker
@@ -74,10 +75,14 @@
     publish()
     // Never force reload a form, recording, booking or active studio task.
   }
-  window.ServGoPWA = Object.freeze({ state, install, register, checkForUpdate })
+  function enableInstallPrompt() {
+    captureInstallPrompt = true
+  }
+  window.ServGoPWA = Object.freeze({ state, install, register, checkForUpdate, enableInstallPrompt })
   if (eligible) {
     window.addEventListener('beforeinstallprompt', event => {
-      if (mode() !== 'browser') return
+      // Until an explicit UI opts in, preserve the browser's native offer.
+      if (!captureInstallPrompt || mode() !== 'browser') return
       event.preventDefault()
       installEvent = event
       publish()
