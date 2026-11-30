@@ -1,4 +1,4 @@
-name: Server 155 NVIDIA Python dependency audit
+name: Server 155 PyTorch service dependency audit
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Inspect Python package metadata and GPU visibility
+      - name: Inspect live services and Python dependencies
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -45,37 +45,135 @@ jobs:
             -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
           set -eu
           PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          from collections import Counter
           from importlib.metadata import distributions
           from pathlib import Path
+          import os
+          import platform
           import re
-          import shutil
+          import subprocess
 
-          roots = {
+          paths = {
               "system": Path("/usr/local/lib"),
               "concierge": Path("/opt/sochi-concierge/venv/lib"),
           }
-          for label, root in roots.items():
-              paths = sorted(set(root.glob("python*/site-packages")) |
-                             set(root.glob("python*/dist-packages")))
-              print(f"===== {label} Python =====")
-              for package in sorted(distributions(path=[str(p) for p in paths]),
-                                    key=lambda item: item.metadata.get("Name") or ""):
-                  name = (package.metadata.get("Name") or "").lower().replace("_", "-")
-                  if re.fullmatch(r"(?:nvidia-[a-z0-9-]+|torch|triton)", name):
-                      print(name, package.version)
-                      if name == "torch":
-                          cuda_names = sorted({match.group(0) for requirement in package.requires or []
-                                               if (match := re.match(r"nvidia-[a-zA-Z0-9-]+", requirement))})
-                          print("torch_requires=" + ",".join(cuda_names))
-          print("===== GPU visibility =====")
-          devices = Path("/sys/bus/pci/devices")
-          print(f"pci_available={devices.is_dir()}")
-          nvidia_devices = 0
-          for device in devices.glob("*"):
-              if (device / "vendor").read_text().strip() == "0x10de":
-                  nvidia_devices += 1
-          print(f"nvidia_pci_devices={nvidia_devices}")
-          print(f"nvidia_character_devices={sum(p.is_char_device() for p in Path('/dev').glob('nvidia*'))}")
-          print(f"nvidia_smi_installed={shutil.which('nvidia-smi') is not None}")
+          related = {"torch", "torchvision", "torchaudio", "triton"}
+          labels = {
+              "concierge": "/opt/sochi-concierge",
+              "booking": "/opt/booking_bot",
+              "growth": "/opt/ai_growth_os",
+          }
+
+          def project(text):
+              return next((name for name, prefix in labels.items() if prefix in text), "other")
+
+          def library(path):
+              if path.startswith("/usr/local/lib/python"):
+                  return "system"
+              if path.startswith("/opt/sochi-concierge/venv/lib/python"):
+                  return "concierge"
+              return "other"
+
+          print("===== HOST PYTHON =====")
+          print(platform.machine(), platform.python_version(), platform.libc_ver())
+          print("===== INSTALLED TORCH CONSUMERS =====")
+          for label, root in paths.items():
+              directories = sorted(set(root.glob("python*/site-packages")) |
+                                   set(root.glob("python*/dist-packages")))
+              print(label, "python_package_abi=" + ",".join(p.parent.name for p in directories))
+              for dist in distributions(path=[str(p) for p in directories]):
+                  name = (dist.metadata.get("Name") or "").lower().replace("_", "-")
+                  if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
+                      continue
+                  refs = set()
+                  optional = set()
+                  for requirement in dist.requires or []:
+                      match = re.match(r"[a-zA-Z0-9_.-]+", requirement)
+                      if match:
+                          candidate = match.group(0).lower().replace("_", "-")
+                          if candidate in related:
+                              (optional if re.search(r"\bextra\s*==", requirement) else refs).add(candidate)
+                  if refs or optional:
+                      print(label, name, dist.version, "requires=" + ",".join(sorted(refs)),
+                            "extras=" + ",".join(sorted(optional)))
+
+          print("===== LIVE HOST PROCESSES =====")
+          root = os.stat("/")
+          live = Counter()
+          mapped = Counter()
+          for proc in Path("/proc").iterdir():
+              if not proc.name.isdecimal() or int(proc.name) == os.getpid():
+                  continue
+              try:
+                  info = (proc / "root").stat()
+                  if (info.st_dev, info.st_ino) != (root.st_dev, root.st_ino):
+                      continue
+                  exe = os.readlink(proc / "exe")
+                  if not re.fullmatch(r"(?:python[0-9.]*|uvicorn|gunicorn)", Path(exe).name):
+                      continue
+                  args = (proc / "cmdline").read_bytes().decode(errors="replace").replace("\0", "\n")
+                  cwd = os.readlink(proc / "cwd")
+                  cgroup = (proc / "cgroup").read_text()
+                  match = re.search(r"/([A-Za-z0-9][A-Za-z0-9_@.-]*\.service)(?:/|$)", cgroup, re.M)
+                  unit = match.group(1) if match else "-"
+                  app = project(args + "\n" + cwd)
+                  env = (proc / "environ").read_bytes().split(b"\0")
+                  virtual_env = next((os.fsdecode(x.split(b"=", 1)[1]) for x in env
+                                      if x.startswith(b"VIRTUAL_ENV=")), "")
+                  if "/opt/sochi-concierge/venv/" in args or virtual_env == "/opt/sochi-concierge/venv":
+                      python_env = "concierge"
+                  elif "/venv/" in args or "/.venv/" in args or virtual_env:
+                      python_env = "other-venv"
+                  else:
+                      python_env = "system-or-relative"
+                  modules = set()
+                  for line in (proc / "maps").read_text(errors="replace").splitlines():
+                      fields = line.split(maxsplit=5)
+                      if len(fields) != 6:
+                          continue
+                      filename = fields[5]
+                      if any(marker in filename for marker in ("/torch/", "/nvidia/", "/triton/")):
+                          module = next(marker.strip("/") for marker in ("/torch/", "/nvidia/", "/triton/")
+                                        if marker in filename)
+                          modules.add((library(filename), module))
+                  live[unit, app, python_env] += 1
+                  for family, module in modules:
+                      mapped[unit, app, family, module] += 1
+              except (OSError, ValueError):
+                  continue
+          for (unit, app, python_env), count in sorted(live.items()):
+              print(f"python unit={unit} project={app} env={python_env} count={count}")
+          print(f"mapping_groups={len(mapped)}")
+          for (unit, app, family, module), count in sorted(mapped.items()):
+              print(f"mapped unit={unit} project={app} env={family} package={module} count={count}")
+
+          print("===== SYSTEMD SERVICE CONFIGURATION =====")
+          result = subprocess.run(
+              ["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"],
+              capture_output=True, text=True, timeout=20, check=True,
+          )
+          units = [line.split()[0] for line in result.stdout.splitlines()
+                   if line.split() and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_@.-]*\.service", line.split()[0])]
+          for offset in range(0, len(units), 30):
+              batch = units[offset:offset+30]
+              details = subprocess.run(
+                  ["systemctl", "show", "--property=Id,ActiveState,WorkingDirectory,ExecStart", *batch],
+                  capture_output=True, text=True, timeout=20, check=True,
+              )
+              for record in details.stdout.strip().split("\n\n"):
+                  info = dict(line.split("=", 1) for line in record.splitlines() if "=" in line)
+                  unit = info.get("Id", "")
+                  cwd = info.get("WorkingDirectory", "")
+                  start = info.get("ExecStart", "")
+                  app = project(cwd + "\n" + start)
+                  if "concierge" in unit or app == "concierge":
+                      marker = "concierge-venv" if "/opt/sochi-concierge/venv/" in start else "other-launcher"
+                  elif re.search(r"/usr/(?:local/)?bin/python[0-9.]*\b", start):
+                      marker = "system-python"
+                  elif app != "other":
+                      marker = "project-launcher"
+                  else:
+                      continue
+                  print(f"unit={unit} active={info.get('ActiveState', '')} project={app} launcher={marker}")
           PY
           REMOTE
