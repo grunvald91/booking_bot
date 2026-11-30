@@ -132,6 +132,7 @@ def check_admin_voice(p, url):
             """)
             errors = []
             uploads = []
+            dispatches = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
 
             def api(route):
@@ -150,6 +151,21 @@ def check_admin_voice(p, url):
                 elif path == "admin/schedule/voice/dictate":
                     uploads.append((request.headers, request.post_data_buffer or b""))
                     route.fulfill(json={"text": "Запиши на массаж завтра", "empty": False})
+                elif path == "admin/schedule/dispatch/messages":
+                    body = request.post_data_json
+                    dispatches.append(("message", body))
+                    route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
+                        {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
+                         "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
+                                     "Дата и время (Москва): 2099-12-01 18:00"],
+                         "confirm_label": "Записать клиента", "state": "pending", "paid": False}
+                    ]}]})
+                elif path == "admin/schedule/dispatch/confirm":
+                    body = request.post_data_json
+                    dispatches.append(("confirm", body))
+                    route.fulfill(json={"messages": [{"id": "test-result", "seq": 3, "role": "assistant", "text": "Запись подтверждена", "blocks": [
+                        {"type": "text", "text": "BookingBot подтвердил создание записи №123."}
+                    ]}]})
                 else:
                     route.fallback()
 
@@ -190,9 +206,24 @@ def check_admin_voice(p, url):
             assert b'name="audio"' in body and b'name="selected_date"' in body
             assert b'name="duration_ms"' in body
             assert not errors, errors
+            card = page.get_by_label("Карточка записи")
+            card.wait_for(timeout=10000)
+            assert card.get_by_text("Тестовый клиент", exact=True).is_visible()
+            assert [kind for kind, _ in dispatches] == ["message"]
+            assert dispatches[0][1]["text"] == "Запиши на массаж завтра"
             transcript.fill("Запиши на массаж послезавтра")
             assert transcript.input_value() == "Запиши на массаж послезавтра"
-            page.get_by_role("region", name="Голосовой ввод").get_by_role("button", name="Отмена").click()
+            page.get_by_role("button", name="Отправить исправленный текст", exact=True).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
+            assert [kind for kind, _ in dispatches] == ["message", "message"]
+            assert dispatches[1][1]["text"] == "Запиши на массаж послезавтра"
+            card.get_by_role("button", name="Записать", exact=True).click()
+            page.get_by_text("BookingBot подтвердил создание записи №123.", exact=True).wait_for(timeout=10000)
+            assert [kind for kind, _ in dispatches] == ["message", "message", "confirm"]
+            assert dispatches[2][1]["confirmation_id"] == "a" * 32
+            assert dispatches[2][1]["revision"] == 0 and dispatches[2][1]["accept"] is True
+            assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
+            page.get_by_role("region", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             assert len(uploads) == 1
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
