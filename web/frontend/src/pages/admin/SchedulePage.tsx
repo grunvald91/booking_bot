@@ -27,6 +27,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { useConnectivity } from '../../utils/useConnectivity'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
+import { ScheduleVoiceButton } from './ScheduleVoiceButton'
 import './schedule.css'
 
 // ── Constants ──
@@ -35,12 +36,12 @@ const DAY_START_H = 8
 const DAY_END_H = 22
 const TOTAL_MIN = (DAY_END_H - DAY_START_H) * 60
 const GUTTER = 36
-const DEFAULT_HOUR_PX = 55
+const DEFAULT_HOUR_PX = 56
 const MIN_HOUR_PX = 26
 const MAX_HOUR_PX = 130
 
 // Цвет мастера — основа графика: каждая запись окрашена цветом специалиста.
-const MASTER_PALETTE = ['#3279d2', '#925dd1', '#149985', '#d68132', '#dc638f', '#4f8f2f', '#c4544a', '#2f8fb0', '#8a6d3b', '#5d6fd6']
+const MASTER_PALETTE = ['#4C8DF6', '#A78BFA', '#2DD4BF', '#d68132', '#dc638f', '#4f8f2f', '#c4544a', '#2f8fb0', '#8a6d3b', '#5d6fd6']
 
 const STATUS_LABELS: Record<string, string> = {
   pending: 'Ожидает подтверждения',
@@ -458,6 +459,7 @@ function ManualBookingSheet({
 
   return (
     <Sheet title="Новая запись" sub={dateLabel} onClose={onClose}>
+      <div className="sched-entry-fields">
       <div className="ds-field">
         <label>Услуга</label>
         <select value={serviceId ?? ''} onChange={(e) => setServiceId(Number(e.target.value) || null)} className="ds-input">
@@ -483,6 +485,7 @@ function ManualBookingSheet({
         <div className="ds-field"><label>Телефон</label><input type="tel" inputMode="tel" value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="+7" className="ds-input" /></div>
       </div>
       <div className="ds-field"><label>Комментарий</label><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="ds-input" /></div>
+      </div>
       <div className="ds-toggle-row">
         <div><div className="t1">Повторять еженедельно</div><div className="t2">То же время и день недели</div></div>
         <button type="button" role="switch" aria-checked={repeatEnabled} aria-label="Повторять еженедельно" className={`ds-toggle ${repeatEnabled ? 'on' : ''}`} onClick={() => setRepeatEnabled((v) => !v)} />
@@ -1031,7 +1034,8 @@ export function SchedulePage() {
           const available = colWidth / l.lanes - 2
           const dur = l.endMin - l.startMin
           const hasTime = !week && available >= 55 && dur * pxPerMin >= 34
-          const hasName = !week && available >= 70 && dur * pxPerMin >= 56
+          const hasName = !week && available >= 65 && dur * pxPerMin >= 38
+          const hasService = !week && available >= 85 && dur * pxPerMin >= 50
           const b = l.booking
           const awaiting = b.status === 'pending' || b.status === 'pending_prepayment' || b.status === 'prepayment_sent'
           return (
@@ -1047,8 +1051,9 @@ export function SchedulePage() {
                 height: Math.max(6, dur * pxPerMin - 2),
               } as CSSProperties}
             >
-              {hasTime && <div className="t"><span>{b.time}</span><span>{endOf(b)}</span></div>}
-              {hasName && <div className="n">{firstName(b.client_name)}</div>}
+              {hasTime && <div className="t">{b.time.slice(0, 5)}–{endOf(b)}</div>}
+              {hasName && <div className="n">{b.client_name}</div>}
+              {hasService && <div className="svc">{b.service_name}</div>}
             </div>
           )
         })}
@@ -1091,7 +1096,7 @@ export function SchedulePage() {
   return createPortal(
     <div className={`ds-screen sched-screen ${focus ? 'is-focus' : ''}`} data-theme={theme}>
       {!focus && (
-        <header className="ds-shell-header" style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '5px 13px 5px 16px', flexShrink: 0 }}>
+        <header className="ds-shell-header sched-header">
           {/* Заголовок не сжимается: длинное название заведения обрезает селектор, а не «Расписание». */}
           <div className="ds-shell-title" style={{ minWidth: 0, maxWidth: '45%' }}>
             <h1 className="ds-h1" style={{ whiteSpace: 'nowrap' }}>Расписание</h1>
@@ -1106,6 +1111,24 @@ export function SchedulePage() {
       )}
 
       <div className="sched-page">
+        <div className="sched-dock">
+          <div className="sched-stepper">
+            <button onClick={() => shiftPeriod(-1)} aria-label="Предыдущая дата"><ChevronLeft size={17} /></button>
+            <button className="label" onClick={() => { setWeekOffset(0); setDayOffset(0) }} aria-label="Вернуться к текущей дате">{periodLabel}</button>
+            <button onClick={() => shiftPeriod(1)} aria-label="Следующая дата"><ChevronRight size={17} /></button>
+          </div>
+          <div className="ds-seg" role="group" aria-label="Период расписания">
+            <button onClick={() => setViewMode('day')} aria-pressed={viewMode === 'day'} className={`choice-accent ${viewMode === 'day' ? 'active' : ''}`}>День</button>
+            <button onClick={() => setViewMode('week')} aria-pressed={viewMode === 'week'} className={`choice-accent ${viewMode === 'week' ? 'active' : ''}`}>Неделя</button>
+          </div>
+          <button className="sched-mini" aria-expanded={toolsOpen} aria-label="Настроить вид" title="Показать инструменты" onClick={() => setToolsOpen((v) => !v)}>
+            <SlidersHorizontal size={16} />
+          </button>
+          <button className="sched-mini" aria-pressed={focus} aria-label={focus ? 'Свернуть график' : 'Развернуть график'} title={focus ? 'Вернуть панель' : 'Развернуть график'} onClick={() => setFocus((v) => !v)}>
+            {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </div>
+
         {tools.context && !focus && (
           <div className="sched-context">
             <div className="ds-context-eyebrow">Расписание · {periodLabel}</div>
@@ -1146,6 +1169,7 @@ export function SchedulePage() {
                 <div key={emp.id} className="sched-dayhead" title={emp.name}>
                   {emp.id !== 0 && <span className="sched-swatch" style={{ '--master': empColor(emp.id) } as CSSProperties} />}
                   <strong>{emp.id === 0 ? dayDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : firstName(emp.name)}</strong>
+                  {loadedQuery === scheduleQuery && !scheduleError && <small className="sched-master-count">{visibleBookings.filter((b) => b.date === formatDateISO(dayDate) && (emp.id === 0 || b.employee_id === emp.id)).length} записей</small>}
                 </div>
               ))
             : weekDates.map((d, i) => {
@@ -1222,34 +1246,17 @@ export function SchedulePage() {
             <button className="sched-zoom-reset" onClick={() => setHourPx(DEFAULT_HOUR_PX)} aria-label="Вернуть масштаб 100%" title="Сбросить масштаб"><RotateCcw size={18} /></button>
           )}
           {businessId && (
-            <button className="sched-fab" disabled={!online} title={online ? 'Записать клиента' : 'Изменения доступны только при подключении'} onClick={() => {
-              // Сегодня — сразу подставляем ближайшее время от текущей минуты (округляем вверх до 5 минут).
-              const date = viewMode === 'week' ? new Date() : dayDate
-              const isToday = formatDateISO(date) === todayISO
-              const rounded = Math.ceil(nowMin / 5) * 5
-              setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
-            }} aria-label="Записать клиента">
-              <Plus size={22} />
-            </button>
+            <ScheduleVoiceButton
+              key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
+              businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
+              employeeId={selectedEmployeeId} online={online} onManual={() => {
+                const date = viewMode === 'week' ? new Date() : dayDate
+                const isToday = formatDateISO(date) === todayISO
+                const rounded = Math.ceil(nowMin / 5) * 5
+                setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
+              }}
+            />
           )}
-        </div>
-
-        <div className="sched-dock">
-          <div className="ds-seg">
-            <button onClick={() => setViewMode('day')} className={`choice-accent ${viewMode === 'day' ? 'active' : ''}`}>День</button>
-            <button onClick={() => setViewMode('week')} className={`choice-accent ${viewMode === 'week' ? 'active' : ''}`}>Неделя</button>
-          </div>
-          <div className="sched-stepper">
-            <button onClick={() => shiftPeriod(-1)} aria-label="Предыдущая дата"><ChevronLeft size={17} /></button>
-            <button className="label" onClick={() => { setWeekOffset(0); setDayOffset(0) }} aria-label="Вернуться к текущей дате">{periodLabel}</button>
-            <button onClick={() => shiftPeriod(1)} aria-label="Следующая дата"><ChevronRight size={17} /></button>
-          </div>
-          <button className="sched-mini" aria-expanded={toolsOpen} aria-label="Настроить вид" title="Показать инструменты" onClick={() => setToolsOpen((v) => !v)}>
-            <SlidersHorizontal size={16} />
-          </button>
-          <button className="sched-mini" aria-pressed={focus} aria-label={focus ? 'Свернуть график' : 'Развернуть график'} title={focus ? 'Вернуть панель' : 'Развернуть график'} onClick={() => setFocus((v) => !v)}>
-            {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
         </div>
 
         {toolsOpen && (
