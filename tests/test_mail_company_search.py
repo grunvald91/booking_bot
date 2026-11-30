@@ -916,7 +916,7 @@ def test_plan_dependency_trace_identifies_stage_without_private_details(env, mon
     (503, {}, httpx.HTTPStatusError),
     (302, {}, httpx.HTTPStatusError),
 ])
-def test_worker_owner_check_uses_only_authenticated_loopback(env, monkeypatch, status, payload, expected):
+def test_worker_owner_check_uses_only_authenticated_loopback(monkeypatch, status, payload, expected):
     key = "test-key-" + "x" * 32
     monkeypatch.setenv("STUDIO_INTERNAL_KEY", key)
     real_client = httpx.AsyncClient
