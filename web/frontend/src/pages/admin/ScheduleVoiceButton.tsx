@@ -19,6 +19,8 @@ type Capture = {
 
 const HOLD_MS = 350
 const CANCEL_DISTANCE = 72
+const FLICK_DISTANCE = 36
+const FLICK_SPEED = 0.65 // CSS pixels/ms, measured from the last movement
 const MAX_BYTES = 8 * 1024 * 1024
 const MIN_MS = 300
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']
@@ -58,7 +60,15 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const [levels, setLevels] = useState(emptyLevels)
   const [held, setHeld] = useState(false)
   const capture = useRef<Capture | null>(null)
-  const pointer = useRef<{ id: number; x: number; y: number; timer: number } | null>(null)
+  const pointer = useRef<{ id: number; x: number; y: number; timer: number; lastX: number; lastTime: number; velocity: number; activated: boolean } | null>(null)
+  const fab = useRef<HTMLButtonElement>(null)
+  const sheet = useRef<HTMLElement>(null)
+  const holdIcon = useRef<HTMLSpanElement>(null)
+  const cancelHint = useRef<HTMLSpanElement>(null)
+  const holdProgress = useRef<HTMLSpanElement>(null)
+  const locked = useRef(false)
+  const phaseRef = useRef<Phase>('idle')
+  phaseRef.current = phase
   const suppressClick = useRef(false)
   const active = phase !== 'idle'
   const supported = typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
@@ -67,8 +77,12 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   function clearPointer() {
     if (pointer.current) window.clearTimeout(pointer.current.timer)
     pointer.current = null
+    if (holdProgress.current) holdProgress.current.style.transform = 'scaleX(0)'
+    if (holdIcon.current) holdIcon.current.style.transform = ''
+    if (cancelHint.current) cancelHint.current.removeAttribute('data-armed')
   }
-  function cancel() {
+  function cancel(force = false) {
+    if (locked.current && !force) return
     clearPointer()
     if (capture.current) discard(capture.current)
     capture.current = null
@@ -86,9 +100,11 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         if (!controller.signal.aborted) setCapability(result)
       }).catch(() => { /* Keep the normal manual booking available. */ })
     }
-    const invalidate = () => cancel()
+    const invalidate = () => cancel(true)
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
-    const onVisibility = () => { if (document.visibilityState === 'hidden') cancel() }
+    const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
+    const onBlur = () => { if (pointer.current) { suppressClick.current = true; cancel() } }
+    window.addEventListener('blur', onBlur)
     window.addEventListener('keydown', onKey)
     window.addEventListener('servgo-offline-context-reset', invalidate)
     window.addEventListener('pagehide', invalidate)
@@ -98,12 +114,32 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       clearPointer()
       if (capture.current) discard(capture.current)
       capture.current = null
+      window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('servgo-offline-context-reset', invalidate)
       window.removeEventListener('pagehide', invalidate)
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [businessId, online, supported])
+
+  // The held recording is a bespoke pointer interaction; the review sheet
+  // itself is keyboard-modal only after release, never steals pointer capture.
+  useEffect(() => {
+    if (!active || held || !sheet.current) return
+    const node = sheet.current
+    const previous = document.activeElement as HTMLElement | null
+    node.focus({ preventScroll: true })
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0)
+      const first = items[0], last = items[items.length - 1]
+      if (!first) { event.preventDefault(); node.focus(); return }
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === node || !node.contains(document.activeElement))) { event.preventDefault(); last.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || !node.contains(document.activeElement))) { event.preventDefault(); first.focus() }
+    }
+    document.addEventListener('keydown', trap)
+    return () => { document.removeEventListener('keydown', trap); if (previous?.isConnected) previous.focus({ preventScroll: true }); else fab.current?.focus({ preventScroll: true }) }
+  }, [active, held])
 
   function finish() {
     const current = capture.current
@@ -127,7 +163,6 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     setHeld(hold)
     setElapsed(0)
     setLevels(emptyLevels())
-    setText('')
     setPhase('permission')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -229,13 +264,23 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   }
 
   function pointerDown(event: PointerEvent<HTMLButtonElement>) {
-    if (!event.isPrimary || event.button !== 0 || active) return
+    if (!event.isPrimary || event.button !== 0 || active || pointer.current) return
     suppressClick.current = false
     if (!configured) return
     const { pointerId, clientX, clientY } = event
     event.currentTarget.setPointerCapture(pointerId)
-    pointer.current = { id: pointerId, x: clientX, y: clientY, timer: window.setTimeout(() => {
+    const progress = holdProgress.current
+    if (progress) {
+      progress.style.transition = 'none'
+      progress.style.transform = 'scaleX(0)'
+      // Flush only at press, not during pointer movement.
+      void progress.offsetWidth
+      progress.style.transition = 'transform 350ms linear'
+      progress.style.transform = 'scaleX(1)'
+    }
+    pointer.current = { id: pointerId, x: clientX, y: clientY, lastX: clientX, lastTime: performance.now(), velocity: 0, activated: false, timer: window.setTimeout(() => {
       if (pointer.current?.id !== pointerId) return
+      pointer.current.activated = true
       suppressClick.current = true
       void start(true)
     }, HOLD_MS) }
@@ -243,16 +288,38 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   function pointerMove(event: PointerEvent<HTMLButtonElement>) {
     const current = pointer.current
     if (!current || event.pointerId !== current.id) return
-    if (event.clientX - current.x < -CANCEL_DISTANCE ||
-        (!suppressClick.current && Math.hypot(event.clientX - current.x, event.clientY - current.y) > 18)) {
-      suppressClick.current = true
-      cancel()
+    const dx = event.clientX - current.x
+    if (!current.activated) {
+      if (Math.hypot(dx, event.clientY - current.y) > 18) {
+        suppressClick.current = true
+        cancel()
+      }
+      return
+    }
+    const now = performance.now()
+    const dt = now - current.lastTime
+    if (dt > 0) current.velocity = (event.clientX - current.lastX) / dt
+    current.lastX = event.clientX
+    current.lastTime = now
+    // Direct manipulation: no React render or easing in the tracking phase.
+    const shift = dx > 0 ? dx * .2 : dx < -144 ? -144 + (dx + 144) * .2 : dx
+    if (holdIcon.current) holdIcon.current.style.transform = `translateX(${shift}px)`
+    if (cancelHint.current) {
+      cancelHint.current.toggleAttribute('data-armed', dx <= -CANCEL_DISTANCE)
+      cancelHint.current.style.opacity = String(.65 + .35 * Math.min(1, Math.max(0, -dx / CANCEL_DISTANCE)))
     }
   }
   function pointerUp(event: PointerEvent<HTMLButtonElement>) {
-    if (pointer.current?.id !== event.pointerId) return
+    const current = pointer.current
+    if (!current || current.id !== event.pointerId) return
+    const dx = event.clientX - current.x
+    const dy = event.clientY - current.y
+    const flick = dx <= -FLICK_DISTANCE && Math.abs(dx) > Math.abs(dy) &&
+      performance.now() - current.lastTime < 100 && current.velocity <= -FLICK_SPEED
+    const shouldCancel = current.activated && (dx <= -CANCEL_DISTANCE || flick)
     clearPointer()
-    if (suppressClick.current) finish()
+    if (shouldCancel) { suppressClick.current = true; cancel(); return }
+    if (current.activated) finish()
   }
   function pointerCancel(event: PointerEvent<HTMLButtonElement>) {
     if (pointer.current?.id !== event.pointerId) return
@@ -265,7 +332,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     {configured && !active && <button type="button" className="sched-voice-hint" onClick={() => void start(false)}>
       <Mic size={14} /> Удерживайте «+» — голос
     </button>}
-    <button type="button" className="sched-fab" disabled={!online || active && !held}
+    <button ref={fab} type="button" className="sched-fab" disabled={!online || active && !held}
       title={!online ? 'Изменения доступны только при подключении' : configured ? 'Нажмите для записи, удерживайте для голоса' : 'Записать клиента'}
       aria-label="Записать клиента" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
       onPointerCancel={pointerCancel} onLostPointerCapture={pointerCancel}
@@ -274,13 +341,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         if (event.detail !== 0 && suppressClick.current) { suppressClick.current = false; return }
         if (!active && !capture.current) onManual()
       }}>
-      {held ? <Mic size={28} /> : <Plus size={28} />}
+      {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
+      <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
     {active && <div className={'sched-voice-overlay' + (held ? ' is-held' : '')}>
-      <section className="sched-voice-sheet" role="region" aria-label="Голосовой ввод">
+      <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} tabIndex={-1} aria-label="Голосовой ввод">
         <div className="sched-voice-heading">
           <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Распознано' : 'Голосовой ввод'}</strong>
-          {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={cancel} aria-label="Закрыть"><X size={20} /></button>}
+          {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} aria-label="Закрыть"><X size={20} /></button>}
         </div>
         {phase === 'recording' && <>
           <div className="sched-voice-meter" aria-hidden="true">{levels.map((level, index) => <span key={index} style={{ height: 4 + 48 * level }} />)}</div>
@@ -294,14 +362,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
           <p className="sched-voice-caption">Проверьте распознанный текст и параметры до подтверждения.</p>
         </>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
-          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} />}
+          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value }} />}
         {phase === 'error' && <p role="alert">{text}</p>}
         <div className="sched-voice-actions">
-          {held ? <><span><ArrowLeft size={17} /> Сдвиньте влево — отмена</span><span className="sched-voice-held-icon"><Mic size={28} /></span></> :
+          {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span ref={holdIcon} className="sched-voice-held-icon"><Mic size={28} /></span></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { cancel(); onManual() }}>Записать вручную</button>}
-              <button className="ds-btn ds-btn--ghost" type="button" onClick={cancel}>Отмена</button>
+              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
+              <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>
             </>}
         </div>
       </section>
