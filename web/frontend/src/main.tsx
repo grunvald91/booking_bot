@@ -13,9 +13,13 @@ import { initializeServgoTheme } from './utils/servgoTheme'
 initTelegramWebApp()
 initializeServgoTheme()
 
+// The shared core registers the root worker. Preserve recovery when the core asset is unavailable.
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((error) => {
+    if ('ServGoPWA' in window) return
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+    if (window.top !== window || (location.origin !== 'https://servgo.ru' && !local)) return
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => {
       console.warn('ServGo service worker registration failed:', error)
     })
   })

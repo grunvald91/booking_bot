@@ -15,8 +15,8 @@ const META_CACHE = 'servgo-pwa-cache-meta'
 const ACTIVE_CACHE_KEY = '/__servgo-active-cache__'
 const NEXT_CACHE_KEY = '/__servgo-next-cache__'
 const READY_KEY = '/__servgo-install-ready__'
-const PRECACHE = ['/index.html', '/offline.html', '/favicon.svg', '/icon-192.png', '/icon-512.png']
-const PUBLIC_ICONS = new Set(['/favicon.svg', '/icon-192.png', '/icon-512.png'])
+const PRECACHE = ['/index.html', '/offline.html', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js']
+const PUBLIC_ICONS = new Set(['/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js'])
 
 function offlineAppRoute(path) {
   // Only same-origin BookingBot PWA screens. Growth and Mail keep their own auth.
