@@ -851,3 +851,23 @@ def test_saved_plan_launch_requires_owner_ready_and_exact_first_step(env):
             search._check_plan_launch(candidate, uid)
         assert exc.value.status_code == status
     search._check_plan_launch(launch.model_copy(update={"request_id":"c"*32}), 7)
+
+
+def test_plan_model_trace_reports_actual_chain_without_response_data(env, monkeypatch):
+    async def chain():
+        return ["grok-4.7", "deepseek-v4.1-flash"]
+    async def failed(prompt, model):
+        assert model == "grok-4.7"
+        raise httpx.ReadTimeout("PRIVATE PROVIDER DETAIL")
+    monkeypatch.setattr(search.mail_models, "team_models", chain)
+    monkeypatch.setattr(search.mail_models, "call_mail_model", failed)
+    trace = {}
+    with pytest.raises(search.PlanDeferred):
+        asyncio.run(search._plan_generate("PRIVATE PROMPT", clock=lambda: 1000.0, trace=trace))
+    assert trace == {"chain":["grok-4.7","deepseek-v4.1-flash"],"source":"studio_router",
+                     "model":"grok-4.7","outcome":"timeout","elapsed_seconds":0}
+    assert "PRIVATE" not in json.dumps(trace)
+    trace = {}
+    with pytest.raises(search.PlanDeferred):
+        asyncio.run(search._plan_generate("test", clock=lambda: 1001.0, trace=trace))
+    assert trace["model"] == "grok-4.7" and trace["outcome"] == "waiting_next_probe"
