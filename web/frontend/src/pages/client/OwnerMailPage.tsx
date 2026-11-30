@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ClientShell } from '../../components/ClientShell'
+import { isTrustedMailTicketUrl } from '../../utils/mailTicketUrl'
 
 type State = 'checking' | 'login' | 'denied' | 'error'
 
@@ -23,11 +24,13 @@ export function OwnerMailPage() {
         if (response.status === 403) { setState('denied'); return }
         if (!response.ok) { setState('error'); return }
         const data: { url?: string } = await response.json()
-        const valid = data.url && (
-          data.url.startsWith('https://mail.servgo.ru/claim?ticket=') ||
-          data.url.startsWith('https://servgo.ru/api/owner-mail/claim?ticket=')
-        )
-        if (!data.url || !valid) setState('error')
+        // Never take an installed ServGo app outside its origin. Keep the
+        // server-controlled legacy fallback for a normal browser only.
+        const installed = document.documentElement.dataset.pwaMode === 'installed'
+          || window.matchMedia('(display-mode: standalone)').matches
+          || window.matchMedia('(display-mode: fullscreen)').matches
+          || (navigator as Navigator & { standalone?: boolean }).standalone === true
+        if (!data.url || !isTrustedMailTicketUrl(data.url, installed)) setState('error')
         else window.location.assign(data.url)
       })
       .catch(() => { if (active) setState('error') })
