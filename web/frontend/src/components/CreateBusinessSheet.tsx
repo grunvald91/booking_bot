@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { api } from '../api/client'
 import { errorMessage } from '../authUtils'
 import { rememberCreatedBusiness } from '../hooks/useAdminBusiness'
+import './create-business-sheet.css'
 
 // Те же типы, что в кнопках бота («Добавить бизнес»). Часы работы, перерыв и шаг записи
 // подставляются из шаблона типа, потом правятся в «Настройках».
@@ -36,6 +37,7 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
     const dialog = dialogRef.current
     if (!dialog) return
     dialog.showModal()
+    dialog.querySelector<HTMLElement>('#create-business-title')?.focus({ preventScroll: true })
     return () => { if (dialog.open) dialog.close() }
   }, [])
 
@@ -71,12 +73,12 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <dialog ref={dialogRef} aria-labelledby="create-business-title" className="ds-sheet-ov" style={{ position: 'fixed', inset: 0, width: '100%', maxWidth: 'none', height: '100%', maxHeight: 'none', margin: 0, padding: 0, border: 0, background: 'transparent' }} onCancel={e => { e.preventDefault(); requestClose() }}>
-      <form className="ds-sheet" style={{ maxHeight: 'calc(100dvh - env(safe-area-inset-top, 0px))', overscrollBehavior: 'contain', touchAction: 'pan-y pinch-zoom' }} onSubmit={submit}>
+    <dialog ref={dialogRef} aria-labelledby="create-business-title" className="ds-sheet-ov sg-create-business-dialog" onCancel={e => { e.preventDefault(); requestClose() }}>
+      <form className="ds-sheet sg-create-business-form" aria-busy={busy} onSubmit={submit}>
 
         <div className="ds-sheet-head">
           <div>
-            <h3 id="create-business-title">Новый бизнес</h3>
+            <h3 id="create-business-title" tabIndex={-1}>Новый бизнес</h3>
             <p>Часы работы и шаг записи подставятся по типу — потом их можно поменять в настройках.</p>
           </div>
           <button type="button" className="ds-icon-btn" onClick={requestClose} disabled={busy} style={{ minWidth: 44, minHeight: 44 }} aria-label="Закрыть"><X size={18} /></button>
@@ -84,7 +86,7 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
 
         <div className="ds-field">
           <label htmlFor="new-biz-name">Название</label>
-          <input id="new-biz-name" className="ds-input" autoFocus value={name} maxLength={255}
+          <input id="new-biz-name" className="ds-input" disabled={busy} value={name} maxLength={255}
             onChange={(e) => setName(e.target.value)} placeholder="Например, Шиномонтаж на Мира" />
         </div>
 
@@ -103,13 +105,13 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
 
         <div className="ds-field">
           <label htmlFor="new-biz-address">Адрес (необязательно)</label>
-          <input id="new-biz-address" className="ds-input" value={address} maxLength={500}
+          <input id="new-biz-address" className="ds-input" disabled={busy} value={address} maxLength={500}
             onChange={(e) => setAddress(e.target.value)} />
         </div>
 
         <div className="ds-field">
           <label htmlFor="new-biz-phone">Телефон (необязательно)</label>
-          <input id="new-biz-phone" className="ds-input" type="tel" inputMode="tel" value={phone} maxLength={30}
+          <input id="new-biz-phone" className="ds-input" disabled={busy} type="tel" inputMode="tel" value={phone} maxLength={30}
             onChange={(e) => setPhone(e.target.value)} placeholder="+7XXXXXXXXXX" />
         </div>
 
