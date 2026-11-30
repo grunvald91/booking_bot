@@ -1,4 +1,4 @@
-name: Server 155 PyTorch service dependency audit
+name: Server 155 CPU PyTorch compatibility
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Inspect live services and Python dependencies
+      - name: Inspect service code and scheduled tasks
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -46,134 +46,129 @@ jobs:
           set -eu
           PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
           from collections import Counter
-          from importlib.metadata import distributions
           from pathlib import Path
           import os
-          import platform
           import re
           import subprocess
 
-          paths = {
-              "system": Path("/usr/local/lib"),
-              "concierge": Path("/opt/sochi-concierge/venv/lib"),
+          signatures = {
+              "torch_import": re.compile(r"(?m)^\s*(?:from\s+torch(?:\b|\.)|import\s+torch(?:\s|,|$))"),
+              "sentence_transformers": re.compile(r"\b(?:sentence_transformers|SentenceTransformer)\b"),
+              "explicit_cuda": re.compile(r"""\.cuda\s*\(|(?:device\s*=|\.to\()\s*["']cuda(?:[:'"])"""),
+              "explicit_cpu": re.compile(r"""(?:device\s*=|\.to\()\s*["']cpu["']"""),
+              "cuda_check": re.compile(r"\b(?:torch\.)?cuda\.is_available\s*\("),
           }
-          related = {"torch", "torchvision", "torchaudio", "triton"}
-          labels = {
-              "concierge": "/opt/sochi-concierge",
-              "booking": "/opt/booking_bot",
-              "growth": "/opt/ai_growth_os",
-          }
+          trusted_projects = {"booking_bot", "sochi-concierge", "ai_growth_os"}
+          skip = {"venv", ".venv", ".git", "node_modules", "__pycache__", "backups", ".release_backups",
+                  "deploy_backups", "releases", ".release_staging", "site-packages", "dist", "build",
+                  "tests", "node", ".cache", "data", "media", "uploads", "models", "assets", "static"}
+          all_matches = Counter()
+          scanned = Counter()
 
-          def project(text):
-              return next((name for name, prefix in labels.items() if prefix in text), "other")
-
-          def library(path):
-              if path.startswith("/usr/local/lib/python"):
-                  return "system"
-              if path.startswith("/opt/sochi-concierge/venv/lib/python"):
-                  return "concierge"
-              return "other"
-
-          print("===== HOST PYTHON =====")
-          print(platform.machine(), platform.python_version(), platform.libc_ver())
-          print("===== INSTALLED TORCH CONSUMERS =====")
-          for label, root in paths.items():
-              directories = sorted(set(root.glob("python*/site-packages")) |
-                                   set(root.glob("python*/dist-packages")))
-              print(label, "python_package_abi=" + ",".join(p.parent.name for p in directories))
-              for dist in distributions(path=[str(p) for p in directories]):
-                  name = (dist.metadata.get("Name") or "").lower().replace("_", "-")
-                  if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
-                      continue
-                  refs = set()
-                  optional = set()
-                  for requirement in dist.requires or []:
-                      match = re.match(r"[a-zA-Z0-9_.-]+", requirement)
-                      if match:
-                          candidate = match.group(0).lower().replace("_", "-")
-                          if candidate in related:
-                              (optional if re.search(r"\bextra\s*==", requirement) else refs).add(candidate)
-                  if refs or optional:
-                      print(label, name, dist.version, "requires=" + ",".join(sorted(refs)),
-                            "extras=" + ",".join(sorted(optional)))
-
-          print("===== LIVE HOST PROCESSES =====")
-          root = os.stat("/")
-          live = Counter()
-          mapped = Counter()
-          for proc in Path("/proc").iterdir():
-              if not proc.name.isdecimal() or int(proc.name) == os.getpid():
-                  continue
+          def inspect_file(path, root, label):
+              if path.suffix not in {".py", ".sh", ".service", ".timer"}:
+                  return
               try:
-                  info = (proc / "root").stat()
-                  if (info.st_dev, info.st_ino) != (root.st_dev, root.st_ino):
-                      continue
-                  exe = os.readlink(proc / "exe")
-                  if not re.fullmatch(r"(?:python[0-9.]*|uvicorn|gunicorn)", Path(exe).name):
-                      continue
-                  args = (proc / "cmdline").read_bytes().decode(errors="replace").replace("\0", "\n")
-                  cwd = os.readlink(proc / "cwd")
-                  cgroup = (proc / "cgroup").read_text()
-                  match = re.search(r"/([A-Za-z0-9][A-Za-z0-9_@.-]*\.service)(?:/|$)", cgroup, re.M)
-                  unit = match.group(1) if match else "-"
-                  app = project(args + "\n" + cwd)
-                  env = (proc / "environ").read_bytes().split(b"\0")
-                  virtual_env = next((os.fsdecode(x.split(b"=", 1)[1]) for x in env
-                                      if x.startswith(b"VIRTUAL_ENV=")), "")
-                  if "/opt/sochi-concierge/venv/" in args or virtual_env == "/opt/sochi-concierge/venv":
-                      python_env = "concierge"
-                  elif "/venv/" in args or "/.venv/" in args or virtual_env:
-                      python_env = "other-venv"
-                  else:
-                      python_env = "system-or-relative"
-                  modules = set()
-                  for line in (proc / "maps").read_text(errors="replace").splitlines():
-                      fields = line.split(maxsplit=5)
-                      if len(fields) != 6:
-                          continue
-                      filename = fields[5]
-                      if any(marker in filename for marker in ("/torch/", "/nvidia/", "/triton/")):
-                          module = next(marker.strip("/") for marker in ("/torch/", "/nvidia/", "/triton/")
-                                        if marker in filename)
-                          modules.add((library(filename), module))
-                  live[unit, app, python_env] += 1
-                  for family, module in modules:
-                      mapped[unit, app, family, module] += 1
-              except (OSError, ValueError):
-                  continue
-          for (unit, app, python_env), count in sorted(live.items()):
-              print(f"python unit={unit} project={app} env={python_env} count={count}")
-          print(f"mapping_groups={len(mapped)}")
-          for (unit, app, family, module), count in sorted(mapped.items()):
-              print(f"mapped unit={unit} project={app} env={family} package={module} count={count}")
+                  if path.is_symlink() or path.stat().st_size > 800_000:
+                      return
+                  contents = path.read_text(errors="replace")
+              except OSError:
+                  return
+              scanned[label] += 1
+              names = [name for name, pattern in signatures.items() if pattern.search(contents)]
+              if names:
+                  for name in names:
+                      all_matches[label, name] += 1
+                  if label in trusted_projects or label in {"systemd", "local_scripts"}:
+                      name = str(path.relative_to(root))
+                      if re.fullmatch(r"[a-zA-Z0-9._/-]+", name):
+                          print(f"match project={label} file={name} patterns={','.join(names)}")
 
-          print("===== SYSTEMD SERVICE CONFIGURATION =====")
+          def scan(root, label, max_depth):
+              for directory, folders, names in os.walk(root, followlinks=False):
+                  here = Path(directory)
+                  depth = len(here.relative_to(root).parts)
+                  folders[:] = [] if depth >= max_depth else [
+                      name for name in folders if name not in skip and not name.startswith(".")]
+                  for name in names:
+                      inspect_file(here / name, root, label)
+
+          for root in sorted(Path("/opt").iterdir()):
+              if root.is_dir() and not root.is_symlink() and root.name not in skip | {"servgo-releases"}:
+                  scan(root, root.name if root.name in trusted_projects else "other_opt", 6)
+          scan(Path("/etc/systemd/system"), "systemd", 3)
+          scan(Path("/usr/local/bin"), "local_scripts", 1)
+          for label, count in sorted(scanned.items()):
+              print(f"scanned project={label} files={count}")
+          for (label, name), count in sorted(all_matches.items()):
+              print(f"matches_count project={label} pattern={name} files={count}")
+
           result = subprocess.run(
-              ["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"],
-              capture_output=True, text=True, timeout=20, check=True,
+              ["systemctl", "show", "--property=Id,ActiveState,UnitFileState,WorkingDirectory,ExecStart",
+               "sochi-weekly-plan.service", "sochi-weekly-plan.timer", "cron-root-root-0.service"],
+              capture_output=True, text=True, timeout=20, check=False,
           )
-          units = [line.split()[0] for line in result.stdout.splitlines()
-                   if line.split() and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_@.-]*\.service", line.split()[0])]
-          for offset in range(0, len(units), 30):
-              batch = units[offset:offset+30]
-              details = subprocess.run(
-                  ["systemctl", "show", "--property=Id,ActiveState,WorkingDirectory,ExecStart", *batch],
-                  capture_output=True, text=True, timeout=20, check=True,
-              )
-              for record in details.stdout.strip().split("\n\n"):
-                  info = dict(line.split("=", 1) for line in record.splitlines() if "=" in line)
-                  unit = info.get("Id", "")
-                  cwd = info.get("WorkingDirectory", "")
-                  start = info.get("ExecStart", "")
-                  app = project(cwd + "\n" + start)
-                  if "concierge" in unit or app == "concierge":
-                      marker = "concierge-venv" if "/opt/sochi-concierge/venv/" in start else "other-launcher"
-                  elif re.search(r"/usr/(?:local/)?bin/python[0-9.]*\b", start):
-                      marker = "system-python"
-                  elif app != "other":
-                      marker = "project-launcher"
-                  else:
-                      continue
-                  print(f"unit={unit} active={info.get('ActiveState', '')} project={app} launcher={marker}")
+          for block in result.stdout.strip().split("\n\n"):
+              info = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+              unit = info.get("Id", "")
+              if unit not in {"sochi-weekly-plan.service", "sochi-weekly-plan.timer",
+                              "cron-root-root-0.service"}:
+                  continue
+              scripts = sorted(set(re.findall(r"(?:\s|^)([A-Za-z0-9_./-]+\.(?:py|sh))(?=\s|;|$)",
+                                               info.get("ExecStart", ""))))
+              known = [str(Path(path).name) for path in scripts if not path.startswith("/proc/")]
+              print(f"scheduled_unit={unit} state={info.get('ActiveState', '')} "
+                    f"enabled={info.get('UnitFileState', '')} scripts={','.join(known)}")
           PY
           REMOTE
+
+  cpu-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - torch: '2.11.0'
+            transformers: '5.8.0'
+            sentence: '5.4.1'
+          - torch: '2.12.0'
+            transformers: '5.8.1'
+            sentence: '5.5.0'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run CPU-only embedding smoke test in the GitHub runner
+        env:
+          TORCH_VERSION: ${{ matrix.torch }}
+          TRANSFORMERS_VERSION: ${{ matrix.transformers }}
+          SENTENCE_VERSION: ${{ matrix.sentence }}
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "torch==$TORCH_VERSION+cpu" "transformers==$TRANSFORMERS_VERSION" \
+            "sentence-transformers==$SENTENCE_VERSION"
+          python -m pip check
+          python - <<'PY'
+          from importlib.metadata import distributions
+          import torch
+          import transformers
+          import sentence_transformers
+          from sentence_transformers import SentenceTransformer, models
+
+          assert torch.version.cuda is None
+          assert not torch.cuda.is_available()
+          assert not any((d.metadata.get("Name") or "").lower().startswith("nvidia-")
+                         for d in distributions())
+          model = SentenceTransformer(modules=[models.BoW(["servgo", "sochi", "cpu"])], device="cpu")
+          embeddings = model.encode(["servgo cpu", "sochi"], convert_to_tensor=True)
+          assert embeddings.device.type == "cpu"
+          assert tuple(embeddings.shape) == (2, 3)
+          assert torch.equal(embeddings.sum(dim=1), torch.tensor([2., 1.]))
+          print(f"cpu_smoke=passed torch={torch.__version__} transformers={transformers.__version__} "
+                f"sentence_transformers={sentence_transformers.__version__}")
+          PY
