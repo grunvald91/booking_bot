@@ -104,6 +104,24 @@ def remote_smoke():
         state = plan.get("status")
         if plan.get("plan_id") != plan_id:
             raise RuntimeError("Exact plan not confirmed")
+        # Report only the bounded diagnostic fields of the exact authorized plan.
+        reason = plan.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,80}", reason):
+            print("plan_reason=" + reason, flush=True)
+        trace = plan.get("model_trace")
+        if isinstance(trace, dict):
+            for field in ("source", "model", "outcome"):
+                value = trace.get(field)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", value):
+                    print("plan_" + field + "=" + value, flush=True)
+            chain = trace.get("chain")
+            if isinstance(chain, list) and len(chain) <= 16 and all(
+                    isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", model)
+                    for model in chain):
+                print("plan_chain=" + ",".join(chain), flush=True)
+            elapsed = trace.get("elapsed_seconds")
+            if type(elapsed) in (float, int) and 0 <= elapsed <= 86400:
+                print("plan_elapsed_seconds=" + str(elapsed), flush=True)
         if state != "ready":
             print("auto_plan_status=" + (state if state in ("queued", "running", "waiting_model", "needs_input", "provider_unavailable", "model_unavailable") else "unexpected"), flush=True)
             raise RuntimeError("Plan not ready during observation; saved plan was not cancelled")

@@ -1059,19 +1059,42 @@ def _clear_outage(model):
         db.execute("DELETE FROM mail_model_outage WHERE model=?", (model,))
 
 
-async def _plan_generate(prompt, *, clock=None):
+async def _plan_generate(prompt, *, clock=None, trace=None):
     """Same 5/15 minute and 24h policy as Growth, persisted in the Mail database."""
     clock = clock or time.time
-    models = list(dict.fromkeys(await mail_models.team_models() or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]))
+    configured = await mail_models.team_models()
+    models = list(dict.fromkeys(configured or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]))
+    trace = trace if trace is not None else {}
+
+    def model_label(value):
+        return value if re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", value) else "unrecognized_model_id"
+
+    trace["chain"] = [model_label(model) for model in models[:16]]
+    trace["source"] = "studio_router" if configured else "mail_default"
 
     async def attempt(chain):
         model, *reserves = chain
         state = _outage(model)
         now = clock()
         if state is None or now >= state["next_attempt"]:
+            started = clock()
+            trace["model"] = model_label(model)
             try:
                 value = await mail_models.call_mail_model(prompt, model)
             except Exception as error:
+                # Store only model identifiers, coarse outcomes and timing.
+                # Never store provider response bodies, prompts or credentials.
+                trace["elapsed_seconds"] = max(0, round(clock() - started, 2))
+                if isinstance(error, httpx.HTTPStatusError):
+                    trace["outcome"] = "http_" + str(error.response.status_code)
+                elif isinstance(error, (httpx.TimeoutException, TimeoutError)):
+                    trace["outcome"] = "timeout"
+                elif isinstance(error, httpx.TransportError):
+                    trace["outcome"] = "transport_error"
+                elif isinstance(error, (ValueError, KeyError, TypeError, IndexError)):
+                    trace["outcome"] = "invalid_response"
+                else:
+                    trace["outcome"] = "configuration_or_dependency_error"
                 # Configuration/invalid JSON is not proof of model outage and must not
                 # unlock failover. Preserve the plan for a later attempt nonetheless.
                 transient = isinstance(error, (httpx.TransportError, TimeoutError)) or (
@@ -1085,8 +1108,12 @@ async def _plan_generate(prompt, *, clock=None):
                     raise PlanDeferred(now + 900, reason) from None
                 state = _record_outage(model, now, state)
             else:
+                trace.update(outcome="valid_json", elapsed_seconds=max(0, round(clock() - started, 2)))
                 _clear_outage(model)
                 return value
+        else:
+            trace.update(model=model_label(model), outcome="waiting_next_probe")
+            trace.pop("elapsed_seconds", None)
         if state["last_failure"] - state["first_failure"] < 86400 or not reserves:
             raise PlanDeferred(state["next_attempt"], "model_unavailable")
         try:
@@ -1107,6 +1134,11 @@ async def run_plan_one():
         db.execute("UPDATE search_plan SET status='running',updated_at=? WHERE id=?", (utcnow(), row["id"]))
     plan_id = row["id"]
     result, reason, due = {}, "", 0
+    trace = {}
+
+    async def generate(prompt):
+        return await _plan_generate(prompt, trace=trace)
+
     try:
         # Never execute queued work for an account whose owner privilege was revoked.
         async with async_session() as session:
@@ -1114,7 +1146,7 @@ async def run_plan_one():
         if user is None or not owner(user):
             state = "access_revoked"
         else:
-            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=_plan_generate)
+            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=generate)
             state = result["status"]
             if state == "model_unavailable":
                 state, reason, due = "waiting_model", "model_unavailable", time.time() + 300
@@ -1123,6 +1155,8 @@ async def run_plan_one():
     except Exception:
         # Keep the durable plan, without exposing model response or profile data.
         state, reason, due = "waiting_model", "planning_dependency_error", time.time() + 900
+    if trace:
+        result["model_trace"] = trace
     with db_open() as db:
         initialize(db)
         db.execute("UPDATE search_plan SET status=?,result=?,reason=?,next_attempt=?,updated_at=? "
