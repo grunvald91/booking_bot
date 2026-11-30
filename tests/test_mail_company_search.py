@@ -802,3 +802,28 @@ def test_model_response_error_never_unlocks_fallback(env, monkeypatch):
             asyncio.run(search._plan_generate("test", clock=lambda: now))
         assert exc.value.reason == "model_response_invalid"
     assert calls == ["primary", "primary"]
+
+
+def test_pending_plan_aliases_and_studio_scope(env):
+    data = search.AutoSearchPlanInput(city="Сочи", want=1)
+    first = search.enqueue_plan(data, 7, "a"*32)
+    alias = search.enqueue_plan(data, 7, "b"*32)
+    assert first["plan_id"] == alias["plan_id"] == "a"*32
+    assert alias["request_id"] == "b"*32
+    assert search.get_plan("b"*32, 7)["plan_id"] == "a"*32
+    assert search.enqueue_plan(data, 7, "b"*32) == alias
+    with pytest.raises(search.HTTPException):
+        search.enqueue_plan(data, 8, "b"*32)
+    with pytest.raises(search.HTTPException):
+        search.get_plan("b"*32, 8)
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT COUNT(*) FROM search_plan").fetchone()[0] == 1
+        db.execute("UPDATE search_plan SET status='ready' WHERE id=?", ("a"*32,))
+        db.execute("INSERT INTO search_job (id,niche,city,want,status,created_at,updated_at) VALUES "
+                   "(?,'салон','Сочи',1,'done','t','t')", ("a"*32,))
+    assert search.get_plan("b"*32, 7, studio=True)["search_job_id"] == "a"*32
+    other = search.enqueue_plan(search.AutoSearchPlanInput(company_id=BRIEF["id"]), 7, "c"*32)
+    assert other["plan_id"] == "c"*32
+    with pytest.raises(search.HTTPException) as exc:
+        search.get_plan("c"*32, 7, studio=True)
+    assert exc.value.status_code == 404
