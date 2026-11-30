@@ -68,6 +68,7 @@ def remote_rollout():
         "/owner-mail/api/campaigns/internal/studio/campaign-context": "get",
         "/owner-mail/api/company-search/internal/studio/resume-preview": "get",
         "/owner-mail/api/company-search/internal/studio/resume": "post",
+        "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
     }
 
     def command(*args):
@@ -99,7 +100,8 @@ def remote_rollout():
             raise RuntimeError("BookingBot OpenAPI unavailable")
         schema = json.loads(response)["paths"]
         for path, method in paths.items():
-            if method not in schema.get(path, {}):
+            required = (method,) if isinstance(method, str) else method
+            if not all(item in schema.get(path, {}) for item in required):
                 raise RuntimeError(f"Mail route missing: {path}")
 
         pid = command("systemctl", "show", "-p", "MainPID", "--value", api)
@@ -173,7 +175,8 @@ def remote_rollout():
             check_routes()
             return
 
-        api_only = {"mail_campaign_review.py", "mail_company_search.py"}
+        # The Mail worker now imports the durable planning implementation.
+        api_only = {"mail_campaign_review.py"}
         units = (api,) if all(path.name in api_only for path in todo) else (api, worker)
         backup = Path(tempfile.mkdtemp(prefix=".studio-mail-backup-", dir=root))
         for path in todo:
