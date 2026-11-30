@@ -827,3 +827,27 @@ def test_pending_plan_aliases_and_studio_scope(env):
     with pytest.raises(search.HTTPException) as exc:
         search.get_plan("c"*32, 7, studio=True)
     assert exc.value.status_code == 404
+
+
+def test_saved_plan_launch_requires_owner_ready_and_exact_first_step(env):
+    plan_id = "a"*32
+    search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи", want=1), 7, plan_id)
+    search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи", want=1), 7, "b"*32)
+    step = {"niche":"салоны","city":"Сочи","want":1,"provider":"exa"}
+    launch = search.StudioSearchInput(**step, request_id=plan_id)
+    with pytest.raises(search.HTTPException) as exc:
+        search._check_plan_launch(launch, 7)
+    assert exc.value.status_code == 409
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET status='ready',result=? WHERE id=?",
+                   (json.dumps({"steps":[step]}),plan_id))
+    search._check_plan_launch(launch, 7)
+    for candidate, uid, status in (
+        (launch, 8, 403),
+        (launch.model_copy(update={"want":2}), 7, 409),
+        (launch.model_copy(update={"request_id":"b"*32}), 7, 409),
+    ):
+        with pytest.raises(search.HTTPException) as exc:
+            search._check_plan_launch(candidate, uid)
+        assert exc.value.status_code == status
+    search._check_plan_launch(launch.model_copy(update={"request_id":"c"*32}), 7)
