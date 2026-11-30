@@ -712,7 +712,6 @@ def test_sender_with_wrong_profile_cannot_generate_draft(env, monkeypatch):
 
 
 def test_plan_queue_idempotency_scope_and_restart(env, monkeypatch):
-    from types import SimpleNamespace
     plan_id = "a" * 32
     data = search.AutoSearchPlanInput(city="Сочи", provider="exa", want=1)
     first = search.enqueue_plan(data, 7, plan_id)
@@ -729,16 +728,10 @@ def test_plan_queue_idempotency_scope_and_restart(env, monkeypatch):
     search.recover_plan_jobs()
     assert search.get_plan(plan_id, 7)["status"] == "queued"
 
-    class Session:
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *args):
-            pass
-        async def get(self, cls, uid):
-            return SimpleNamespace(id=uid, telegram_id=0)
+    async def allowed(uid):
+        return uid == 7
 
-    monkeypatch.setattr(search, "async_session", Session)
-    monkeypatch.setattr(search, "owner", lambda user: user.id == 7)
+    monkeypatch.setattr(search, "_plan_owner_allowed", allowed)
     async def unavailable(*args, **kwargs):
         raise search.PlanDeferred(search.time.time() + 300, "model_unavailable")
     monkeypatch.setattr(search, "_auto_search_plan", unavailable)
@@ -873,23 +866,15 @@ def test_plan_model_trace_reports_actual_chain_without_response_data(env, monkey
     assert trace["model"] == "grok-4.7" and trace["outcome"] == "waiting_next_probe"
 
 
-@pytest.mark.parametrize("stage", ["owner_database", "company_profile", "model_configuration"])
+@pytest.mark.parametrize("stage", ["owner_authorization_api", "company_profile", "model_configuration"])
 def test_plan_dependency_trace_identifies_stage_without_private_details(env, monkeypatch, stage):
-    from types import SimpleNamespace
     plan_id = "d" * 32
     search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa", want=1), 7, plan_id)
 
-    class Session:
-        async def __aenter__(self):
-            if stage == "owner_database":
-                raise search.DBAPIError("PRIVATE SQL", {}, RuntimeError("PRIVATE CONNECTION"))
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def get(self, cls, uid):
-            return SimpleNamespace(id=uid, telegram_id=0)
+    async def allowed(uid):
+        if stage == "owner_authorization_api":
+            raise httpx.ConnectError("PRIVATE CONNECTION")
+        return uid == 7
 
     async def profile(company_id):
         if stage == "company_profile":
@@ -902,8 +887,7 @@ def test_plan_dependency_trace_identifies_stage_without_private_details(env, mon
     async def forbidden(*args, **kwargs):
         pytest.fail("No model request after dependency failure")
 
-    monkeypatch.setattr(search, "async_session", Session)
-    monkeypatch.setattr(search, "owner", lambda user: user.id == 7)
+    monkeypatch.setattr(search, "_plan_owner_allowed", allowed)
     monkeypatch.setattr(search, "company_brief", profile)
     monkeypatch.setattr(search.mail_models, "team_models", chain)
     monkeypatch.setattr(search.mail_models, "call_mail_model", forbidden)
@@ -913,7 +897,7 @@ def test_plan_dependency_trace_identifies_stage_without_private_details(env, mon
     assert plan["reason"] == "planning_dependency_error"
     assert plan["model_trace"]["stage"] == stage
     assert plan["model_trace"]["dependency_error"] == {
-        "owner_database": "database_driver_error",
+        "owner_authorization_api": "connection_error",
         "company_profile": "invalid_data",
         "model_configuration": "connection_error",
     }[stage]
@@ -921,3 +905,69 @@ def test_plan_dependency_trace_identifies_stage_without_private_details(env, mon
     assert plan["next_attempt"] > search.time.time()
     with owner_mail.db_open() as db:
         assert db.execute("SELECT COUNT(*) FROM search_job").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("status,payload,expected", [
+    (200, {"allowed": True}, True),
+    (200, {"allowed": False}, False),
+    (200, {"allowed": "true"}, ValueError),
+    (200, {}, ValueError),
+    (403, {"allowed": True}, httpx.HTTPStatusError),
+    (503, {}, httpx.HTTPStatusError),
+    (302, {}, httpx.HTTPStatusError),
+])
+def test_worker_owner_check_uses_only_authenticated_loopback(env, monkeypatch, status, payload, expected):
+    key = "test-key-" + "x" * 32
+    monkeypatch.setenv("STUDIO_INTERNAL_KEY", key)
+    real_client = httpx.AsyncClient
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        assert request.url.scheme == "http" and request.url.host == "127.0.0.1"
+        assert request.url.port == 8000
+        assert request.url.path == "/owner-mail/internal/studio/status"
+        assert request.url.params["user_id"] == "7"
+        assert request.headers["X-Studio-Key"] == key
+        return httpx.Response(status, json=payload, headers={"Location": "https://example.org/"})
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(search.httpx, "AsyncClient", client)
+    if isinstance(expected, bool):
+        assert asyncio.run(search._plan_owner_allowed(7)) is expected
+    else:
+        with pytest.raises(expected):
+            asyncio.run(search._plan_owner_allowed(7))
+    assert len(calls) == 1
+
+
+def test_worker_owner_revocation_never_runs_model(env, monkeypatch):
+    plan_id = "e" * 32
+    search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи"), 7, plan_id)
+
+    async def denied(uid):
+        assert uid == 7
+        return False
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Revoked owner must not execute a plan")
+
+    monkeypatch.setattr(search, "_plan_owner_allowed", denied)
+    monkeypatch.setattr(search, "_auto_search_plan", forbidden)
+    assert asyncio.run(search.run_plan_one())
+    assert search.get_plan(plan_id, 7)["status"] == "access_revoked"
+
+
+def test_worker_missing_internal_key_fails_closed(env, monkeypatch):
+    monkeypatch.delenv("STUDIO_INTERNAL_KEY", raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("No network request without the configured key")
+
+    monkeypatch.setattr(search.httpx, "AsyncClient", forbidden)
+    with pytest.raises(search.HTTPException) as exc:
+        asyncio.run(search._plan_owner_allowed(7))
+    assert exc.value.status_code == 503
