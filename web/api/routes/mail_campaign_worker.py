@@ -54,6 +54,22 @@ async def tick() -> bool:
     return await dispatch_one() if sending_on else False
 
 
+async def plan_loop() -> None:
+    """Independent coroutine under the same worker's single-instance lock."""
+    recover_plan_jobs()
+    while True:
+        try:
+            did_work = await run_plan_one()
+        except Exception:
+            # Only this coroutine can own a running plan. Recover a reservation
+            # even if persisting its outcome failed; never recover SMTP here.
+            await asyncio.sleep(15)
+            recover_plan_jobs()
+            continue
+        if not did_work:
+            await asyncio.sleep(8)
+
+
 async def loop() -> None:
     root = Path(os.getenv("SERVGO_MAIL_DATA_DIR", "/var/lib/servgo-owner-mail"))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -64,32 +80,32 @@ async def loop() -> None:
         except BlockingIOError:
             raise SystemExit("ServGo Mail worker already running")
         recover_stalled(worker_restart=True)
-        recover_plan_jobs()
-        plan_task = None
+        planner = asyncio.create_task(plan_loop())
         last_check = 0.0
-        while True:
-            did_work = False
-            try:
-                # A slow planning model must not hold up the campaign worker.
-                if plan_task is None or plan_task.done():
-                    if plan_task is not None:
-                        finished, plan_task = plan_task, None
-                        finished.result()
-                    plan_task = asyncio.create_task(run_plan_one())
-                did_work = await tick()
-            except Exception:
-                # Keep the worker alive; never dump mailbox data or credentials.
-                await asyncio.sleep(15)
-
-            instant = asyncio.get_running_loop().time()
-            if instant - last_check >= 600:
-                last_check = instant
+        try:
+            while True:
+                # A failed planner must not disappear silently.
+                if planner.done():
+                    planner.result()
+                    raise RuntimeError("Mail planner stopped")
+                did_work = False
                 try:
-                    await asyncio.to_thread(scan_replies)
+                    did_work = await tick()
                 except Exception:
-                    pass
-            if not did_work:
-                await asyncio.sleep(8)
+                    await asyncio.sleep(15)
+
+                instant = asyncio.get_running_loop().time()
+                if instant - last_check >= 600:
+                    last_check = instant
+                    try:
+                        await asyncio.to_thread(scan_replies)
+                    except Exception:
+                        pass
+                if not did_work:
+                    await asyncio.sleep(8)
+        finally:
+            planner.cancel()
+            await asyncio.gather(planner, return_exceptions=True)
 
 
 if __name__ == "__main__":
