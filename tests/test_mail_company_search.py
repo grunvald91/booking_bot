@@ -593,3 +593,32 @@ def test_campaign_critic_rechecks_and_fails_closed(env, monkeypatch, verdicts, e
             assert row["subject"] == "Исправленное предложение"
             assert "Исправленное предложение" in calls[-1]
     assert len(calls) == expected_calls
+
+
+
+def test_suggestions_deduplicate_and_bound_model_output(env, monkeypatch):
+    async def fake_hub(prompt):
+        assert "Явные исключения обязательны" in prompt
+        assert "не выдумывай" in prompt
+        return {"city": "", "queries": [{"query": "  Фитнес   клуб  ", "why": "партнёр"},
+                                        {"query": "фитнес клуб"}, {"query": "x"}] +
+                                       [{"query": f"Ниша {i}"} for i in range(20)]}
+    monkeypatch.setattr(search, "hub", fake_hub)
+    result = asyncio.run(search.suggest(search.SuggestInput(), None))
+    assert result["city"] == ""
+    assert len(result["queries"]) == 12
+    assert result["queries"][0]["query"] == "Фитнес клуб"
+    assert sum(q["query"].casefold() == "фитнес клуб" for q in result["queries"]) == 1
+
+
+@pytest.mark.parametrize("answer", [{"fit": True}, {"fit": True, "reason": " "}, [], {"fit": None, "reason": "Нет данных"}])
+def test_qualification_requires_reason_and_preserves_uncertainty(env, monkeypatch, answer):
+    monkeypatch.delenv("SERVGO_MAIL_USE_JEV", raising=False)
+    async def fake_hub(prompt):
+        assert "Отличай покупателя от поставщика и конкурента" in prompt
+        assert "fit=null" in prompt
+        return answer
+    monkeypatch.setattr(search, "hub", fake_hub)
+    card = {"name": "Тест", "rubrics": [], "address": "", "rating": None, "website": ""}
+    fit, reason = asyncio.run(search.judge(card, search.SERVGO))
+    assert fit is None and reason
