@@ -67,6 +67,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const cancelHint = useRef<HTMLSpanElement>(null)
   const holdProgress = useRef<HTMLSpanElement>(null)
   const locked = useRef(false)
+  const [confirmLocked, setConfirmLocked] = useState(false)
   const phaseRef = useRef<Phase>('idle')
   phaseRef.current = phase
   const suppressClick = useRef(false)
@@ -86,7 +87,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   }
   function cancel(force = false) {
     if (locked.current && !force) return
-    if (force) locked.current = false
+    if (force) { locked.current = false; setConfirmLocked(false) }
     clearPointer()
     if (capture.current) discard(capture.current)
     capture.current = null
@@ -109,7 +110,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
     const onBlur = () => { if (pointer.current) { suppressClick.current = true; cancel() } }
     const onAdditionalPointer = (event: globalThis.PointerEvent) => {
-      if (pointer.current && event.pointerId !== pointer.current.id) { suppressClick.current = true; cancel() }
+      if (pointer.current && event.pointerId !== pointer.current.id) { event.preventDefault(); suppressClick.current = true; cancel() }
     }
     window.addEventListener('pointerdown', onAdditionalPointer)
     window.addEventListener('blur', onBlur)
@@ -354,10 +355,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
     <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '')}>
-      <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} tabIndex={-1} aria-label="Голосовой ввод">
+      <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
         <div className="sched-voice-heading">
           <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Распознано' : 'Голосовой ввод'}</strong>
-          {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} aria-label="Закрыть"><X size={20} /></button>}
+          {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
         </div>
         {phase === 'recording' && <>
           <div className="sched-voice-meter" aria-hidden="true">{levels.map((level, index) => <span key={index} style={{ height: 4 + 48 * level }} />)}</div>
@@ -365,20 +366,20 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         </>}
         {phase === 'permission' && <p>Разрешите доступ к микрофону. При удержании не отпускайте кнопку до конца фразы.</p>}
         {phase === 'processing' && <p>Отправляем звук в существующий голосовой модуль ServGo.</p>}
-        {phase === 'result' && <>
+        {phase === 'result' && <details className="sched-transcript-details">
+          <summary>Распознанная команда</summary>
           <label className="sched-voice-label" htmlFor="schedule-voice-text">Исправить текст</label>
-          <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} onChange={event => setText(event.target.value)} rows={4} maxLength={8000} />
-          <p className="sched-voice-caption">Проверьте параметры до подтверждения.</p>
-        </>}
+          <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={3} maxLength={8000} />
+        </details>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
-          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value }} />}
+          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
         {phase === 'error' && <p role="alert">{text}</p>}
         <div className="sched-voice-actions">
           {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span ref={holdIcon} className="sched-voice-held-icon"><Mic size={28} /></span></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
-              <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>
+              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
+              {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>}
             </>}
         </div>
       </section>
