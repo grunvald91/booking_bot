@@ -5,11 +5,13 @@ not accept an arbitrary upstream URL, and never returns its service credential.
 The bearer-token permission boundary matches the existing admin schedule.
 """
 from datetime import date
+from uuid import UUID
 import json
 import os
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,3 +112,96 @@ async def dictate(business_id: int, response: Response, audio: UploadFile = File
     await _scope(db, user, business_id, employee_id)
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+# The same dispatcher that handles Studio bookings; the relay injects the
+# authenticated actor and forwards only the admin schedule surface.
+DISPATCH_URL = "https://servgo.ru/studio/admin-schedule/service"
+
+
+class DispatchSurface(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    selected_date: date | None = None
+    employee_id: int | None = Field(default=None, gt=0)
+
+
+class DispatchChip(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(min_length=1, max_length=80)
+    capability: str = Field(min_length=1, max_length=60)
+    params: dict[str, str] = Field(default_factory=dict, max_length=12)
+
+
+class DispatchMessage(DispatchSurface):
+    text: str = Field(default="", max_length=8000)
+    chip: DispatchChip | None = None
+    client_key: UUID
+    mode: str = Field(default="text", pattern="^(text|voice)$")
+
+    @model_validator(mode="after")
+    def one_input(self):
+        if (self.chip is None) == (not self.text.strip()):
+            raise ValueError("Передайте команду или выбранную кнопку")
+        return self
+
+
+class DispatchConfirm(DispatchSurface):
+    confirmation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    revision: int = Field(ge=0)
+    accept: bool
+
+
+async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
+    if operation not in {"messages", "confirm", "state"}:
+        raise ValueError("Invalid dispatcher operation")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(75, connect=8), follow_redirects=False) as client:
+            upstream = await client.post(DISPATCH_URL + "/" + operation,
+                                         headers={"X-Studio-Key": key}, json=payload)
+        if upstream.status_code == 403:
+            raise HTTPException(403, "ServGo не подтвердил права на расписание")
+        if upstream.status_code in (404, 409, 422):
+            raise HTTPException(upstream.status_code, "Карточка, параметры или связь компании требуют проверки")
+        if upstream.status_code != 200:
+            raise HTTPException(503 if upstream.status_code in (401, 503) else 502,
+                                "Диспетчер расписания сейчас недоступен")
+        if len(upstream.content) > 1_000_000:
+            raise ValueError("Oversized response")
+        result = upstream.json()
+        if (not isinstance(result, dict) or not isinstance(result.get("messages"), list)
+                or len(result["messages"]) > 60 or any(not isinstance(m, dict) for m in result["messages"])):
+            raise ValueError("Invalid dispatcher response")
+        return result
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Не удалось получить ответ диспетчера. Проверьте расписание перед повтором.") from None
+
+
+async def _dispatch(operation, body, business_id, user, db, response):
+    await _scope(db, user, business_id, body.employee_id)
+    key = os.getenv("STUDIO_INTERNAL_KEY", "")
+    if len(key) < 32:
+        raise HTTPException(503, "Диспетчер расписания ещё не настроен")
+    payload = {**body.model_dump(mode="json"), "business_id": business_id, "user_id": user.id}
+    result = await _dispatch_call(operation, payload, key)
+    await _scope(db, user, business_id, body.employee_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
+@router.post("/dispatch/messages")
+async def dispatch_message(business_id: int, body: DispatchMessage, response: Response,
+                           user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    return await _dispatch("messages", body, business_id, user, db, response)
+
+
+@router.post("/dispatch/confirm")
+async def dispatch_confirm(business_id: int, body: DispatchConfirm, response: Response,
+                           user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    return await _dispatch("confirm", body, business_id, user, db, response)
+
+
+@router.post("/dispatch/state")
+async def dispatch_state(business_id: int, body: DispatchSurface, response: Response,
+                         user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    return await _dispatch("state", body, business_id, user, db, response)
