@@ -1,4 +1,4 @@
-name: Server 155 Concierge embedding device and usage
+name: Server 155 Concierge model on CPU
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Determine configured devices and the live search path
+      - name: Check Concierge feature flags without starting the model
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -48,78 +48,83 @@ jobs:
           from pathlib import Path
           import ast
           import re
-          import subprocess
-
           root = Path("/opt/sochi-concierge")
-          relevant = re.compile(r"(?:EMBED|VECTOR|HYBRID|DEVICE|MODEL|SEMANTIC)", re.I)
-          word = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,80}")
-          public_model = re.compile(r"(?:intfloat|sentence-transformers|BAAI|cointegrated)/[A-Za-z0-9._-]+")
-          value_words = {"0", "1", "true", "false", "yes", "no", "on", "off",
-                         "cpu", "cuda", "mps", "auto", "local", "remote", "", "cuda:0"}
-          env_names = set()
-
-          def value(node):
-              if isinstance(node, ast.Constant):
-                  if node.value is None or isinstance(node.value, bool):
-                      return str(node.value)
-                  val = str(node.value)
-                  return val if val.lower() in value_words or public_model.fullmatch(val) else "other"
-              if isinstance(node, ast.Name) and word.fullmatch(node.id):
-                  return "variable:" + node.id
-              if isinstance(node, ast.Call):
-                  callee = ast.unparse(node.func)
-                  if callee in {"os.getenv", "getenv", "os.environ.get", "environ.get"} and node.args:
-                      key = node.args[0]
-                      if isinstance(key, ast.Constant) and isinstance(key.value, str) and word.fullmatch(key.value):
-                          env_names.add(key.value)
-                          return f"env:{key.value},default:{value(node.args[1]) if len(node.args)>1 else 'none'}"
-                  return "call"
-              return "expression"
-
-          for fname in ("embeddings.py", "db.py", "web/api.py", "bot.py", "admin.py",
-                        "config.py", "gen_weekly_plan.py", "tools/backfill_embeddings.py"):
-              path = root / fname
+          recognized = {"cpu", "cuda", "1", "0", "true", "false", "yes", "no", "on", "off", ""}
+          env_file = root / ".env"
+          selected = {"ENABLE_VECTOR_RAG", "EMBEDDING_DEVICE"}
+          found = {}
+          if env_file.is_file():
+              for line in env_file.read_text(errors="replace").splitlines():
+                  match = re.fullmatch(r"\s*(?:export\s+)?([A-Z_]+)\s*=\s*(.*?)\s*(?:\s+#.*)?", line)
+                  if match and match.group(1) in selected:
+                      value = match.group(2).strip("\"'")
+                      found[match.group(1)] = value if value.lower() in recognized else "set_to_other"
+          for key in sorted(selected):
+              print(f"project_env_{key}={found.get(key, 'unset')}")
+          for file in ("embeddings.py", "config.py", "bot.py", "web/api.py"):
+              path = root / file
               if not path.is_file():
                   continue
-              top = ast.parse(path.read_text())
-              for node in ast.walk(top):
-                  if isinstance(node, (ast.Assign, ast.AnnAssign)):
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      for target in targets:
-                          if isinstance(target, ast.Name) and relevant.search(target.id):
-                              if fname in ("embeddings.py", "config.py", "db.py"):
-                                  val = value(node.value)
-                                  if val not in {"other", "expression", "call"}:
-                                      print(f"setting file={fname}:{node.lineno} name={target.id} value={val}")
-                  if isinstance(node, ast.Call):
-                      callee = ast.unparse(node.func)
-                      if callee == "SentenceTransformer":
-                          device = next((kw.value for kw in node.keywords if kw.arg == "device"), None)
-                          print(f"model_call file={fname}:{node.lineno} "
-                                f"model={value(node.args[0]) if node.args else 'omitted'} device={value(device)}")
-                      if callee.split(".")[-1] in {"embed_query", "embed_passages", "hybrid_search", "semantic_search"}:
-                          print(f"search_call file={fname}:{node.lineno} method={callee.split('.')[-1]}")
-                      if callee in {"os.getenv", "getenv", "os.environ.get", "environ.get"} and node.args:
-                          arg = node.args[0]
-                          if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and relevant.search(arg.value):
-                              found = value(node)
-                              if found.startswith("env:"):
-                                  print(f"environment_setting file={fname}:{node.lineno} {found}")
-          env_names = {name for name in env_names if relevant.search(name)}
-          for unit in ("sochi-concierge.service", "sochi-concierge-web.service"):
-              text = subprocess.check_output(
-                  ["systemctl", "show", "--property=MainPID", "--value", unit], text=True, timeout=10).strip()
-              if not text.isdecimal() or int(text) == 0:
-                  print(f"unit={unit} running_process=absent")
-                  continue
-              raw = Path(f"/proc/{text}/environ").read_bytes()
-              values = dict(item.decode(errors="replace").split("=", 1)
-                            for item in raw.split(b"\0") if b"=" in item)
-              print(f"unit={unit} running_process=present")
-              for key in sorted(env_names):
-                  got = values.get(key)
-                  classification = ("unset" if got is None else got if got.lower() in value_words
-                                    or public_model.fullmatch(got) else "set_to_other")
-                  print(f"unit={unit} {key}={classification}")
+              tree = ast.parse(path.read_text())
+              print(f"file={file} dotenv_call={any(isinstance(n, ast.Call) and
+                    ast.unparse(n.func).split('.')[-1] == 'load_dotenv' for n in ast.walk(tree))}")
           PY
           REMOTE
+
+  cpu-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - torch: '2.11.0'
+            transformers: '5.8.0'
+            sentence: '5.4.1'
+          - torch: '2.12.0'
+            transformers: '5.8.1'
+            sentence: '5.5.0'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Concierge's multilingual model on CPU in GitHub CI
+        env:
+          TORCH_VERSION: ${{ matrix.torch }}
+          TRANSFORMERS_VERSION: ${{ matrix.transformers }}
+          SENTENCE_VERSION: ${{ matrix.sentence }}
+          HF_HUB_DISABLE_TELEMETRY: '1'
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "torch==$TORCH_VERSION+cpu" "transformers==$TRANSFORMERS_VERSION" \
+            "sentence-transformers==$SENTENCE_VERSION"
+          python -m pip check
+          python - <<'PY'
+          from importlib.metadata import distributions
+          import torch
+          import transformers
+          import sentence_transformers
+          from sentence_transformers import SentenceTransformer
+
+          assert torch.version.cuda is None
+          assert not torch.cuda.is_available()
+          assert not any((d.metadata.get("Name") or "").lower().startswith("nvidia-")
+                         for d in distributions())
+          torch.set_num_threads(2)
+          model = SentenceTransformer("intfloat/multilingual-e5-small", device="cpu",
+                                      trust_remote_code=False, model_kwargs={"use_safetensors": True})
+          embeddings = model.encode(["query: где поесть в Сочи?",
+                                     "passage: кафе в центре Сочи",
+                                     "passage: ремонт промышленного оборудования"],
+                                    normalize_embeddings=True, convert_to_tensor=True)
+          assert embeddings.device.type == "cpu"
+          assert tuple(embeddings.shape) == (3, 384)
+          assert torch.isfinite(embeddings).all()
+          assert torch.allclose(embeddings.norm(dim=1), torch.ones(3), atol=1e-5)
+          assert torch.dot(embeddings[0], embeddings[1]) > torch.dot(embeddings[0], embeddings[2])
+          print("model_cpu_inference=passed model=intfloat/multilingual-e5-small vectors=3x384")
+          print(f"cpu_smoke=passed torch={torch.__version__} transformers={transformers.__version__} "
+                f"sentence_transformers={sentence_transformers.__version__}")
+          PY
