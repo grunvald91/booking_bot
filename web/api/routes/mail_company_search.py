@@ -1183,6 +1183,27 @@ class StudioSearchInput(BaseModel):
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
+def _check_plan_launch(data: StudioSearchInput, user_id: int):
+    """If the search ID belongs to a plan, bind execution to its exact first step."""
+    with db_open() as db:
+        initialize(db)
+        row = db.execute("SELECT * FROM search_plan WHERE id=?", (data.request_id,)).fetchone()
+        if row is None:
+            # Aliases are receipts, not independent search identities.
+            if db.execute("SELECT 1 FROM search_plan_receipt WHERE request_id=?", (data.request_id,)).fetchone():
+                raise HTTPException(409, "Используйте идентификатор сохранённого плана")
+            return
+        if row["user_id"] != user_id or json.loads(row["payload"]).get("company_id", ""):
+            raise HTTPException(403, "Нет доступа к плану")
+        if row["status"] != "ready":
+            raise HTTPException(409, "План ещё не готов")
+        result = json.loads(row["result"])
+        steps = result.get("steps") or []
+        if not steps or any(steps[0].get(k) != getattr(data, k)
+                            for k in ("niche", "city", "provider", "want")):
+            raise HTTPException(409, "Параметры не совпадают с первым шагом плана")
+
+
 @router.post("/internal/studio/start")
 async def studio_start_search(data: StudioSearchInput, user_id: int,
                               x_studio_key: str = Header(default=""),
@@ -1195,6 +1216,7 @@ async def studio_start_search(data: StudioSearchInput, user_id: int,
     user = await db.get(User, user_id) if user_id > 0 else None
     if user is None or not owner(user):
         raise HTTPException(403, "Нет доступа к Mail")
+    _check_plan_launch(data, user_id)
     return await _start_search(SearchInput(company_id="", niche=data.niche, city=data.city,
         want=data.want, provider=data.provider), request_id=data.request_id)
 
