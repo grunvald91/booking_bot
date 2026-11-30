@@ -1,10 +1,10 @@
-name: Server 155 disk audit
+name: Server 155 Growth image cleanup
 
 on:
   push:
+    branches: [ops/server-155-disk-audit-20261130]
     paths:
       - '.github/workflows/server-155-disk-audit.yml'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 24
     env:
       SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
       SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Disk audit
+      - name: Safely remove old Growth release images
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -44,109 +44,203 @@ jobs:
           sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
             -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
           set -eu
-          echo '===== ROOT FILESYSTEM ====='
-          df -B1 --output=fstype,size,used,avail,pcent /
-          for candidate in /swapfile /swap.img; do
-            if [[ -f "$candidate" ]]; then du -B1 -- "$candidate"; fi
-          done
-          echo '===== DISK STATUS JOURNAL AROUND ALERT ====='
-          journalctl --since '2026-11-30 17:36:37 UTC' --until '2026-11-30 18:47:00 UTC' \
-            --grep 'disk:root|disk [0-9]+% used' --output=json --no-pager 2>/dev/null |
-            python3 -c 'import datetime, json, re, sys
-          count = 0
-          for line in sys.stdin:
-              entry = json.loads(line)
-              match = re.search(r"\bdisk ([0-9]+)% used\b", str(entry.get("MESSAGE", "")))
-              if match:
-                  stamp = datetime.datetime.fromtimestamp(
-                      int(entry["__REALTIME_TIMESTAMP"]) / 1000000, datetime.timezone.utc)
-                  print(stamp.isoformat(), match.group(1) + "%")
-                  count += 1
-          print("samples_found=" + str(count))'
-          echo '===== EXISTING FILES BY LAST METADATA CHANGE (CURRENT ALLOCATED BYTES) ====='
-          python3 - <<'PY'
-          from collections import Counter, defaultdict
-          from datetime import datetime
-          import os
-          import subprocess
-
-          groups = (
-              "/var/lib/containerd", "/var/lib/docker", "/var/log/journal",
-              "/var/log", "/var/lib/postgresql", "/var/lib", "/var/cache",
-              "/opt/booking_bot/web/frontend/releases", "/opt/booking_bot/.release_backups",
-              "/opt/booking_bot", "/opt/servgo-releases",
-              "/opt/ai_growth_os", "/opt/sochi-concierge", "/opt",
-              "/usr/local", "/usr", "/root", "/tmp", "/var",
-          )
-          windows = (
-              ("2026-11-07 through 2026-11-29 (MSK)", "2026-11-07T00:00:00+03:00"),
-              ("30 Nov before 21:00 MSK", "2026-11-30T00:00:00+03:00"),
-              ("30 Nov 21:00 to 21:30 MSK", "2026-11-30T21:00:00+03:00"),
-              ("30 Nov 21:30 to alert", "2026-11-30T21:30:00+03:00"),
-              ("30 Nov alert to 21:46 MSK", "2026-11-30T21:36:37+03:00"),
-              ("30 Nov after 21:46 MSK", "2026-11-30T21:46:00+03:00"),
-          )
-          boundaries = [(label, datetime.fromisoformat(time).timestamp()) for label, time in windows]
-          sizes = defaultdict(Counter)
-          seen_links = set()
-          cmd = ["nice", "-n", "10", "find", "/", "-xdev", "-type", "f",
-                 "-newerct", "2026-11-07T00:00:00+03:00",
-                 "-printf", r"%C@\t%b\t%n\t%i\t%p\0"]
-          with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-              pending = b""
-              while chunk := proc.stdout.read(1024 * 1024):
-                  *records, pending = (pending + chunk).split(b"\0")
-                  for record in records:
-                      changed, blocks, links, inode, raw_path = record.split(b"\t", 4)
-                      if int(links) > 1:
-                          if inode in seen_links:
-                              continue
-                          seen_links.add(inode)
-                      timestamp = float(changed)
-                      label = next((name for name, lower in reversed(boundaries) if timestamp >= lower), None)
-                      if label is not None:
-                          path = os.fsdecode(raw_path)
-                          group = next((folder for folder in groups if path.startswith(folder + "/")), "other")
-                          sizes[label][group] += int(blocks) * 512
-              print("find_exit=" + str(proc.wait()))
-          for label, lower in boundaries:
-              values = sizes[label]
-              print(f"{label} | total={sum(values.values())}")
-              for group, value in values.most_common(5):
-                  print(f"{value}\t{group}")
-          PY
-          echo '===== RELEASE DIRECTORY ALLOCATION (BYTES) ====='
-          for path in /opt/booking_bot/web/frontend/releases /opt/servgo-releases/github \
-            /opt/booking_bot/web/frontend/releases/servgo-95623ff399deb251-1796063641; do
-            if [[ -d "$path" ]]; then du -sxB1 -- "$path"; fi
-          done
-          echo '===== IMAGE COUNTS BY TAG FAMILY ====='
-          timeout 110s python3 - <<'PY'
-          from datetime import datetime
+          PYTHONUNBUFFERED=1 python3 - <<'PY'
           import http.client
           import json
+          import os
+          from pathlib import Path
+          import re
           import socket
+          import subprocess
+          import time
+          from urllib.parse import quote
+          from urllib.request import urlopen
+
+          KEEP_COMMITS = ["b74b1f67d6d0f503460023fb9e9422160888d823","9fc56c5562a79e54b1d535b5a8eaf52ef71798cb","3a63d42cd9299024eb99bc4aa004001ee242a11a","aada1d37dae57efb0950d9b0c625a4d5bdcaba29","cb8be86c9ac3f5383dbc0cb4b213581eb44fda0f"]
+          SERVICES = {"api", "worker", "telegram"}
+          CONTAINER_NAMES = {f"/ai-growth-os-{service}-1" for service in SERVICES}
+          DEPLOY = Path("/opt/ai_growth_os/deploy")
+          RELEASES = Path("/opt/servgo-releases/github")
+          RELEASE_TAG = re.compile(r"servgo-growth:[0-9a-f]{12}")
+          SOCKET = "/var/run/docker.sock"
 
           class DockerSocket(http.client.HTTPConnection):
               def connect(self):
                   self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   self.sock.settimeout(self.timeout)
-                  self.sock.connect("/var/run/docker.sock")
+                  self.sock.connect(SOCKET)
 
-          conn = DockerSocket("localhost", timeout=95)
-          try:
-              conn.request("GET", "/images/json?all=1")
-              response = conn.getresponse()
-              if response.status != 200:
-                  raise RuntimeError(f"Docker returned HTTP {response.status}")
-              images = {image["Id"]: image for image in json.load(response)}
-          finally:
-              conn.close()
-          today = datetime.fromisoformat("2026-11-30T00:00:00+03:00").timestamp()
-          growth = [image for image in images.values()
-                    if any(tag.startswith("servgo-growth:") for tag in image.get("RepoTags") or [])]
-          print(f"all_unique_images={len(images)}")
-          print(f"growth_tagged_image_count={len(growth)}")
-          print(f"growth_tagged_images_created_today={sum(image.get('Created', 0) >= today for image in growth)}")
+          def engine(method, endpoint, expected=(200,), timeout=125):
+              conn = DockerSocket("localhost", timeout=timeout)
+              try:
+                  conn.request(method, endpoint)
+                  response = conn.getresponse()
+                  if response.status not in expected:
+                      raise RuntimeError(f"Docker request {method} returned HTTP {response.status}")
+                  if response.status == 200:
+                      return response.status, json.load(response)
+                  response.read()
+                  return response.status, None
+              finally:
+                  conn.close()
+
+          def inspect_image(ref):
+              code, image = engine("GET", "/images/" + quote(ref, safe="") + "/json", (200, 404))
+              return image if code == 200 else None
+
+          def containers():
+              return engine("GET", "/containers/json?all=1")[1]
+
+          def growth_running(rows):
+              running = {}
+              for row in rows:
+                  for name in set(row["Names"]) & CONTAINER_NAMES:
+                      if row["State"] != "running":
+                          raise RuntimeError("A Growth service is not running")
+                      running[name] = row["ImageID"]
+              if set(running) != CONTAINER_NAMES:
+                  raise RuntimeError("Could not verify all three running Growth containers")
+              return running
+
+          def disk():
+              data = os.statvfs("/")
+              return data.f_bavail * data.f_frsize
+
+          def health():
+              with urlopen("http://127.0.0.1:8091/health", timeout=10) as response:
+                  if response.status != 200:
+                      raise RuntimeError("Growth health check is not HTTP 200")
+              print("growth_health=200")
+
+          def rollback_images(raw):
+              rollback = json.loads(raw)
+              files = [Path(path) for path in rollback["files"]]
+              if not files or not all(path.is_file() for path in files):
+                  raise RuntimeError("Rollback Compose configuration is missing")
+              command = ["docker", "compose", "--project-name", "ai-growth-os",
+                         "--env-file", "/opt/ai_growth_os/.env"]
+              for path in files:
+                  command.extend(["-f", str(path)])
+              result = subprocess.run(command + ["config", "--images"], cwd=rollback["cwd"],
+                                      capture_output=True, text=True, timeout=30)
+              if result.returncode:
+                  raise RuntimeError("Could not resolve rollback Compose images")
+              return set(result.stdout.splitlines())
+
+          def release_refs():
+              ordered = {}
+              for commit in KEEP_COMMITS:
+                  tag = "servgo-growth:" + commit[:12]
+                  overlay = json.loads((RELEASES / commit / "overlay.json").read_text())
+                  if any(overlay["services"].get(service, {}).get("image") != tag for service in SERVICES):
+                      raise RuntimeError("A retained release is missing a matching Compose overlay")
+                  image = inspect_image(tag)
+                  if image is None:
+                      raise RuntimeError("A retained Growth image is missing")
+                  ordered[tag] = image["Id"]
+              if len(ordered) != 5:
+                  raise RuntimeError("Expected five distinct release tags")
+              return ordered
+
+          def select_targets(images, protected_refs, protected_ids, cutoff):
+              targets = {}
+              for image in images:
+                  if image["Id"] in protected_ids or not 0 < image["Created"] < cutoff:
+                      continue
+                  for tag in image.get("RepoTags") or []:
+                      if RELEASE_TAG.fullmatch(tag) and tag not in protected_refs:
+                          targets[tag] = image["Id"]
+              return targets
+
+          def main():
+              health()
+              initial = disk()
+              print(f"available_before_bytes={initial}")
+              config_path = DEPLOY / "deploy.json"
+              rollback_path = DEPLOY / "last-good.json"
+              config = config_path.read_bytes()
+              rollback = rollback_path.read_bytes()
+              base = json.loads(config)["base_image"]
+              rollback_refs = rollback_images(rollback)
+              kept = release_refs()
+              if not set(kept).intersection(rollback_refs):
+                  raise RuntimeError("Could not verify the Growth rollback release")
+              protected_refs = set(kept) | rollback_refs | {base}
+              protected_ids = set(kept.values())
+              for ref in rollback_refs | {base}:
+                  image = inspect_image(ref)
+                  if image is None:
+                      raise RuntimeError("A base or rollback image is missing")
+                  protected_ids.add(image["Id"])
+
+              rows = containers()
+              baseline = growth_running(rows)
+              if set(baseline.values()) != {next(iter(kept.values()))}:
+                  raise RuntimeError("Active release changed since the successful deploys were checked")
+              protected_ids.update(row["ImageID"] for row in rows)
+              protected_refs.update(row["Image"] for row in rows)
+              images = engine("GET", "/images/json?all=1")[1]
+              by_id = {image["Id"]: image for image in images}
+              cutoff = min(by_id[image_id]["Created"] for image_id in kept.values())
+              targets = select_targets(images, protected_refs, protected_ids, cutoff)
+              if len(targets) > 400:
+                  raise RuntimeError("Unexpected Growth image count")
+              print("retained_release_tags=" + " ".join(kept))
+              print(f"rollback_images_verified={len(rollback_refs)}")
+              print(f"eligible_old_growth_tags={len(targets)}")
+
+              def recheck():
+                  if config != config_path.read_bytes() or rollback != rollback_path.read_bytes():
+                      raise RuntimeError("Growth deploy configuration changed during cleanup")
+                  current = containers()
+                  if growth_running(current) != baseline:
+                      raise RuntimeError("Running Growth containers changed during cleanup")
+                  if any("/growth-deploy-build" in row.get("Names", []) for row in current):
+                      raise RuntimeError("A Growth build is in progress")
+                  return {row["ImageID"] for row in current}
+
+              removed = skipped = errors = 0
+              try:
+                  active_ids = recheck()
+                  for index, (tag, original_id) in enumerate(sorted(targets.items()), start=1):
+                      if index > 1 and (index - 1) % 12 == 0:
+                          active_ids = recheck()
+                      if original_id in active_ids:
+                          skipped += 1
+                          continue
+                      current = inspect_image(tag)
+                      if current is None or current["Id"] != original_id:
+                          skipped += 1
+                          continue
+                      code, events = engine("DELETE", "/images/" + quote(tag, safe="") +
+                                            "?force=false&noprune=true", (200, 404, 409), timeout=70)
+                      if code == 200:
+                          removed += 1
+                      else:
+                          errors += 1
+                          print(f"preserved_tag_http_{code}={tag}")
+                      if index % 20 == 0:
+                          print(f"progress_checked={index} removed={removed}")
+              finally:
+                  print(f"removed_growth_tags={removed} skipped_tags={skipped} refused_tags={errors}")
+                  for tag, image_id in kept.items():
+                      image = inspect_image(tag)
+                      if image is None or image["Id"] != image_id:
+                          raise RuntimeError("A retained image failed verification")
+                  recheck()
+                  health()
+                  readings = [disk()]
+                  for _ in range(3):
+                      time.sleep(3)
+                      readings.append(disk())
+                  latest = readings[-1]
+                  print(f"available_after_bytes={latest}")
+                  print(f"available_delta_bytes={latest - initial}")
+                  subprocess.run(["df", "-h", "/"], check=True)
+              if errors:
+                  raise RuntimeError("Docker refused one or more eligible removals")
+
+          if __name__ == "__main__":
+              main()
           PY
           REMOTE
