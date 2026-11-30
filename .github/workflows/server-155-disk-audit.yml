@@ -1,4 +1,4 @@
-name: Server 155 Concierge embedding call sites
+name: Server 155 Concierge embedding device and usage
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Inspect the deployed Concierge embedding code
+      - name: Determine configured devices and the live search path
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -45,80 +45,81 @@ jobs:
             -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
           set -eu
           PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          import ast
           from pathlib import Path
-          import os
+          import ast
           import re
+          import subprocess
 
           root = Path("/opt/sochi-concierge")
-          skips = {"venv", ".venv", "node_modules", "__pycache__", "backup", "backups",
-                   "data", "models", "uploads", "tests", "static", "dist"}
-          embedding_words = {"embeddings", "embedding", "SentenceTransformer", "sentence_transformers"}
-          families = {"encode", "encode_query", "encode_document"}
-          package = root / "embeddings.py"
-          defined = set()
-          primary = ast.parse(package.read_text())
-          for node in primary.body:
-              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                  if re.fullmatch(r"[a-zA-Z0-9_]+", node.name):
-                      defined.add(node.name)
-                      print(f"defined={node.name} line={node.lineno}")
-          for node in ast.walk(primary):
-              if isinstance(node, ast.Call):
-                  name = (node.func.id if isinstance(node.func, ast.Name)
-                          else node.func.attr if isinstance(node.func, ast.Attribute) else "")
-                  if name == "SentenceTransformer":
-                      device = next((kw.value for kw in node.keywords if kw.arg == "device"), None)
-                      device_type = (device.value if isinstance(device, ast.Constant)
-                                     and device.value in {"cpu", "cuda", "mps"} else
-                                     "dynamic" if device is not None else "default")
-                      label = node.args[0] if node.args else None
-                      model = (label.value if isinstance(label, ast.Constant) and isinstance(label.value, str)
-                               and re.fullmatch(r"(?:sentence-transformers/)?(?:all-|paraphrase-|multi-qa-)[A-Za-z0-9._-]+", label.value)
-                               else "dynamic_or_omitted")
-                      print(f"sentence_transformer_line={node.lineno} device={device_type} model={model}")
-                  if name in families:
-                      print(f"local_encoding={name} line={node.lineno}")
+          relevant = re.compile(r"(?:EMBED|VECTOR|HYBRID|DEVICE|MODEL|SEMANTIC)", re.I)
+          word = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,80}")
+          public_model = re.compile(r"(?:intfloat|sentence-transformers|BAAI|cointegrated)/[A-Za-z0-9._-]+")
+          value_words = {"0", "1", "true", "false", "yes", "no", "on", "off",
+                         "cpu", "cuda", "mps", "auto", "local", "remote", "", "cuda:0"}
+          env_names = set()
 
-          seen = errors = 0
-          for directory, folders, files in os.walk(root, followlinks=False):
-              folders[:] = [f for f in folders if f not in skips and not f.startswith(".")]
-              for file in files:
-                  path = Path(directory) / file
-                  if path == package or path.suffix != ".py" or path.is_symlink() or path.stat().st_size > 800000:
-                      continue
-                  try:
-                      parsed = ast.parse(path.read_text())
-                  except (OSError, SyntaxError, UnicodeError):
-                      errors += 1
-                      continue
-                  filename = str(path.relative_to(root))
-                  if not re.fullmatch(r"[a-zA-Z0-9._/-]+", filename):
-                      continue
-                  seen += 1
-                  module_refs = set()
-                  remote_refs = set()
-                  for node in ast.walk(parsed):
-                      if isinstance(node, ast.Import):
-                          if any(alias.name.split(".")[0] in embedding_words for alias in node.names):
-                              module_refs.add(node.lineno)
-                      elif isinstance(node, ast.ImportFrom):
-                          if (node.module or "").split(".")[0] in embedding_words or any(
-                              alias.name in embedding_words for alias in node.names):
-                              module_refs.add(node.lineno)
-                      elif isinstance(node, ast.Call):
-                          try:
-                              target = ast.unparse(node.func)
-                          except (ValueError, RecursionError):
-                              continue
-                          if target.endswith(".embeddings.create"):
-                              remote_refs.add(node.lineno)
-                          elif target.startswith("embeddings."):
-                              module_refs.add(node.lineno)
-                  if module_refs:
-                      print(f"module_reference file={filename} lines={','.join(map(str, sorted(module_refs)))}")
-                  if remote_refs:
-                      print(f"remote_embedding_api file={filename} lines={','.join(map(str, sorted(remote_refs)))}")
-          print(f"concierge_python_files_scanned={seen} unreadable_or_unparsed={errors}")
+          def value(node):
+              if isinstance(node, ast.Constant):
+                  if node.value is None or isinstance(node.value, bool):
+                      return str(node.value)
+                  val = str(node.value)
+                  return val if val.lower() in value_words or public_model.fullmatch(val) else "other"
+              if isinstance(node, ast.Name) and word.fullmatch(node.id):
+                  return "variable:" + node.id
+              if isinstance(node, ast.Call):
+                  callee = ast.unparse(node.func)
+                  if callee in {"os.getenv", "getenv", "os.environ.get", "environ.get"} and node.args:
+                      key = node.args[0]
+                      if isinstance(key, ast.Constant) and isinstance(key.value, str) and word.fullmatch(key.value):
+                          env_names.add(key.value)
+                          return f"env:{key.value},default:{value(node.args[1]) if len(node.args)>1 else 'none'}"
+                  return "call"
+              return "expression"
+
+          for fname in ("embeddings.py", "db.py", "web/api.py", "bot.py", "admin.py",
+                        "config.py", "gen_weekly_plan.py", "tools/backfill_embeddings.py"):
+              path = root / fname
+              if not path.is_file():
+                  continue
+              top = ast.parse(path.read_text())
+              for node in ast.walk(top):
+                  if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                      for target in targets:
+                          if isinstance(target, ast.Name) and relevant.search(target.id):
+                              if fname in ("embeddings.py", "config.py", "db.py"):
+                                  val = value(node.value)
+                                  if val not in {"other", "expression", "call"}:
+                                      print(f"setting file={fname}:{node.lineno} name={target.id} value={val}")
+                  if isinstance(node, ast.Call):
+                      callee = ast.unparse(node.func)
+                      if callee == "SentenceTransformer":
+                          device = next((kw.value for kw in node.keywords if kw.arg == "device"), None)
+                          print(f"model_call file={fname}:{node.lineno} "
+                                f"model={value(node.args[0]) if node.args else 'omitted'} device={value(device)}")
+                      if callee.split(".")[-1] in {"embed_query", "embed_passages", "hybrid_search", "semantic_search"}:
+                          print(f"search_call file={fname}:{node.lineno} method={callee.split('.')[-1]}")
+                      if callee in {"os.getenv", "getenv", "os.environ.get", "environ.get"} and node.args:
+                          arg = node.args[0]
+                          if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and relevant.search(arg.value):
+                              found = value(node)
+                              if found.startswith("env:"):
+                                  print(f"environment_setting file={fname}:{node.lineno} {found}")
+          env_names = {name for name in env_names if relevant.search(name)}
+          for unit in ("sochi-concierge.service", "sochi-concierge-web.service"):
+              text = subprocess.check_output(
+                  ["systemctl", "show", "--property=MainPID", "--value", unit], text=True, timeout=10).strip()
+              if not text.isdecimal() or int(text) == 0:
+                  print(f"unit={unit} running_process=absent")
+                  continue
+              raw = Path(f"/proc/{text}/environ").read_bytes()
+              values = dict(item.decode(errors="replace").split("=", 1)
+                            for item in raw.split(b"\0") if b"=" in item)
+              print(f"unit={unit} running_process=present")
+              for key in sorted(env_names):
+                  got = values.get(key)
+                  classification = ("unset" if got is None else got if got.lower() in value_words
+                                    or public_model.fullmatch(got) else "set_to_other")
+                  print(f"unit={unit} {key}={classification}")
           PY
           REMOTE
