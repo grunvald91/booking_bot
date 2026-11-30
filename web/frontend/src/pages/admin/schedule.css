@@ -290,3 +290,32 @@
 @media (prefers-reduced-motion: reduce) { .sched-voice-meter span { transition: none; } }
 
 .sched-floating:has(.sched-voice-overlay) { z-index: 81; }
+
+
+/* Booking card uses the same server-issued confirmation/choice blocks as Studio. */
+.sched-dispatch[hidden] { display: none; }
+.sched-dispatch-progress { display: flex; align-items: center; gap: 8px; }
+.sched-dispatch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 20px 0 10px; }
+.sched-dispatch-head h3 { margin: 0; font-size: 18px; font-weight: 700; }
+.sched-dispatch-slot { display: inline-flex; gap: 4px; align-items: center; padding: 5px 10px; border-radius: 999px;
+  color: #17684f; background: #d7f4e8; font-size: 12px; font-weight: 600; }
+.sched-screen[data-theme='dark'] .sched-dispatch-slot { background: #0f3b2e; color: #6ee7b7; }
+.sched-dispatch-fields { background: var(--s-surface-2); border-radius: 16px; overflow: hidden; }
+.sched-dispatch-field { min-height: 64px; display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; gap: 12px; border-top: 1px solid var(--s-grid); }
+.sched-dispatch-field:first-child { border-top: 0; }
+.sched-dispatch-field > div { min-width: 0; }
+.sched-dispatch-field small { display: block; color: var(--s-muted); font-size: 12px; margin-bottom: 4px; }
+.sched-dispatch-field strong { display: block; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.sched-dispatch-note { padding: 8px 16px; font-size: 12px !important; color: var(--s-muted) !important; margin: 0 !important; }
+.sched-dispatch-confirm { display: grid; gap: 10px; margin-top: 16px; }
+.sched-dispatch-confirm > .ds-btn--primary { min-height: 52px; border-radius: 14px; background: #2f6fe0; color: white; font-size: 16px; font-weight: 600; }
+.sched-dispatch-confirm > div { display: flex; gap: 10px; }
+.sched-dispatch-confirm > div button { flex: 1; min-height: 44px; }
+.sched-dispatch-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.sched-dispatch-chips button { min-height: 40px; white-space: normal; text-align: left; }
+.sched-dispatch-table { overflow-x: auto; margin: 10px 0; }
+.sched-dispatch-table table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left; }
+.sched-dispatch-table th, .sched-dispatch-table td { border-bottom: 1px solid var(--s-grid); padding: 7px; }
+.sched-dispatch-followup { display: grid; gap: 8px; margin: 16px 0 8px; }
+.sched-dispatch-followup label { font-size: 12px; color: var(--s-muted); }
+.sched-voice-caption { font-size: 12px !important; color: var(--s-muted) !important; }
