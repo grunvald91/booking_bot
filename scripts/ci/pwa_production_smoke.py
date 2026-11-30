@@ -7,6 +7,8 @@ A failed check is a finding, not permission to change production.
 """
 import argparse
 import json
+import struct
+from http.client import HTTPException
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
@@ -44,21 +46,60 @@ def get(path):
         response = exc
     except (URLError, OSError, TimeoutError) as exc:
         return {"error": type(exc).__name__}
-    with response:
-        data = response.read(LIMIT + 1)
-        if len(data) > LIMIT:
-            return {"error": "body-too-large"}
-        return {"status": response.code, "mime": response.headers.get_content_type(),
-                "cache": response.headers.get("Cache-Control", ""),
-                "location": response.headers.get("Location", ""), "body": data}
+    try:
+        with response:
+            data = response.read(LIMIT + 1)
+            if len(data) > LIMIT:
+                return {"error": "body-too-large"}
+            return {"status": response.code, "mime": response.headers.get_content_type(),
+                    "cache": response.headers.get("Cache-Control", ""),
+                    "location": response.headers.get("Location", ""), "body": data}
+    except (OSError, HTTPException, TimeoutError) as exc:
+        return {"error": type(exc).__name__}
 
 def safe_target(path, location):
     if not location:
         return None
-    target = urlsplit(urljoin(ORIGIN + path, location))
+    try:
+        target = urlsplit(urljoin(ORIGIN + path, location))
+    except ValueError:
+        return "invalid"
     if target.scheme != "https" or target.netloc != "servgo.ru":
         return "external"
-    return target.path
+    # Report only fixed expected paths. Never emit path parameters, OAuth
+    # state, signed tokens, arbitrary locations, or query strings.
+    return target.path if target.path in {"/login", "/studio/login", "/mail"} else "unexpected-local"
+
+def manifest_ok(body):
+    try:
+        m = json.loads(body)
+        if not isinstance(m, dict):
+            return False
+        if not (m.get("scope") == "/" and m.get("start_url") == "/" and m.get("display") == "standalone"):
+            return False
+        icons = m.get("icons")
+        if not isinstance(icons, list) or not all(isinstance(i, dict) for i in icons):
+            return False
+        for src, size, purpose in (
+            ("/icon-192.png", "192x192", "any"),
+            ("/icon-512.png", "512x512", "any"),
+            ("/icon-maskable-512.png", "512x512", "maskable"),
+        ):
+            if not any(i.get("src") == src and size in str(i.get("sizes", "")).split()
+                       and purpose in str(i.get("purpose", "any")).split()
+                       and i.get("type") == "image/png" for i in icons):
+                return False
+        return True
+    except (ValueError, TypeError):
+        return False
+
+def png_ok(path, body):
+    if len(body) < 33 or not body.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"):
+        return False
+    width, height = struct.unpack(">II", body[16:24])
+    expected = {"/icon-192.png": 192, "/icon-512.png": 512,
+                "/icon-maskable-512.png": 512}.get(path)
+    return width == height and width > 0 and (expected is None or width == expected)
 
 def check(path, kind, r):
     if "error" in r:
@@ -68,17 +109,13 @@ def check(path, kind, r):
     if kind == "shell":
         h = Head()
         h.feed(body.decode("utf-8", "replace"))
-        ok = status == 200 and mime == "text/html" and h.root and "/manifest.webmanifest" in h.manifests
+        ok = status == 200 and mime == "text/html" and h.root and h.manifests == ["/manifest.webmanifest"]
     elif kind == "manifest":
-        try:
-            m = json.loads(body)
-            ok = status == 200 and mime in {"application/manifest+json", "application/json"} and m["scope"] == "/" and m["start_url"] == "/" and m["display"] == "standalone"
-        except (ValueError, KeyError, TypeError):
-            ok = False
+        ok = status == 200 and mime in {"application/manifest+json", "application/json"} and manifest_ok(body)
     elif kind == "worker":
         ok = status == 200 and mime in {"text/javascript", "application/javascript"} and b"addEventListener" in body and b"fetch" in body
     elif kind == "png":
-        ok = status == 200 and mime == "image/png" and body.startswith(b"\x89PNG\r\n\x1a\n")
+        ok = status == 200 and mime == "image/png" and png_ok(path, body)
     elif kind == "svg":
         ok = status == 200 and mime == "image/svg+xml" and b"<svg" in body
     elif kind == "health":
@@ -136,6 +173,13 @@ def self_test():
     assert check("/api/health", "health", response(200, "application/json", b'{"status":"ok"}'))[0] == "pass"
     assert safe_target("/studio", "//example.com/x?secret=1") == "external"
     assert safe_target("/studio", "/login?token=secret") == "/login"
+    assert safe_target("/studio", "/private/token123") == "unexpected-local"
+    assert safe_target("/studio", "https://[broken") == "invalid"
+    assert not manifest_ok(b'{"scope":"/","start_url":"/","display":"standalone"}')
+    assert not png_ok("/icon-192.png", b"\x89PNG\r\n\x1a\n")
+    header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + struct.pack(">II", 192, 192) + b"\x00" * 9
+    assert png_ok("/icon-192.png", header)
+    assert not png_ok("/icon-512.png", header)
     assert len(audit(lambda _: {"error": "timeout"})) == len(CHECKS)
 
 def main():
