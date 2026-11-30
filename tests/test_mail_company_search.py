@@ -622,3 +622,40 @@ def test_qualification_requires_reason_and_preserves_uncertainty(env, monkeypatc
     card = {"name": "Тест", "rubrics": [], "address": "", "rating": None, "website": ""}
     fit, reason = asyncio.run(search.judge(card, search.SERVGO))
     assert fit is None and reason
+
+
+
+def test_auto_plan_uses_profile_and_bounded_sources_without_start(env, monkeypatch):
+    studio(monkeypatch, {f"/studio/internal/companies/{BRIEF['id']}/brief": BRIEF,
+                         "/studio/internal/yandex-organizations/capabilities": {"enabled": True}})
+    monkeypatch.setenv("EXA_API_KEY", "offline-test")
+    prompts = []
+    async def fake_hub(prompt):
+        prompts.append(prompt)
+        return {"city": "Сочи", "queries": [{"query": q, "why": "гости"} for q in
+                                           ["отели", "фитнес клубы", "турфирмы", "офисы"]]}
+    monkeypatch.setattr(search, "hub", fake_hub)
+    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(company_id=BRIEF["id"], want=8), None))
+    assert plan["status"] == "ready" and plan["city_source"] == "profile"
+    assert [s["provider"] for s in plan["steps"]] == ["yandex", "exa", "2gis"]
+    assert [s["want"] for s in plan["steps"]] == [3, 3, 2]
+    assert plan["starts_search"] is False and len(prompts) == 1 and not env.asked
+    with owner_mail.db_open() as db:
+        search.initialize(db)
+        assert db.execute("SELECT count(*) FROM search_job").fetchone()[0] == 0
+
+
+def test_auto_plan_does_not_invent_city_and_respects_overrides(env, monkeypatch):
+    studio(monkeypatch, {"/studio/internal/yandex-organizations/capabilities": {"enabled": False}})
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    async def fake_hub(prompt):
+        return {"city": "Лондон", "queries": [{"query": "салоны", "why": "запись"}]}
+    monkeypatch.setattr(search, "hub", fake_hub)
+    missing = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(), None))
+    assert missing["needs"] == ["city"] and missing["steps"] == []
+    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="барбершопы", want=2), None))
+    assert plan["city_source"] == "user"
+    assert plan["steps"] == [{"niche": "барбершопы", "city": "Сочи", "provider": "2gis", "want": 2, "why": "Уточнение пользователя"}]
+    unavailable = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa"), None))
+    assert unavailable["status"] == "provider_unavailable" and unavailable["steps"] == []
+    assert not env.asked
