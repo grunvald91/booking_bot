@@ -96,6 +96,8 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
             onChange={(e) => setPhone(e.target.value)} placeholder="+7XXXXXXXXXX" />
         </div>
 
+        <a href="/onboarding.html" className="ds-btn" style={{ display: 'block', textAlign: 'center' }}>Нужна помощь с подключением? Заполнить анкету</a>
+
         {error && <p role="alert" style={{ color: 'var(--s-danger)', fontSize: 13, margin: '0 0 10px' }}>{error}</p>}
 
         <button type="submit" className="ds-btn ds-btn--primary ds-btn--block" disabled={busy}>

@@ -1,0 +1,31 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { Script } from 'node:vm'
+import ts from 'typescript'
+const root = new URL('../', import.meta.url)
+const compiled = ts.transpileModule(readFileSync(new URL('onboardingPwa.ts',root),'utf8'), {compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText
+const {buildOnboardingPwa}=await import('data:text/javascript,'+encodeURIComponent(compiled))
+const original=readFileSync(new URL('../../webapp/static/onboarding.html',root),'utf8')
+test('canonical onboarding reuses all form controls and submit contract without persistent drafts',()=>{
+  const page=buildOnboardingPwa(original)
+  assert.equal((page.match(/rel="manifest"/g)||[]).length,1)
+  assert.match(page,/href="\/manifest\.webmanifest"/)
+  assert.match(page,/src="\/pwa-core\.js"/)
+  assert.doesNotMatch(page,/\b(?:localStorage|sessionStorage|indexedDB)\b/)
+  assert.match(page,/const draft = new Map/)
+  assert.match(page,/pagehide/)
+  assert.match(page,/pageshow/)
+  assert.match(page,/\/api\/landing\/connect-request\?onboarding=submit/)
+  assert.match(page,/credentials:'omit',cache:'no-store'/)
+  assert.match(page,/idempotency_key:key/)
+  assert.match(page,/noindex,nofollow,noarchive/)
+  assert.equal((page.match(/data-field=/g)||[]).length,(original.match(/data-field=/g)||[]).length)
+  for(const [,js] of page.matchAll(/<script>([\s\S]*?)<\/script>/g))new Script(js)
+  assert.match(original,/localStorage/)
+  assert.doesNotMatch(original,/pwa-core\.js/)
+})
+test('unreviewed template storage additions and missing markers fail the build',()=>{
+  assert.throws(()=>buildOnboardingPwa(original.replace('const KEY=','const OTHER=')))
+  assert.throws(()=>buildOnboardingPwa(original.replace('</body>','<script>sessionStorage.setItem("x","y")</script></body>')))
+})
