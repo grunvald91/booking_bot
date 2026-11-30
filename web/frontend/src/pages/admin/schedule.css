@@ -319,3 +319,6 @@
 .sched-dispatch-followup { display: grid; gap: 8px; margin: 16px 0 8px; }
 .sched-dispatch-followup label { font-size: 12px; color: var(--s-muted); }
 .sched-voice-caption { font-size: 12px !important; color: var(--s-muted) !important; }
+
+/* A non-modal outage notice must not cover the active voice/booking sheet. */
+body:has(.sched-voice-overlay) .admin-payment-outage { visibility: hidden; }
