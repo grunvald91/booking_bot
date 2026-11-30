@@ -29,6 +29,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const [error, setError] = useState('')
   const [followup, setFollowup] = useState('')
   const followupInput = useRef<HTMLInputElement>(null)
+  const [sentTranscript, setSentTranscript] = useState('')
   const blockedConfirm = useRef<string | null>(null)
   const [uncertain, setUncertain] = useState(false)
   const request = useRef<AbortController | null>(null)
@@ -89,6 +90,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     if (!transcript.trim() || epoch < 1) return
     if (voiceTurn.current?.epoch !== epoch) voiceTurn.current = { epoch, key: crypto.randomUUID() }
     // Same epoch and key on development StrictMode re-entry.
+    setSentTranscript(transcript.trim())
     void send('messages', { text: transcript.trim(), mode: 'voice', client_key: voiceTurn.current.key })
     // Only a newly completed recording triggers an automatic interpretation;
     // editing the transcript does not submit it until the user presses a button.
@@ -181,7 +183,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         disabled={busy || uncertain} onChange={event => setFollowup(event.target.value)} />
       <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || !followup.trim()}>Отправить</button>
     </form>
-    <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || !transcript.trim()}
-      onClick={() => sendText(transcript)}>Отправить исправленный текст</button>
+    {transcript.trim() !== sentTranscript && transcript.trim() && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain}
+      onClick={() => { setSentTranscript(transcript.trim()); sendText(transcript) }}>Отправить исправленный текст</button>}
   </div>
 }
