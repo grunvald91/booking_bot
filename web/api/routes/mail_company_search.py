@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
@@ -34,7 +35,8 @@ from .mail_campaign_store import audit
 from .mail_campaign_store import initialize as init_campaigns, utcnow
 from .mail_campaign_research import SERVGO, sender_company
 from .owner_mail import ADDRESS, db_open, hub, mail_owner, owner, research_public_site, studio_get
-from ..database import User, get_db
+from ..database import User, get_db, async_session
+from . import owner_mail as mail_models
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/owner-mail/api/company-search", tags=["mail-company-search"])
@@ -242,6 +244,17 @@ def initialize(db) -> None:
         CREATE TABLE IF NOT EXISTS search_page_cache (
             job_id TEXT NOT NULL, page INTEGER NOT NULL, payload TEXT NOT NULL,
             PRIMARY KEY(job_id,page)
+        );
+        CREATE TABLE IF NOT EXISTS search_plan (
+            id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, payload TEXT NOT NULL,
+            status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '',
+            next_attempt REAL NOT NULL, reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS search_plan_due ON search_plan(status,next_attempt,created_at);
+        CREATE TABLE IF NOT EXISTS mail_model_outage (
+            model TEXT PRIMARY KEY, first_failure REAL NOT NULL,
+            last_failure REAL NOT NULL, next_attempt REAL NOT NULL
         );
         CREATE TABLE IF NOT EXISTS search_resume_receipt (
             request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision TEXT NOT NULL
@@ -819,8 +832,8 @@ async def suggest(data: SuggestInput, _=Depends(mail_owner)):
     return await _suggest_for_brief(await company_brief(data.company_id))
 
 
-async def _suggest_for_brief(brief: dict):
-    answer = await hub(
+async def _suggest_for_brief(brief: dict, *, generate=None):
+    answer = await (generate or hub)(
         "Наша компания описана ниже. Предложи запросы для поиска в 2ГИС организаций, которые могут стать "
         "её клиентами (если она продаёт бизнесу) или партнёрами, через которых к ней придут клиенты (если она "
         "работает с частными людьми: например, отели, турагентства, фитнес-клубы, офисы рядом). Каждый запрос — "
@@ -877,7 +890,7 @@ def _grounded_plan_city(city: str, brief: dict) -> bool:
                for entry in entries)
 
 
-async def _auto_search_plan(data: AutoSearchPlanInput) -> dict:
+async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None) -> dict:
     """Prepare a bounded editable plan; no directory requests, jobs or sending."""
     brief = await company_brief(data.company_id)
     # Explicit complete targeting does not require a paid model call.
@@ -885,8 +898,8 @@ async def _auto_search_plan(data: AutoSearchPlanInput) -> dict:
         suggested = {"city": "", "queries": []}
     else:
         try:
-            suggested = await asyncio.wait_for(_suggest_for_brief(brief), timeout=50)
-        except (HTTPException, asyncio.TimeoutError):
+            suggested = await _suggest_for_brief(brief, generate=generate)
+        except HTTPException:
             return {"company": brief.get("name", ""), "city": data.city or "", "want": data.want,
                     "status": "model_unavailable", "steps": [], "needs": [], "starts_search": False}
     inferred_city = suggested["city"]
@@ -928,23 +941,208 @@ async def _auto_search_plan(data: AutoSearchPlanInput) -> dict:
     return result
 
 
+# The existing single-instance Mail worker owns durable plan execution.
+# Request transport deadlines never expire the stored job.
+class PlanDeferred(RuntimeError):
+    def __init__(self, retry_at: float, reason: str):
+        super().__init__(reason)
+        self.retry_at, self.reason = retry_at, reason
+
+
+def _plan_public(row):
+    result = json.loads(row["result"]) if row["result"] else {}
+    return {**result, "plan_id": row["id"], "status": row["status"],
+            "request": json.loads(row["payload"]), "starts_search": False,
+            "next_attempt": row["next_attempt"] if row["status"] in ("queued", "waiting_model") else None,
+            "reason": row["reason"]}
+
+
+def _plan_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise HTTPException(422, "Неверный идентификатор плана")
+    return value
+
+
+def enqueue_plan(data, user_id: int, request_id: str | None = None):
+    payload = json.dumps(data.model_dump(mode="json", exclude_none=True), ensure_ascii=False, sort_keys=True)
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        if request_id is not None:
+            plan_id = _plan_id(request_id)
+            old = db.execute("SELECT * FROM search_plan WHERE id=?", (plan_id,)).fetchone()
+            if old:
+                if old["user_id"] != user_id or old["payload"] != payload:
+                    raise HTTPException(409, "Ключ плана уже использован")
+                return _plan_public(old)
+        else:
+            old = db.execute("SELECT * FROM search_plan WHERE user_id=? AND payload=? "
+                             "AND status IN ('queued','running','waiting_model') ORDER BY created_at LIMIT 1",
+                             (user_id, payload)).fetchone()
+            if old:
+                return _plan_public(old)
+            plan_id = uuid4().hex
+        now = utcnow()
+        db.execute("INSERT INTO search_plan (id,user_id,payload,status,next_attempt,created_at,updated_at) "
+                   "VALUES (?,?,?,'queued',?,?,?)", (plan_id,user_id,payload,time.time(),now,now))
+        return _plan_public(db.execute("SELECT * FROM search_plan WHERE id=?", (plan_id,)).fetchone())
+
+
+def get_plan(plan_id: str, user_id: int):
+    with db_open() as db:
+        initialize(db)
+        row = db.execute("SELECT * FROM search_plan WHERE id=? AND user_id=?",
+                         (_plan_id(plan_id), user_id)).fetchone()
+        if row is None:
+            raise HTTPException(404, "План не найден")
+        return _plan_public(row)
+
+
+def recover_plan_jobs():
+    # Called only by the Mail worker after acquiring its existing process lock.
+    with db_open() as db:
+        initialize(db)
+        db.execute("UPDATE search_plan SET status='queued',next_attempt=?,updated_at=? WHERE status='running'",
+                   (time.time(), utcnow()))
+
+
+def _outage(model):
+    with db_open() as db:
+        initialize(db)
+        row = db.execute("SELECT * FROM mail_model_outage WHERE model=?", (model,)).fetchone()
+        return dict(row) if row else None
+
+
+def _record_outage(model, now, prior):
+    first = min(prior["first_failure"], now) if prior else now
+    age = now - first
+    due = now + (300 if age < 3600 else 900)
+    if age < 3600:
+        due = min(due, first + 3600)
+    elif age < 86400:
+        due = min(due, first + 86400)
+    with db_open() as db:
+        initialize(db)
+        db.execute("INSERT INTO mail_model_outage VALUES (?,?,?,?) ON CONFLICT(model) DO UPDATE SET "
+                   "first_failure=excluded.first_failure,last_failure=excluded.last_failure,next_attempt=excluded.next_attempt",
+                   (model, first, now, due))
+    return {"first_failure": first, "last_failure": now, "next_attempt": due}
+
+
+def _clear_outage(model):
+    with db_open() as db:
+        initialize(db)
+        db.execute("DELETE FROM mail_model_outage WHERE model=?", (model,))
+
+
+async def _plan_generate(prompt, *, clock=None):
+    """Same 5/15 minute and 24h policy as Growth, persisted in the Mail database."""
+    clock = clock or time.time
+    models = list(dict.fromkeys(await mail_models.team_models() or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]))
+
+    async def attempt(chain):
+        model, *reserves = chain
+        state = _outage(model)
+        now = clock()
+        if state is None or now >= state["next_attempt"]:
+            try:
+                value = await mail_models.call_mail_model(prompt, model)
+            except Exception as error:
+                # Configuration/invalid JSON is not proof of model outage and must not
+                # unlock failover. Preserve the plan for a later attempt nonetheless.
+                transient = isinstance(error, (httpx.TransportError, TimeoutError)) or (
+                    isinstance(error, httpx.HTTPStatusError)
+                    and error.response.status_code in {404,408,425,429,500,502,503,504})
+                now = clock()
+                if not transient:
+                    _clear_outage(model)
+                    reason = ("model_response_invalid" if isinstance(error,(ValueError, KeyError, TypeError, IndexError))
+                              else "model_configuration_or_provider_error")
+                    raise PlanDeferred(now + 900, reason) from None
+                state = _record_outage(model, now, state)
+            else:
+                _clear_outage(model)
+                return value
+        if state["last_failure"] - state["first_failure"] < 86400 or not reserves:
+            raise PlanDeferred(state["next_attempt"], "model_unavailable")
+        try:
+            return await attempt(reserves)
+        except PlanDeferred as deferred:
+            raise PlanDeferred(min(state["next_attempt"], deferred.retry_at), deferred.reason) from None
+    return await attempt(models)
+
+
+async def run_plan_one():
+    with db_open() as db:
+        initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM search_plan WHERE status IN ('queued','waiting_model') "
+                         "AND next_attempt<=? ORDER BY next_attempt,created_at,id LIMIT 1", (time.time(),)).fetchone()
+        if row is None:
+            return False
+        db.execute("UPDATE search_plan SET status='running',updated_at=? WHERE id=?", (utcnow(), row["id"]))
+    plan_id = row["id"]
+    result, reason, due = {}, "", 0
+    try:
+        # Never execute queued work for an account whose owner privilege was revoked.
+        async with async_session() as session:
+            user = await session.get(User, row["user_id"])
+        if user is None or not owner(user):
+            state = "access_revoked"
+        else:
+            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=_plan_generate)
+            state = result["status"]
+            if state == "model_unavailable":
+                state, reason, due = "waiting_model", "model_unavailable", time.time() + 300
+    except PlanDeferred as deferred:
+        state, reason, due = "waiting_model", deferred.reason, deferred.retry_at
+    except Exception:
+        # Keep the durable plan, without exposing model response or profile data.
+        state, reason, due = "waiting_model", "planning_dependency_error", time.time() + 900
+    with db_open() as db:
+        initialize(db)
+        db.execute("UPDATE search_plan SET status=?,result=?,reason=?,next_attempt=?,updated_at=? "
+                   "WHERE id=? AND status='running'",
+                   (state,json.dumps(result,ensure_ascii=False),reason,due,utcnow(),plan_id))
+    return True
+
+
 @router.post("/auto-plan")
-async def auto_search_plan(data: AutoSearchPlanInput, _=Depends(mail_owner)):
-    return await _auto_search_plan(data)
+async def auto_search_plan(data: AutoSearchPlanInput, user=Depends(mail_owner), request_id: str | None = None):
+    return enqueue_plan(data, user.id, request_id)
+
+
+@router.get("/auto-plan/{plan_id}")
+async def auto_search_plan_progress(plan_id: str, user=Depends(mail_owner)):
+    return get_plan(plan_id, user.id)
+
+
+async def _studio_plan_owner(user_id, x_studio_key, db):
+    from .studio_sso import _secret
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403, "Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user):
+        raise HTTPException(403, "Нет доступа к Mail")
 
 
 @router.post("/internal/studio/auto-plan")
 async def studio_auto_search_plan(data: AutoSearchPlanInput, user_id: int,
                                   x_studio_key: str = Header(default=""),
-                                  db: AsyncSession = Depends(get_db)):
-    """Keep existing Studio scope: platform owner, ServGo only."""
-    from .studio_sso import _secret
-    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
-        raise HTTPException(403, "Forbidden")
-    user = await db.get(User, user_id) if user_id > 0 else None
-    if user is None or not owner(user) or data.company_id:
+                                  db: AsyncSession = Depends(get_db),
+                                  request_id: str | None = None):
+    await _studio_plan_owner(user_id, x_studio_key, db)
+    if data.company_id:
         raise HTTPException(403, "Нет доступа к Mail")
-    return await _auto_search_plan(data)
+    return enqueue_plan(data, user_id, request_id)
+
+
+@router.get("/internal/studio/auto-plan")
+async def studio_auto_plan_progress(plan_id: str, user_id: int,
+                                    x_studio_key: str = Header(default=""),
+                                    db: AsyncSession = Depends(get_db)):
+    await _studio_plan_owner(user_id, x_studio_key, db)
+    return get_plan(plan_id, user_id)
 
 
 @router.post("")
