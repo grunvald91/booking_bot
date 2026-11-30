@@ -66,6 +66,8 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.business_id, self.other_id, self.master_id = business.id, other.id, master.id
         app = FastAPI()
         app.include_router(studio_schedule.router)
+        from web.api.routes import admin_voice
+        app.include_router(admin_voice.router)
 
         async def session():
             async with self.sessions() as db:
@@ -542,6 +544,86 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
                              (sid,90,2100,version+1))
             self.assertEqual(b.booking_time,time(10,0))
             self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+
+
+    async def test_admin_voice_relay_scope_limits_and_no_booking_write(self):
+        from web.api.deps import create_token
+        from web.api.routes import admin_voice
+
+        owner = {"Authorization": "Bearer " + create_token(self.owner_id)}
+        stranger = {"Authorization": "Bearer " + create_token(self.stranger_id)}
+        url = "/admin/schedule/voice"
+        params = {"business_id": self.business_id}
+        data = {"duration_ms": "1200", "selected_date": self.day.isoformat(),
+                "employee_id": str(self.master_id)}
+        files = {"audio": ("voice.webm", b"sample audio", "audio/webm")}
+
+        with mock.patch.dict(os.environ, {"VOICE_API_KEY": ""}):
+            self.assertEqual(self.client.get(url + "/capability", params=params, headers=owner).json(),
+                             {"configured": False, "max_duration_ms": 60000})
+            self.assertEqual(self.client.post(url + "/dictate", params=params, headers=owner,
+                                              data=data, files=files).status_code, 503)
+
+        with mock.patch.dict(os.environ, {"VOICE_API_KEY": "v" * 40}), mock.patch.object(
+                admin_voice, "_recognize", new_callable=mock.AsyncMock,
+                return_value={"text": "Запиши на стрижку", "empty": False}) as recognize:
+            self.assertEqual(self.client.get(url + "/capability", params=params).status_code, 401)
+            self.assertEqual(self.client.get(url + "/capability", params=params, headers=stranger).status_code, 403)
+            self.assertEqual(self.client.post(url + "/dictate", params=params, headers=stranger,
+                                              data=data, files=files).status_code, 403)
+            self.assertEqual(self.client.post(url + "/dictate", params={ "business_id": self.other_id },
+                                              headers=owner, data=data, files=files).status_code, 422)
+            self.assertEqual(self.client.post(url + "/dictate", params=params, headers=owner,
+                                              data={**data, "duration_ms": "60001"}, files=files).status_code, 422)
+            self.assertEqual(self.client.post(url + "/dictate", params=params, headers=owner,
+                                              data=data, files={"audio": ("text.txt", b"hi", "text/plain")}).status_code, 415)
+            self.assertEqual(self.client.post(url + "/dictate", params=params, headers=owner,
+                                              data=data, files={"audio": ("voice.webm", b"", "audio/webm")}).status_code, 422)
+            with mock.patch.object(admin_voice, "MAX_BYTES", 4):
+                self.assertEqual(self.client.post(url + "/dictate", params=params, headers=owner,
+                                                  data=data, files=files).status_code, 413)
+            recognize.assert_not_awaited()
+            result = self.client.post(url + "/dictate", params=params, headers=owner, data=data, files=files)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json(), {"text": "Запиши на стрижку", "empty": False})
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            recognize.assert_awaited_once_with(b"sample audio", "audio/webm", self.owner_id,
+                                              self.day, 1200, "v" * 40)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)), 4)
+
+
+    async def test_admin_dispatch_relay_injects_actor_and_rejects_foreign_context(self):
+        from uuid import uuid4
+        from web.api.deps import create_token
+        from web.api.routes import admin_voice
+        owner = {"Authorization": "Bearer " + create_token(self.owner_id)}
+        stranger = {"Authorization": "Bearer " + create_token(self.stranger_id)}
+        root = "/admin/schedule/dispatch/"
+        params = {"business_id": self.business_id}
+        surface = {"session_id": str(uuid4()), "selected_date": self.day.isoformat(),
+                   "employee_id": self.master_id}
+        body = {**surface, "text": "Запиши клиента", "mode": "voice", "client_key": str(uuid4())}
+        with mock.patch.object(admin_voice, "_dispatch_call", new_callable=mock.AsyncMock,
+                               return_value={"messages": []}) as relay:
+            self.assertEqual(self.client.post(root + "messages", params=params, headers=stranger, json=body).status_code, 403)
+            self.assertEqual(self.client.post(root + "messages", params=params, headers=owner,
+                                             json={**body, "user_id": self.stranger_id}).status_code, 422)
+            self.assertEqual(self.client.post(root + "messages", params={"business_id": self.other_id},
+                                             headers=owner, json=body).status_code, 422)
+            self.assertEqual(self.client.post(root + "confirm", params=params, headers=owner,
+                                             json={**surface, "confirmation_id": "a"*32, "accept": True}).status_code, 422)
+            relay.assert_not_awaited()
+            result = self.client.post(root + "messages", params=params, headers=owner, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.headers["cache-control"], "private, no-store")
+            relay.assert_awaited_once()
+            operation, payload, key = relay.await_args.args
+            self.assertEqual((operation, payload["user_id"], payload["business_id"], key),
+                             ("messages", self.owner_id, self.business_id, KEY))
+            self.assertEqual(payload["session_id"], surface["session_id"])
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)), 4)
 
 
 if __name__ == '__main__':

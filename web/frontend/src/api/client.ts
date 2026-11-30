@@ -683,13 +683,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     res = await fetch(`${API}${path}`, {
       ...options,
       headers: {
-        'Content-Type': 'application/json',
+        ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
         ...options?.headers,
       },
     });
   } catch (error) {
+    if (options?.signal?.aborted) throw error;
     window.dispatchEvent(new Event('servgo-api-offline'))
     // Only a transport failure can fall back to saved data: never HTTP 401/403.
     if (offlineReadable && token) {
@@ -732,7 +733,35 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return data;
 }
 
+export type ScheduleDispatchChip = { label: string; capability: string; params: Record<string, string> }
+export type ScheduleDispatchBlock =
+  | { type: 'text'; text: string }
+  | { type: 'chips'; items: ScheduleDispatchChip[] }
+  | { type: 'clarification'; options: string[] }
+  | { type: 'table'; columns: string[]; rows: string[][] }
+  | { type: 'confirm'; confirmation_id: string; revision: number; title: string; details: string[];
+      confirm_label: string; state: 'pending' | 'confirmed' | 'declined'; paid: boolean }
+  | { type: 'new_booking_contact' }
+export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; blocks: ScheduleDispatchBlock[] }
+export type ScheduleDispatchResponse = { messages: ScheduleDispatchMessage[]; replayed?: boolean }
+export type ScheduleDispatchSurface = { session_id: string; selected_date: string | null; employee_id: number | null }
+
 export const api = {
+  adminScheduleDispatch: (businessId: number, operation: 'messages' | 'confirm' | 'state',
+    surface: ScheduleDispatchSurface, values: Record<string, unknown>, signal: AbortSignal) =>
+    request<ScheduleDispatchResponse>(`/admin/schedule/dispatch/${operation}?business_id=${businessId}`,
+      { method: 'POST', body: JSON.stringify({ ...surface, ...values }), signal, cache: 'no-store' }),
+
+  adminVoiceCapability: (businessId: number, signal?: AbortSignal) =>
+    request<{ configured: boolean; max_duration_ms: number }>(`/admin/schedule/voice/capability?business_id=${businessId}`, { cache: 'no-store', signal }),
+  adminVoiceDictate: (businessId: number, audio: Blob, durationMs: number, date: string | null, employeeId: number | null, signal: AbortSignal) => {
+    const form = new FormData()
+    form.append('audio', audio, 'voice')
+    form.append('duration_ms', String(durationMs))
+    if (date) form.append('selected_date', date)
+    if (employeeId !== null) form.append('employee_id', String(employeeId))
+    return request<{ text: string; empty: boolean }>(`/admin/schedule/voice/dictate?business_id=${businessId}`, { method: 'POST', body: form, signal, cache: 'no-store' })
+  },
   emailCapabilities: () => request<{ available: boolean }>('/auth/email/capabilities'),
   vkCapabilities: () => request<{ available: boolean }>('/auth/vk/capabilities'),
   vkAccount: () => request<{ available: boolean; linked: boolean; name: string | null }>('/auth/vk/account'),
