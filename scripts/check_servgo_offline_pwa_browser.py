@@ -189,7 +189,10 @@ def check_admin_voice(p, url):
                 return x, y
 
             x, y = hold()
+            page.mouse.move(x - 45, y, steps=4)
+            assert page.locator('.sched-voice-held-icon').evaluate('(el) => new DOMMatrix(getComputedStyle(el).transform).m41') < -40
             page.mouse.move(x - 100, y, steps=4)
+            assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
             page.mouse.up()
             page.locator(".sched-voice-overlay").wait_for(state="hidden")
             assert not uploads, "Cancelled audio was uploaded"
@@ -223,7 +226,7 @@ def check_admin_voice(p, url):
             assert dispatches[2][1]["confirmation_id"] == "a" * 32
             assert dispatches[2][1]["revision"] == 0 and dispatches[2][1]["accept"] is True
             assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
-            page.get_by_role("region", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             assert len(uploads) == 1
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
