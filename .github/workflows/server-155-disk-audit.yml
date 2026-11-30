@@ -73,7 +73,8 @@ jobs:
           groups = (
               "/var/lib/containerd", "/var/lib/docker", "/var/log/journal",
               "/var/log", "/var/lib/postgresql", "/var/lib", "/var/cache",
-              "/opt/booking_bot/.release_backups", "/opt/booking_bot",
+              "/opt/booking_bot/web/frontend/releases", "/opt/booking_bot/.release_backups",
+              "/opt/booking_bot", "/opt/servgo-releases",
               "/opt/ai_growth_os", "/opt/sochi-concierge", "/opt",
               "/usr/local", "/usr", "/root", "/tmp", "/var",
           )
@@ -90,7 +91,7 @@ jobs:
           seen_links = set()
           cmd = ["nice", "-n", "10", "find", "/", "-xdev", "-type", "f",
                  "-newerct", "2026-11-07T00:00:00+03:00",
-                 "-printf", "%C@\t%b\t%n\t%i\t%p\0"]
+                 "-printf", r"%C@\t%b\t%n\t%i\t%p\0"]
           with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
               pending = b""
               while chunk := proc.stdout.read(1024 * 1024):
@@ -113,5 +114,39 @@ jobs:
               print(f"{label} | total={sum(values.values())}")
               for group, value in values.most_common(5):
                   print(f"{value}\t{group}")
+          PY
+          echo '===== RELEASE DIRECTORY ALLOCATION (BYTES) ====='
+          for path in /opt/booking_bot/web/frontend/releases /opt/servgo-releases/github \
+            /opt/booking_bot/web/frontend/releases/servgo-95623ff399deb251-1796063641; do
+            if [[ -d "$path" ]]; then du -sxB1 -- "$path"; fi
+          done
+          echo '===== IMAGE COUNTS BY TAG FAMILY ====='
+          timeout 110s python3 - <<'PY'
+          from datetime import datetime
+          import http.client
+          import json
+          import socket
+
+          class DockerSocket(http.client.HTTPConnection):
+              def connect(self):
+                  self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  self.sock.settimeout(self.timeout)
+                  self.sock.connect("/var/run/docker.sock")
+
+          conn = DockerSocket("localhost", timeout=95)
+          try:
+              conn.request("GET", "/images/json?all=1")
+              response = conn.getresponse()
+              if response.status != 200:
+                  raise RuntimeError(f"Docker returned HTTP {response.status}")
+              images = {image["Id"]: image for image in json.load(response)}
+          finally:
+              conn.close()
+          today = datetime.fromisoformat("2026-11-30T00:00:00+03:00").timestamp()
+          growth = [image for image in images.values()
+                    if any(tag.startswith("servgo-growth:") for tag in image.get("RepoTags") or [])]
+          print(f"all_unique_images={len(images)}")
+          print(f"growth_tagged_image_count={len(growth)}")
+          print(f"growth_tagged_images_created_today={sum(image.get('Created', 0) >= today for image in growth)}")
           PY
           REMOTE
