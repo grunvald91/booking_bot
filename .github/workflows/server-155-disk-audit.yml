@@ -1,4 +1,4 @@
-name: Server 155 Concierge model on CPU
+name: Server 155 CPU-only PyTorch migration
 
 on:
   push:
@@ -9,27 +9,35 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: server-155-cpu-pytorch-migration
+  cancel-in-progress: false
+
 jobs:
-  audit:
+  migrate:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 18
     env:
       SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
       SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
       SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
+      HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Check Concierge feature flags without starting the model
+      - name: Switch isolated Concierge Python, then shared system Python
         shell: bash
-        env:
-          HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
         run: |
           set -euo pipefail
           test -n "$SSHPASS"
-          known_hosts=$(mktemp)
-          candidate=$(mktemp)
-          trap 'rm -f "$known_hosts" "$candidate"' EXIT
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          known_hosts="$work/known_hosts"
+          candidate="$work/key"
           ssh-keyscan -T 15 -p "$SERVER_PORT" -t ed25519,ecdsa,rsa "$SERVER_HOST" 2>/dev/null |
             while IFS= read -r line; do
               printf '%s\n' "$line" > "$candidate"
@@ -41,90 +49,45 @@ jobs:
             echo 'Production SSH host key mismatch' >&2
             exit 1
           fi
-          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
-            -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
-          set -eu
-          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          from pathlib import Path
-          import ast
-          import re
-          root = Path("/opt/sochi-concierge")
-          recognized = {"cpu", "cuda", "1", "0", "true", "false", "yes", "no", "on", "off", ""}
-          env_file = root / ".env"
-          selected = {"ENABLE_VECTOR_RAG", "EMBEDDING_DEVICE"}
-          found = {}
-          if env_file.is_file():
-              for line in env_file.read_text(errors="replace").splitlines():
-                  match = re.fullmatch(r"\s*(?:export\s+)?([A-Z_]+)\s*=\s*(.*?)\s*(?:\s+#.*)?", line)
-                  if match and match.group(1) in selected:
-                      value = match.group(2).strip("\"'")
-                      found[match.group(1)] = value if value.lower() in recognized else "set_to_other"
-          for key in sorted(selected):
-              print(f"project_env_{key}={found.get(key, 'unset')}")
-          for file in ("embeddings.py", "config.py", "bot.py", "web/api.py"):
-              path = root / file
-              if not path.is_file():
-                  continue
-              tree = ast.parse(path.read_text())
-              print(f"file={file} dotenv_call={any(isinstance(n, ast.Call) and
-                    ast.unparse(n.func).split('.')[-1] == 'load_dotenv' for n in ast.walk(tree))}")
-          PY
-          REMOTE
-
-  cpu-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - torch: '2.11.0'
-            transformers: '5.8.0'
-            sentence: '5.4.1'
-          - torch: '2.12.0'
-            transformers: '5.8.1'
-            sentence: '5.5.0'
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Run Concierge's multilingual model on CPU in GitHub CI
-        env:
-          TORCH_VERSION: ${{ matrix.torch }}
-          TRANSFORMERS_VERSION: ${{ matrix.transformers }}
-          SENTENCE_VERSION: ${{ matrix.sentence }}
-          HF_HUB_DISABLE_TELEMETRY: '1'
-        run: |
+          python -m py_compile scripts/ops/migrate_servgo_cpu_pytorch.py
+          for stage in concierge system; do
+            case "$stage" in
+              concierge) torch=2.11.0 ;;
+              system) torch=2.12.0 ;;
+            esac
+            mkdir "$work/$stage"
+            python -m pip download --only-binary=:all: --no-deps --no-cache-dir \
+              --index-url https://download.pytorch.org/whl/cpu \
+              --dest "$work/$stage" "torch==$torch+cpu"
+          done
+          remote=$(cat <<'REMOTE'
           set -euo pipefail
-          python -m pip install --disable-pip-version-check --no-cache-dir \
-            --extra-index-url https://download.pytorch.org/whl/cpu \
-            "torch==$TORCH_VERSION+cpu" "transformers==$TRANSFORMERS_VERSION" \
-            "sentence-transformers==$SENTENCE_VERSION"
-          python -m pip check
-          python - <<'PY'
-          from importlib.metadata import distributions
-          import torch
-          import transformers
-          import sentence_transformers
-          from sentence_transformers import SentenceTransformer
-
-          assert torch.version.cuda is None
-          assert not torch.cuda.is_available()
-          assert not any((d.metadata.get("Name") or "").lower().startswith("nvidia-")
-                         for d in distributions())
-          torch.set_num_threads(2)
-          model = SentenceTransformer("intfloat/multilingual-e5-small", device="cpu",
-                                      trust_remote_code=False, model_kwargs={"use_safetensors": True})
-          embeddings = model.encode(["query: где поесть в Сочи?",
-                                     "passage: кафе в центре Сочи",
-                                     "passage: ремонт промышленного оборудования"],
-                                    normalize_embeddings=True, convert_to_tensor=True)
-          assert embeddings.device.type == "cpu"
-          assert tuple(embeddings.shape) == (3, 384)
-          assert torch.isfinite(embeddings).all()
-          assert torch.allclose(embeddings.norm(dim=1), torch.ones(3), atol=1e-5)
-          assert torch.dot(embeddings[0], embeddings[1]) > torch.dot(embeddings[0], embeddings[2])
-          print("model_cpu_inference=passed model=intfloat/multilingual-e5-small vectors=3x384")
-          print(f"cpu_smoke=passed torch={torch.__version__} transformers={transformers.__version__} "
-                f"sentence_transformers={sentence_transformers.__version__}")
-          PY
+          before=$(df -B1 --output=avail / | tail -n 1)
+          work=$(mktemp -d /var/tmp/servgo-cpu-pytorch.XXXXXXXX)
+          cleanup() {
+            if [[ -e "$work/rollback-in-progress" ]]; then
+              echo "Rollback material preserved at $work" >&2
+            else
+              rm -rf -- "$work"
+            fi
+          }
+          trap cleanup EXIT
+          tar --extract --no-same-owner --no-same-permissions -f - -C "$work"
+          PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 python3 "$work/migrate_servgo_cpu_pytorch.py" "$work" "$MIGRATION_STAGE"
+          if [[ -e "$work/rollback-in-progress" ]]; then exit 1; fi
+          cleanup
+          trap - EXIT
+          after=$(df -B1 --output=avail / | tail -n 1)
+          echo "stage=$MIGRATION_STAGE available_before_bytes=$before available_after_bytes=$after delta_bytes=$((after - before))"
+          df -h /
+          REMOTE
+          )
+          for stage in concierge system; do
+            echo "===== $stage migration ====="
+            bundle="$work/$stage"
+            cp scripts/ops/migrate_servgo_cpu_pytorch.py "$bundle/"
+            tar -c -C "$bundle" -f - . |
+              sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+                -o ConnectTimeout=20 -o ServerAliveInterval=20 -p "$SERVER_PORT" \
+                "$SERVER_USER@$SERVER_HOST" "MIGRATION_STAGE=$stage bash -c $(printf '%q' "$remote")"
+          done
