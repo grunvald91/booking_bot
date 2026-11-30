@@ -865,9 +865,59 @@ def test_plan_model_trace_reports_actual_chain_without_response_data(env, monkey
     with pytest.raises(search.PlanDeferred):
         asyncio.run(search._plan_generate("PRIVATE PROMPT", clock=lambda: 1000.0, trace=trace))
     assert trace == {"chain":["grok-4.7","deepseek-v4.1-flash"],"source":"studio_router",
-                     "model":"grok-4.7","outcome":"timeout","elapsed_seconds":0}
+                     "model":"grok-4.7","outcome":"timeout","elapsed_seconds":0,"stage":"model_request"}
     assert "PRIVATE" not in json.dumps(trace)
     trace = {}
     with pytest.raises(search.PlanDeferred):
         asyncio.run(search._plan_generate("test", clock=lambda: 1001.0, trace=trace))
     assert trace["model"] == "grok-4.7" and trace["outcome"] == "waiting_next_probe"
+
+
+@pytest.mark.parametrize("stage", ["owner_database", "company_profile", "model_configuration"])
+def test_plan_dependency_trace_identifies_stage_without_private_details(env, monkeypatch, stage):
+    from types import SimpleNamespace
+    plan_id = "d" * 32
+    search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa", want=1), 7, plan_id)
+
+    class Session:
+        async def __aenter__(self):
+            if stage == "owner_database":
+                raise search.DBAPIError("PRIVATE SQL", {}, RuntimeError("PRIVATE CONNECTION"))
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, cls, uid):
+            return SimpleNamespace(id=uid, telegram_id=0)
+
+    async def profile(company_id):
+        if stage == "company_profile":
+            raise ValueError("PRIVATE PROFILE")
+        return {"name": "ServGo"}
+
+    async def chain():
+        raise ConnectionError("PRIVATE CONFIGURATION")
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("No model request after dependency failure")
+
+    monkeypatch.setattr(search, "async_session", Session)
+    monkeypatch.setattr(search, "owner", lambda user: user.id == 7)
+    monkeypatch.setattr(search, "company_brief", profile)
+    monkeypatch.setattr(search.mail_models, "team_models", chain)
+    monkeypatch.setattr(search.mail_models, "call_mail_model", forbidden)
+    assert asyncio.run(search.run_plan_one())
+    plan = search.get_plan(plan_id, 7)
+    assert plan["status"] == "waiting_model"
+    assert plan["reason"] == "planning_dependency_error"
+    assert plan["model_trace"]["stage"] == stage
+    assert plan["model_trace"]["dependency_error"] == {
+        "owner_database": "database_driver_error",
+        "company_profile": "invalid_data",
+        "model_configuration": "connection_error",
+    }[stage]
+    assert "PRIVATE" not in json.dumps(plan["model_trace"])
+    assert plan["next_attempt"] > search.time.time()
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT COUNT(*) FROM search_job").fetchone()[0] == 0
