@@ -659,3 +659,53 @@ def test_auto_plan_does_not_invent_city_and_respects_overrides(env, monkeypatch)
     unavailable = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa"), None))
     assert unavailable["status"] == "provider_unavailable" and unavailable["steps"] == []
     assert not env.asked
+
+
+def test_central_plan_reads_only_exact_servgo_profile(env, monkeypatch):
+    profile = {**BRIEF, "name": "ServGo"}
+    studio(monkeypatch, {"/studio/internal/companies": [
+        {"id": "22222222-3333-4444-5555-666666666666", "slug": "other", "name": "ServGo"},
+        {"id": BRIEF["id"], "slug": "servgo", "name": "ServGo"}],
+        f"/studio/internal/companies/{BRIEF['id']}/brief": profile})
+    async def fake_hub(prompt):
+        assert "Сочи" in prompt
+        return {"city":"Сочи", "queries":[{"query":"салоны","why":"запись"}]}
+    monkeypatch.setattr(search, "hub", fake_hub)
+    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(), None))
+    assert plan["status"] == "ready" and plan["city_source"] == "profile"
+    assert asyncio.run(search.company_brief("")) == profile
+
+
+def test_auto_plan_explicit_target_survives_unavailable_model(env, monkeypatch):
+    studio(monkeypatch, {})
+    async def offline(prompt):
+        raise search.HTTPException(503, "unavailable")
+    monkeypatch.setattr(search, "hub", offline)
+    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="салоны"), None))
+    assert plan["status"] == "ready"
+    missing = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи"), None))
+    assert missing["status"] == "model_unavailable" and not missing["steps"]
+
+
+def test_geo_match_is_not_substring():
+    assert search._grounded_plan_city("Сочи", {"geography":["Сочи"]})
+    assert not search._grounded_plan_city("Москва", {"geography":["кроме Москва"]})
+
+
+def test_sender_with_wrong_profile_cannot_generate_draft(env, monkeypatch):
+    from web.api.routes import mail_campaign_research as research
+    from web.api.routes.mail_campaign_api import RecipientInput, RecipientList, add_recipients
+    cid = create_campaign(CampaignInput(name="Проверка компании"), None)["id"]
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE campaign SET company_id=?,company_brief=? WHERE id=?",
+                   (BRIEF["id"], "{}", cid))
+    add_recipients(cid, RecipientList(recipients=[RecipientInput(email="test@example.org")]), None)
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE campaign_recipient SET status='research_queued'")
+    def forbidden(*args):
+        pytest.fail("Invalid sender profile must not trigger network or model requests")
+    monkeypatch.setattr(research, "research_public_site", forbidden)
+    monkeypatch.setattr(research, "hub", forbidden)
+    assert asyncio.run(research.prepare_one())
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT status FROM campaign_recipient WHERE campaign_id=?", (cid,)).fetchone()["status"] == "draft_error"
