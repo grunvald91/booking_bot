@@ -46,7 +46,7 @@ jobs:
           set -eu
           echo '===== ROOT FILESYSTEM ====='
           df -B1 --output=fstype,size,used,avail,pcent /
-          df -i --output=itotal,iused,iavail,ipcent /
+          df --output=itotal,iused,iavail,ipcent /
           echo '===== DIRECTORY ALLOCATION (BYTES, OVERLAPPING PATHS) ====='
           root_device=$(stat -c '%d' /)
           for path in /usr /home /root /root/.cache /root/.cache/pip /srv /opt /opt/booking_bot \
