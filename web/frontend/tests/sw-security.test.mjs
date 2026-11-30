@@ -184,7 +184,7 @@ test('online navigation is network-first, including private Mail and Growth page
     assert.match(await served.text(), /PRIVATE/)
   }
   const fresh = await h.activeCache()
-  assert.equal(fresh.items.size, 9, 'six static assets, two hashed bundles and an install marker only')
+  assert.equal(fresh.items.size, 10, 'seven static assets, two hashed bundles and an install marker only')
   assert.ok(await fresh.match('/index.html'))
   assert.equal(h.networkRequests.length, 8, 'seven navigations and offline asset manifest request')
 })

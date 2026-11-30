@@ -56,7 +56,9 @@ const offlineAssetManifest: Plugin = {
     const output = resolve(process.cwd(), 'dist')
     const manifest = await readFile(resolve(output, 'offline-assets.json'))
     const revision = createHash('sha256').update(manifest).digest('hex').slice(0, 16)
-    await appendFile(resolve(output, 'sw.js'), `\n// servgo-offline-manifest-sha256: ${revision}\n`)
+    const coreRevision = createHash('sha256')
+    for (const file of ['pwa-core.js', 'pwa-controls.css']) coreRevision.update(await readFile(resolve(output, file)))
+    await appendFile(resolve(output, 'sw.js'), `\n// servgo-offline-manifest-sha256: ${revision}\n// servgo-pwa-core-sha256: ${coreRevision.digest('hex').slice(0, 16)}\n`)
   },
 }
 

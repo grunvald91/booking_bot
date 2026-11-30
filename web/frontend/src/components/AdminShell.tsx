@@ -8,6 +8,7 @@ import {
   MoreHorizontal, BarChart3, Repeat, Bot, Mail, Sparkles, X, ChevronRight, PlusCircle, ContactRound,
 } from 'lucide-react'
 import { CreateBusinessSheet } from './CreateBusinessSheet'
+import { PwaSettingsButton } from './PwaSettingsButton'
 import { useTheme } from '../hooks/useTheme'
 
 // Нижняя панель: пять пунктов, которые нужны каждый день. Всё остальное —
@@ -144,6 +145,7 @@ export function AdminBottomNav({ theme, toggleTheme, onLogout, mailAllowed = fal
             <PlusCircle size={21} />
             <span>Новый бизнес</span>
           </button>
+          <PwaSettingsButton className="ds-bn ds-desk-only" />
           <button type="button" className={`ds-bn ds-mobile-only${moreActive || moreOpen ? ' active' : ''}`}
             onClick={() => setMoreOpen(true)} aria-haspopup="dialog" aria-expanded={moreOpen}>
             <MoreHorizontal size={21} />
@@ -171,6 +173,7 @@ export function AdminBottomNav({ theme, toggleTheme, onLogout, mailAllowed = fal
                 <button type="button" className="ds-more-item" onClick={() => { setMoreOpen(false); setCreateOpen(true) }}>
                   <PlusCircle size={20} /><span>Новый бизнес</span><ChevronRight size={17} className="ds-more-chev" />
                 </button>
+                <PwaSettingsButton className="ds-more-item" />
                 <button type="button" className="ds-more-item" onClick={toggleTheme}>
                   {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
                   <span>{theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}</span>

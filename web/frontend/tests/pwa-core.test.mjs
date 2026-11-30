@@ -75,3 +75,19 @@ test('native install offer is preserved until shared UI opts in', () => {
   h.events.get('beforeinstallprompt')({ preventDefault() { throw Error('native prompt suppressed') } })
   assert.equal(h.api.state().canInstall, false)
 })
+
+test('shared settings API is present without automatically opening or navigating', () => {
+  const h = harness({ controlled: true })
+  assert.equal(typeof h.api.openSettings, 'function')
+  assert.equal(h.api.openSettings(), false)
+  assert.equal(h.api.state().eligible, true)
+  assert.equal(harness({ framed: true }).api.state().eligible, false)
+  assert.equal(harness({ telegram: true }).api.openSettings(), false)
+})
+test('concurrent update checks share registration and do not reload', async () => {
+  const h = harness()
+  const a = h.api.checkForUpdate(), b = h.api.checkForUpdate()
+  assert.equal(a, b)
+  assert.equal(await a, true)
+  assert.equal(h.calls.length, 1)
+})
