@@ -1,0 +1,35 @@
+name: ServGo canonical onboarding gate
+on:
+  pull_request:
+    paths:
+      - 'web/frontend/onboardingPwa.ts'
+      - 'web/frontend/vite.config.ts'
+      - 'web/frontend/tests/onboarding-pwa.test.mjs'
+      - 'webapp/static/onboarding.html'
+      - '.github/workflows/servgo-onboarding-pwa.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify canonical submission transport rejects empty consent before saving
+        run: |
+          python - <<'PY'
+          import json, urllib.request, urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          req = urllib.request.Request("https://servgo.ru/api/landing/connect-request?onboarding=submit",
+              data=b"{}", headers={"Content-Type": "application/json", "Accept": "application/json",
+              "Origin": "https://servgo.ru"}, method="POST")
+          try:
+              with opener.open(req, timeout=15):
+                  raise RuntimeError("Empty consent must never be accepted")
+          except urllib.error.HTTPError as error:
+              assert error.code == 400, f"Canonical onboarding transport not confirmed: HTTP {error.code}"
+              assert json.loads(error.read(65536)).get("error") == "Подтвердите согласие на передачу данных ServGo"
+              print("Canonical onboarding validation confirmed; no applicant data or valid submission sent")
+          PY

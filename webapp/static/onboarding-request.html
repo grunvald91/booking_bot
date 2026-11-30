@@ -45,7 +45,8 @@ const addPairs=(title,values)=>{const keys=Object.entries(values).filter(([,v])=
  const sec=block(title),grid=el('div','fields');for(const [key,value] of keys){const card=el('div','item');card.append(el('b','',key),el('span','',value));grid.append(card)}sec.append(grid)};
 const addRows=(title,rows,render)=>{if(!rows?.length)return;const sec=block(title);rows.forEach((row,i)=>{const wrap=el('div','row');wrap.append(el('strong','',(i+1)+'. '+(row.name||'Без названия')));for(const item of render(row)){if(item)wrap.append(el('p','',item))}sec.append(wrap)})};
 async function show(){
- const id=location.pathname.split('/').filter(Boolean).pop();
+ const ids=new URLSearchParams(location.search).getAll('request_id');
+ const id=ids.length===1?ids[0]:'';
  if(!/^[0-9a-f]{32}$/.test(id||''))throw Error('Некорректная ссылка');
  const response=await fetch('/api/landing/connect-request?onboarding=view&request_id='+encodeURIComponent(id),{
    method:'POST',credentials:'same-origin',cache:'no-store',
@@ -57,7 +58,7 @@ async function show(){
  const data=await response.json(),f=data.form;
  document.getElementById('business').textContent=data.business_name;
  const meta=document.getElementById('meta');
- [data.request_id,new Date(data.submitted_at).toLocaleString('ru-RU'),data.email_state==='sent'?'Уведомление отправлено':'Уведомление ожидает отправки'].forEach(t=>meta.append(el('span','',t)));
+ [data.request_id,new Date(data.submitted_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}),data.email_state==='sent'?'Уведомление отправлено':'Уведомление ожидает отправки'].forEach(t=>meta.append(el('span','',t)));
  status.textContent='Сохранённая анкета · данные доступны только администратору ServGo.';
  const fields=f.fields||{};
  const primary=['Название бизнеса','Сфера деятельности','Телефон для клиентов','Мессенджер бизнеса','Формат услуг','Адрес','Как добраться','Описание бизнеса','Сайт и соцсети','Форма регистрации','ИНН','Юридическое наименование','ОКВЭД'];

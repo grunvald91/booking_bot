@@ -1,0 +1,41 @@
+/* Keep the existing ServGo sheet appearance, but use native modal semantics.
+   This form has no drag handle: a swipe must not discard filled fields. */
+.sg-create-business-dialog:not([open]) { display: none; }
+.sg-create-business-dialog[open] {
+  position: fixed; inset: 0; width: 100%; max-width: none;
+  height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0;
+  background: transparent;
+  display: flex; justify-content: center; align-items: flex-end;
+}
+.sg-create-business-dialog::backdrop { background: rgb(5 9 16 / 55%); }
+.sg-create-business-dialog .sg-create-business-form {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px));
+  padding-bottom: max(20px, calc(12px + env(safe-area-inset-bottom, 0px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
+  animation: none;
+}
+.sg-create-business-dialog .sg-create-business-form :is(button,a) {
+  min-height: 44px; min-width: 44px; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none;
+}
+.sg-create-business-dialog .sg-create-business-form :is(button,a):focus-visible {
+  outline: 2px solid currentColor; outline-offset: 3px;
+}
+.sg-create-business-dialog .sg-create-business-form :is(button,a):active:not(:disabled) {
+  opacity: .8;
+}
+@media (min-width: 820px) {
+  .sg-create-business-dialog[open] { align-items: center; padding: 16px; }
+  .sg-create-business-dialog .sg-create-business-form { max-width: 540px; max-height: calc(100dvh - 32px); }
+}
+@media (pointer: coarse) {
+  .sg-create-business-dialog .sg-create-business-form input { font-size: 16px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sg-create-business-dialog .sg-create-business-form,
+  .sg-create-business-dialog .sg-create-business-form * { transition: none !important; animation: none !important; }
+}

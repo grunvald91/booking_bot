@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { createHash } from 'node:crypto'
 import { appendFile, readFile, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { buildOnboardingPwa } from './onboardingPwa'
 
 // Stable first-party font assets for the same-origin Growth HTML shell.
 // Source: the Onest package already installed for the BookingBot PWA.
@@ -23,6 +24,15 @@ const growthSharedFont: Plugin = {
         source: await readFile(resolve(folder, file)),
       })
     }
+  },
+}
+
+// Reuse the trusted existing onboarding form without duplicating its markup.
+const canonicalOnboarding: Plugin = {
+  name: 'servgo-canonical-onboarding',
+  async generateBundle() {
+    const source = await readFile(resolve(process.cwd(), '../../webapp/static/onboarding.html'), 'utf8')
+    this.emitFile({ type: 'asset', fileName: 'onboarding.html', source: buildOnboardingPwa(source) })
   },
 }
 
@@ -51,7 +61,7 @@ const offlineAssetManifest: Plugin = {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), growthSharedFont, offlineAssetManifest],
+  plugins: [react(), tailwindcss(), growthSharedFont, canonicalOnboarding, offlineAssetManifest],
   server: {
     proxy: {
       '/api': 'http://localhost:8000'
