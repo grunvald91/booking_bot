@@ -46,20 +46,34 @@ jobs:
           set -eu
           echo '===== ROOT FILESYSTEM ====='
           df -B1 --output=fstype,size,used,avail,pcent /
-          df --output=itotal,iused,iavail,ipcent /
-          echo '===== DIRECTORY ALLOCATION (BYTES, OVERLAPPING PATHS) ====='
-          root_device=$(stat -c '%d' /)
-          for path in /usr /home /root /root/.cache /root/.cache/pip /srv /opt /opt/booking_bot \
-            /opt/booking_bot/.release_backups /opt/booking_bot/deploy_backups /opt/booking_bot/backups \
-            /var /var/cache /var/cache/apt/archives /var/log /var/log/journal /var/lib \
-            /var/lib/docker /var/lib/containerd /var/lib/postgresql /var/lib/mysql /var/lib/systemd/coredump \
-            /var/www /var/backups /tmp /var/tmp; do
-            if [[ -d "$path" ]] && [[ $(stat -c '%d' -- "$path") == "$root_device" ]]; then
-              du -sxB1 -- "$path" 2>/dev/null || true
-            fi
+          echo '===== CONTAINERD STORAGE (BYTES) ====='
+          du -xd1 -B1 -- /var/lib/containerd 2>/dev/null |
+            awk '$2 ~ /^\/var\/lib\/containerd(\/io\.containerd\.[a-z0-9._-]+)?$/'
+          echo '===== SELECTED APPLICATION AND SYSTEM DIRECTORIES (BYTES) ====='
+          for path in /opt/ai-growth-os /opt/ai_growth_os /opt/booking_bot /opt/elitlesbot \
+            /usr/local /usr/lib /usr/share; do
+            if [[ -d "$path" ]]; then du -sxB1 -- "$path" 2>/dev/null || true; fi
           done
-          echo '===== DOCKER TOTALS ====='
-          if command -v docker >/dev/null; then timeout 60s docker system df 2>/dev/null || true; fi
-          echo '===== JOURNAL ====='
-          if command -v journalctl >/dev/null; then journalctl --disk-usage 2>/dev/null || true; fi
+          echo '===== ARCHIVED PERSISTENT JOURNAL ====='
+          find /var/log/journal -xdev -type f \( -name '*@*.journal' -o -name '*.journal~' \) \
+            -printf '%b\n' 2>/dev/null |
+            awk '{ blocks += $1 } END { printf "archived_files=%d allocated_bytes=%.0f\n", NR, blocks * 512 }'
+          echo '===== DOCKER JSON LOGS ====='
+          find /var/lib/docker/containers -xdev -type f -name '*-json.log*' \
+            -printf '%b\n' 2>/dev/null |
+            awk '{ blocks += $1 } END { printf "json_log_files=%d allocated_bytes=%.0f\n", NR, blocks * 512 }'
+          echo '===== DOCKER SYSTEM TOTALS ====='
+          if timeout 160s docker system df 2>/dev/null; then
+            :
+          else
+            printf 'docker_system_df_exit=%d\n' "$?"
+          fi
+          echo '===== DEFAULT BUILDER CACHE OLDER THAN 7 DAYS ====='
+          set -o pipefail
+          if timeout 45s docker buildx du --builder default --filter 'until=168h' 2>/dev/null |
+            awk '/^(Shared|Private|Reclaimable|Total):/'; then
+            :
+          else
+            printf 'docker_buildx_du_exit=%d\n' "$?"
+          fi
           REMOTE
