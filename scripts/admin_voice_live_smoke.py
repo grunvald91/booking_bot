@@ -40,6 +40,16 @@ def service_choice(messages, allowed_ids):
     raise RuntimeError("Dispatcher did not return a verified catalogue choice")
 
 
+def classify_candidate_state(status, state, *, explicit=False):
+    if status == 409:
+        if explicit:
+            raise RuntimeError("Explicit smoke company has no unique Growth link")
+        return False
+    if status != 200 or not isinstance(state, dict) or not isinstance(state.get("messages"), list):
+        raise RuntimeError("Candidate dispatcher authorization or state failed")
+    return True
+
+
 def remote_smoke():
     import hashlib
     import io
@@ -172,13 +182,9 @@ def remote_smoke():
         status, state = call(public, "/studio/admin-schedule/service/state", headers=internal,
                              body={**surface, "user_id": actor, "business_id": candidate})
         print("voice_candidate_link_http=" + str(status), flush=True)
-        if status == 409:
+        if not classify_candidate_state(status, state, explicit=bool(explicit)):
             conflicts += 1
-            if explicit:
-                raise RuntimeError("Explicit smoke company has no unique Growth link")
             continue
-        if status != 200 or not isinstance(state, dict) or not isinstance(state.get("messages"), list):
-            raise RuntimeError("Candidate dispatcher authorization or state failed")
         business, catalogue = candidate, result
         break
     print("voice_candidate_catalogues=" + str(eligible) + " link_conflicts=" + str(conflicts), flush=True)
@@ -292,7 +298,7 @@ def remote_smoke():
 
 
 def main():
-    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, service_choice, remote_smoke)) + """
+    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, service_choice, classify_candidate_state, remote_smoke)) + """
 try:
     remote_smoke()
 except Exception as error:
