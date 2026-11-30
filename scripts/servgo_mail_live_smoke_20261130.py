@@ -95,10 +95,17 @@ def remote_smoke():
         plan_id = job_id
         plan = require(search + "auto-plan", {"request_id": plan_id},
                        data={"city": "Сочи", "provider": "exa", "want": 1})
-        deadline = time.monotonic() + 420
+        # Observe at least the next scheduled 15-minute retry plus a network
+        # attempt. This is only a CI observation budget, not a plan deadline.
+        initial_due = plan.get("next_attempt")
+        deadline = time.monotonic() + 1260
         while plan.get("status") in ("queued", "running", "waiting_model") and time.monotonic() < deadline:
             if plan.get("plan_id") != plan_id or plan.get("starts_search") is not False:
                 raise RuntimeError("Exact queued plan not confirmed")
+            trace = plan.get("model_trace")
+            if (plan.get("status") == "waiting_model" and plan.get("next_attempt") != initial_due
+                    and isinstance(trace, dict) and trace.get("dependency_error")):
+                break
             time.sleep(10)
             plan = require(search + "auto-plan", {"plan_id": plan_id})
         state = plan.get("status")
@@ -240,7 +247,7 @@ except Exception as error:
     raise SystemExit(1) from None
 """
     with connect() as ssh:
-        _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=1200)
+        _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=2400)
         for line in stdout:
             print(line.rstrip(), flush=True)
         if stdout.channel.recv_exit_status():
