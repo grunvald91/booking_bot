@@ -35,7 +35,7 @@ from .mail_campaign_store import audit
 from .mail_campaign_store import initialize as init_campaigns, utcnow
 from .mail_campaign_research import SERVGO, sender_company
 from .owner_mail import ADDRESS, db_open, hub, mail_owner, owner, research_public_site, studio_get
-from ..database import User, get_db, async_session
+from ..database import User, get_db
 from . import owner_mail as mail_models
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -1133,6 +1133,29 @@ async def _plan_generate(prompt, *, clock=None, trace=None):
     return await attempt(models)
 
 
+async def _plan_owner_allowed(user_id: int) -> bool:
+    """Revalidate through the existing Booking API, which owns the user database.
+
+    The standalone Mail worker needs no PostgreSQL connection or credentials.
+    Only an authenticated, well-formed response from the local API can authorize
+    work; unavailability is retried rather than mistaken for revocation.
+    """
+    from .studio_sso import _secret
+
+    key = _secret("STUDIO_INTERNAL_KEY").decode()
+    async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
+        response = await client.get(
+            "http://127.0.0.1:8000/owner-mail/internal/studio/status",
+            params={"user_id": user_id},
+            headers={"X-Studio-Key": key},
+        )
+        response.raise_for_status()
+        data = response.json()
+    if not isinstance(data, dict) or type(data.get("allowed")) is not bool:
+        raise ValueError("Invalid owner authorization result")
+    return data["allowed"]
+
+
 async def run_plan_one():
     with db_open() as db:
         initialize(db)
@@ -1144,17 +1167,16 @@ async def run_plan_one():
         db.execute("UPDATE search_plan SET status='running',updated_at=? WHERE id=?", (utcnow(), row["id"]))
     plan_id = row["id"]
     result, reason, due = {}, "", 0
-    trace = {"stage": "owner_database"}
+    trace = {"stage": "owner_authorization_api"}
 
     async def generate(prompt):
         return await _plan_generate(prompt, trace=trace)
 
     try:
         # Never execute queued work for an account whose owner privilege was revoked.
-        async with async_session() as session:
-            user = await session.get(User, row["user_id"])
+        allowed = await _plan_owner_allowed(row["user_id"])
         trace["stage"] = "owner_permission"
-        if user is None or not owner(user):
+        if not allowed:
             state = "access_revoked"
         else:
             trace["stage"] = "stored_plan_validation"
@@ -1174,6 +1196,8 @@ async def run_plan_one():
             category = "timeout"
         elif isinstance(error, (httpx.TransportError, ConnectionError)):
             category = "connection_error"
+        elif isinstance(error, httpx.HTTPStatusError):
+            category = "http_" + str(error.response.status_code)
         elif isinstance(error, HTTPException):
             category = "http_" + str(error.status_code)
         elif isinstance(error, (ValueError, KeyError, TypeError, IndexError, AttributeError)):
