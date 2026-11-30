@@ -115,6 +115,151 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
+def check_admin_voice(p, url):
+    """Real browser gesture and MediaRecorder; no external STT or booking writes."""
+    browser = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+    try:
+        for width, height in ((390, 844), (1280, 900)):
+            context = browser.new_context(viewport={"width": width, "height": height},
+                                          permissions=["microphone"], service_workers="block", has_touch=width < 500)
+            context.add_cookies([{"name": "sg_shared", "value": "ok", "url": url}])
+            page = context.new_page()
+            page.add_init_script("""
+              localStorage.setItem('token','owner-fixture-token');
+              localStorage.setItem('userRole','owner');
+              localStorage.setItem('userName','Тестовый владелец');
+              localStorage.setItem('adminBusinessId','1');
+            """)
+            errors = []
+            uploads = []
+            dispatches = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+            def api(route):
+                request = route.request
+                path = request.url.split("?", 1)[0].split("/api/", 1)[1]
+                if path == "admin/businesses":
+                    route.fulfill(json=[{"id": 1, "name": "Салон", "business_type": "salon", "is_active": True}])
+                elif path == "admin/businesses/1/services":
+                    route.fulfill(json=BUSINESS_DETAIL["services"])
+                elif path == "admin/businesses/1/employees":
+                    route.fulfill(json=BUSINESS_DETAIL["employees"])
+                elif path == "admin/bookings" and request.method == "GET":
+                    route.fulfill(json=[])
+                elif path == "admin/schedule/voice/capability":
+                    route.fulfill(json={"configured": True, "max_duration_ms": 60000})
+                elif path == "admin/schedule/voice/dictate":
+                    uploads.append((request.headers, request.post_data_buffer or b""))
+                    route.fulfill(json={"text": "Запиши на массаж завтра", "empty": False})
+                elif path == "admin/schedule/dispatch/messages":
+                    body = request.post_data_json
+                    dispatches.append(("message", body))
+                    route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
+                        {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
+                         "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
+                                     "Дата и время (Москва): 2099-12-01 18:00"],
+                         "confirm_label": "Записать клиента", "state": "pending", "paid": False}
+                    ]}]})
+                elif path == "admin/schedule/dispatch/confirm":
+                    body = request.post_data_json
+                    dispatches.append(("confirm", body))
+                    route.fulfill(json={"messages": [{"id": "test-result", "seq": 3, "role": "assistant", "text": "Запись подтверждена", "blocks": [
+                        {"type": "text", "text": "BookingBot подтвердил создание записи №123."}
+                    ]}]})
+                else:
+                    route.fallback()
+
+            page.route("**/api/**", api)
+            page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
+            plus = page.get_by_role("button", name="Записать клиента", exact=True)
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            plus.click()
+            page.get_by_role("dialog", name="Новая запись").wait_for()
+            page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
+            assert not uploads
+
+            def hold():
+                box = plus.bounding_box()
+                assert box, "Missing plus button"
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(600)
+                return x, y
+
+            x, y = hold()
+            page.mouse.move(x - 45, y, steps=4)
+            assert page.locator('.sched-voice-held-icon').evaluate('(el) => new DOMMatrix(getComputedStyle(el).transform).m41') < -40
+            page.mouse.move(x - 100, y, steps=4)
+            assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
+            page.mouse.up()
+            page.locator(".sched-voice-overlay").wait_for(state="hidden")
+            assert not uploads, "Cancelled audio was uploaded"
+
+            hold()
+            page.mouse.up()
+            page.get_by_text("Распознанная команда", exact=True).wait_for(timeout=10000)
+            page.get_by_text("Распознанная команда", exact=True).click()
+            transcript = page.locator("#schedule-voice-text")
+            transcript.wait_for(timeout=10000)
+            assert transcript.input_value() == "Запиши на массаж завтра"
+            assert len(uploads) == 1
+            headers, body = uploads[0]
+            assert headers["content-type"].startswith("multipart/form-data; boundary=")
+            assert headers["authorization"] == "Bearer owner-fixture-token"
+            assert b'name="audio"' in body and b'name="selected_date"' in body
+            assert b'name="duration_ms"' in body
+            assert not errors, errors
+            card = page.get_by_label("Карточка записи")
+            card.wait_for(timeout=10000)
+            assert card.get_by_text("Тестовый клиент", exact=True).is_visible()
+            assert [kind for kind, _ in dispatches] == ["message"]
+            assert dispatches[0][1]["text"] == "Запиши на массаж завтра"
+            transcript.fill("Запиши на массаж послезавтра")
+            assert transcript.input_value() == "Запиши на массаж послезавтра"
+            page.get_by_role("button", name="Отправить исправленный текст", exact=True).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
+            assert [kind for kind, _ in dispatches] == ["message", "message"]
+            assert dispatches[1][1]["text"] == "Запиши на массаж послезавтра"
+            card.get_by_role("button", name="Записать", exact=True).click()
+            page.get_by_text("BookingBot подтвердил создание записи №123.", exact=True).wait_for(timeout=10000)
+            assert [kind for kind, _ in dispatches] == ["message", "message", "confirm"]
+            assert dispatches[2][1]["confirmation_id"] == "a" * 32
+            assert dispatches[2][1]["revision"] == 0 and dispatches[2][1]["accept"] is True
+            assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            assert len(uploads) == 1
+            if width < 500:
+                # Actual touch pointer events from Chromium CDP, not merely a
+                # narrow viewport with a mouse. Cancel after crossing threshold.
+                cdp = context.new_cdp_session(page)
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                def touch(kind, points):
+                    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(500)
+                touch("touchMove", [{"x": x - 100, "y": y, "id": 1}])
+                assert page.get_by_text("Отпустите для отмены", exact=True).is_visible()
+                touch("touchEnd", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                assert len(uploads) == 1, "Touch cancel sent audio"
+                # A second contact invalidates the first hold.
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                touch("touchStart", [{"x": x, "y": y, "id": 1}, {"x": x - 90, "y": y - 100, "id": 2}])
+                touch("touchCancel", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                assert len(uploads) == 1, "Interrupted multi-touch sent audio"
+                print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
+            context.close()
+            print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
+    finally:
+        browser.close()
+
+
 def main():
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -282,6 +427,7 @@ def main():
             booking_page.wait_for_url(url + "/business/1?seo_ref=source.signature", timeout=10000)
             print("PWA_BROWSER_BOOKING_REENTRY_AND_SEO_REF_OK", flush=True)
             client.close()
+            check_admin_voice(p, url)
             browser.close()
     finally:
         server.shutdown()

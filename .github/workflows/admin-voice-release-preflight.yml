@@ -1,0 +1,36 @@
+name: Admin schedule voice release preflight
+on:
+  pull_request:
+    paths:
+      - 'scripts/deploy_admin_schedule_voice.py'
+      - 'scripts/ci/admin_voice_public_smoke.py'
+      - 'scripts/servgo_unified_api_release.py'
+      - 'tests/test_admin_voice_release.py'
+      - '.github/workflows/admin-voice-release-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
+      - run: python -m pytest -q tests/test_admin_voice_release.py tests/test_servgo_unified_api_release.py
+      - run: python -m py_compile scripts/deploy_admin_schedule_voice.py scripts/ci/admin_voice_public_smoke.py
+  observe-current-production:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Anonymous route observations (previous release, not candidate)
+        run: python3 scripts/ci/admin_voice_public_smoke.py

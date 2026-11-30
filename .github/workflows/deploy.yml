@@ -24,6 +24,7 @@ on:
       - 'webapp/niches/**'
       - 'web/frontend/**'
       - 'scripts/deploy_studio_seo_prerequisite.py'
+      - 'scripts/deploy_admin_schedule_voice.py'
   workflow_dispatch:
     inputs:
       files:
@@ -86,13 +87,13 @@ jobs:
           if [ -n "${MANUAL// /}" ]; then
             CHANGED=$(printf '%s\n' $MANUAL)
           elif [ -n "$BEFORE" ]; then
-            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' || true)
+            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' || true)
           else
-            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py')
+            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py')
           fi
 
           WEBAPP_FILES=$(printf '%s\n' "$CHANGED" | grep -E '^(webapp/|bot/)' || true)
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$|scripts/deploy_admin_schedule_voice\.py$)'; then
             FRONTEND_CHANGED=1
           else
             FRONTEND_CHANGED=0
@@ -181,6 +182,8 @@ jobs:
           # the independently triggered canonical backend workflow.
           python -m scripts.deploy_studio_canonical_sso
           python -m scripts.deploy_studio_seo_prerequisite
+          # Refuse the new schedule UI until the voice transport is actually ready.
+          python -m scripts.deploy_admin_schedule_voice
           python scripts/deploy_servgo_frontend_atomic.py
 
       - name: Restart service and verify

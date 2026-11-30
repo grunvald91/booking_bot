@@ -27,6 +27,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { useConnectivity } from '../../utils/useConnectivity'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
+import { ScheduleVoiceButton } from './ScheduleVoiceButton'
 import './schedule.css'
 
 // ── Constants ──
@@ -35,12 +36,12 @@ const DAY_START_H = 8
 const DAY_END_H = 22
 const TOTAL_MIN = (DAY_END_H - DAY_START_H) * 60
 const GUTTER = 36
-const DEFAULT_HOUR_PX = 55
+const DEFAULT_HOUR_PX = 56
 const MIN_HOUR_PX = 26
 const MAX_HOUR_PX = 130
 
 // Цвет мастера — основа графика: каждая запись окрашена цветом специалиста.
-const MASTER_PALETTE = ['#3279d2', '#925dd1', '#149985', '#d68132', '#dc638f', '#4f8f2f', '#c4544a', '#2f8fb0', '#8a6d3b', '#5d6fd6']
+const MASTER_PALETTE = ['#4C8DF6', '#A78BFA', '#2DD4BF', '#d68132', '#dc638f', '#4f8f2f', '#c4544a', '#2f8fb0', '#8a6d3b', '#5d6fd6']
 
 const STATUS_LABELS: Record<string, string> = {
   pending: 'Ожидает подтверждения',
@@ -458,6 +459,7 @@ function ManualBookingSheet({
 
   return (
     <Sheet title="Новая запись" sub={dateLabel} onClose={onClose}>
+      <div className="sched-entry-fields">
       <div className="ds-field">
         <label>Услуга</label>
         <select value={serviceId ?? ''} onChange={(e) => setServiceId(Number(e.target.value) || null)} className="ds-input">
@@ -483,6 +485,7 @@ function ManualBookingSheet({
         <div className="ds-field"><label>Телефон</label><input type="tel" inputMode="tel" value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="+7" className="ds-input" /></div>
       </div>
       <div className="ds-field"><label>Комментарий</label><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="ds-input" /></div>
+      </div>
       <div className="ds-toggle-row">
         <div><div className="t1">Повторять еженедельно</div><div className="t2">То же время и день недели</div></div>
         <button type="button" role="switch" aria-checked={repeatEnabled} aria-label="Повторять еженедельно" className={`ds-toggle ${repeatEnabled ? 'on' : ''}`} onClick={() => setRepeatEnabled((v) => !v)} />
@@ -582,7 +585,29 @@ export function SchedulePage() {
   const colsRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const suppressClickUntil = useRef(0)
+  const ghostRef = useRef<HTMLDivElement>(null)
+  const dragPosition = useRef({ x: 0, y: 0 })
+  const abortDrag = useRef<(() => void) | null>(null)
+  const pullIndicator = useRef<HTMLDivElement>(null)
+  const pullDistance = useRef(0)
+  const pullRefreshing = useRef(false)
+  const pullArmed = useRef(false)
+  const pullVisible = useRef(false)
   const pxPerMin = hourPx / 60
+  useEffect(() => {
+    const stop = () => abortDrag.current?.()
+    const hide = () => { if (document.hidden) stop() }
+    window.addEventListener('servgo-offline-context-reset', stop)
+    window.addEventListener('blur', stop)
+    document.addEventListener('visibilitychange', hide)
+    return () => { stop(); window.removeEventListener('servgo-offline-context-reset', stop); window.removeEventListener('blur', stop); document.removeEventListener('visibilitychange', hide) }
+  }, [online, selectedEmployeeId, hourPx])
+  useEffect(() => {
+    if (pull && !pull.refreshing && pullIndicator.current) pullIndicator.current.style.transform = `translateY(${Math.min(56, pullDistance.current * .35)}px)`
+  }, [pull])
+  useEffect(() => {
+    if (drag && ghostRef.current) ghostRef.current.style.transform = `translate3d(${dragPosition.current.x + 12}px,${dragPosition.current.y + 12}px,0)`
+  }, [drag])
 
   useEffect(() => { try { localStorage.setItem('schedTools', JSON.stringify(tools)) } catch { /* noop */ } }, [tools])
   useEffect(() => {
@@ -607,28 +632,37 @@ export function SchedulePage() {
     const clamp = (v: number) => Math.min(MAX_HOUR_PX, Math.max(MIN_HOUR_PX, Math.round(v)))
     const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
     let base: { d: number; px: number } | null = null
-    const onStart = (e: TouchEvent) => { if (e.touches.length === 2) base = { d: dist(e.touches), px: hourPxRef.current } }
+    let frame = 0
+    let nextPx = hourPxRef.current
+    const queueZoom = (value: number) => {
+      nextPx = clamp(value)
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; hourPxRef.current = nextPx; setHourPx(nextPx) })
+    }
+    const onStart = (e: TouchEvent) => { if (e.touches.length === 2) { abortDrag.current?.(); pullStart.current = null; pullDistance.current = 0; setPull(null); base = { d: Math.max(1, dist(e.touches)), px: hourPxRef.current } } }
     const onMove = (e: TouchEvent) => {
       if (e.touches.length === 2 && base) {
         e.preventDefault()
         suppressClickUntil.current = Date.now() + 650
-        setHourPx(clamp(base.px * (dist(e.touches) / base.d)))
+        queueZoom(base.px * (dist(e.touches) / base.d))
       }
     }
     const onEnd = (e: TouchEvent) => { if (e.touches.length < 2) base = null }
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return
       e.preventDefault()
-      setHourPx((p) => clamp(p - e.deltaY * 0.15))
+      queueZoom((frame ? nextPx : hourPxRef.current) - e.deltaY * 0.15)
     }
     el.addEventListener('touchstart', onStart, { passive: false })
     el.addEventListener('touchmove', onMove, { passive: false })
     el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', onEnd)
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => {
       el.removeEventListener('touchstart', onStart)
       el.removeEventListener('touchmove', onMove)
       el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', onEnd)
+      if (frame) cancelAnimationFrame(frame)
       el.removeEventListener('wheel', onWheel)
     }
   }, [])
@@ -696,6 +730,7 @@ export function SchedulePage() {
       setBookings(result)
       setLoadedQuery(scheduleQuery)
       setScheduleError('')
+      return true
     } catch {
       if (sequence !== requestSequence.current) return
       // Never show a different date/business's cached list as this one.
@@ -908,7 +943,7 @@ export function SchedulePage() {
 
   // ── Перетаскивание одиночной записи (день): long-press на тач, сразу — мышью ──
   const beginDrag = (e: React.PointerEvent, b: AdminBooking) => {
-    if (!online || viewMode !== 'day') return
+    if (!online || viewMode !== 'day' || !e.isPrimary || abortDrag.current) return
     if (e.pointerType === 'mouse' && e.button !== 0) return
     const startX = e.clientX
     const startY = e.clientY
@@ -919,6 +954,7 @@ export function SchedulePage() {
     const grabDY = (startY - el.getBoundingClientRect().top)
     let dragging = false
     let holdTimer: number | undefined
+    let lastTarget: { colIndex: number; newMin: number } | null = null
 
     const target = (cx: number, cy: number) => {
       const cont = colsRef.current
@@ -935,9 +971,14 @@ export function SchedulePage() {
       try { el.setPointerCapture?.(ptrId) } catch { /* noop */ }
       navigator.vibrate?.(12)
       const t = target(cx, cy)
+      lastTarget = t
+      dragPosition.current = { x: cx, y: cy }
+      pullStart.current = null
+      setPull(null)
       setDrag({ id: b.id, clientName: b.client_name, color: empColor(b.employee_id), x: cx, y: cy, newMin: t.newMin, durMin, colIndex: t.colIndex })
     }
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== ptrId) return
       if (!dragging) {
         const moved = Math.hypot(ev.clientX - startX, ev.clientY - startY)
         if (e.pointerType === 'touch') {
@@ -949,9 +990,17 @@ export function SchedulePage() {
       }
       ev.preventDefault()
       const t = target(ev.clientX, ev.clientY)
-      setDrag((d) => (d ? { ...d, x: ev.clientX, y: ev.clientY, newMin: t.newMin, colIndex: t.colIndex } : d))
+      dragPosition.current = { x: ev.clientX, y: ev.clientY }
+      if (ghostRef.current) ghostRef.current.style.transform = `translate3d(${ev.clientX + 12}px,${ev.clientY + 12}px,0)`
+      // Only a snapped time/column change needs a React update; the floating
+      // visual follows the pointer directly on every event.
+      if (lastTarget?.newMin !== t.newMin || lastTarget.colIndex !== t.colIndex) {
+        lastTarget = t
+        setDrag(d => d ? { ...d, newMin: t.newMin, colIndex: t.colIndex } : d)
+      }
     }
     const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== ptrId) return
       const wasDragging = dragging
       cleanup()
       if (!wasDragging) return
@@ -979,13 +1028,22 @@ export function SchedulePage() {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('pointerdown', onAdditionalPointer)
+      el.removeEventListener('lostpointercapture', onCancel)
+      if (el.hasPointerCapture?.(ptrId)) el.releasePointerCapture(ptrId)
+      abortDrag.current = null
     }
     // Прерванный жест (браузер забрал его под прокрутку) — не перенос.
-    const onCancel = () => {
+    const onCancel = (ev?: PointerEvent) => {
+      if (ev && ev.pointerId !== ptrId) return
       const wasDragging = dragging
       cleanup()
       if (wasDragging) { suppressClickUntil.current = Date.now() + 400; setDrag(null) }
     }
+    const onAdditionalPointer = (ev: PointerEvent) => { if (ev.pointerId !== ptrId) onCancel() }
+    abortDrag.current = () => onCancel()
+    window.addEventListener('pointerdown', onAdditionalPointer)
+    el.addEventListener('lostpointercapture', onCancel)
     window.addEventListener('pointermove', onMove, { passive: false })
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
@@ -994,25 +1052,40 @@ export function SchedulePage() {
 
   // ── Потянуть вниз для обновления ──
   const pullStart = useRef<number | null>(null)
+  const resetPull = () => {
+    pullStart.current = null
+    pullDistance.current = 0
+    pullArmed.current = false
+    pullVisible.current = false
+    if (!pullRefreshing.current) setPull(null)
+  }
   const onTouchStartPull = (e: React.TouchEvent) => {
-    pullStart.current = e.touches.length === 1 && (scrollRef.current?.scrollTop ?? 1) <= 0 ? e.touches[0].clientY : null
+    if (pullRefreshing.current) return
+    resetPull()
+    pullStart.current = e.touches.length === 1 && (scrollRef.current?.scrollTop ?? 1) <= 0
+      && !abortDrag.current ? e.touches[0].clientY : null
   }
   const onTouchMovePull = (e: React.TouchEvent) => {
-    if (pullStart.current == null || drag) return
-    const dist = e.touches[0].clientY - pullStart.current
-    if (dist > 8) setPull({ dist, refreshing: false })
-    else if (pull) setPull(null)
+    if (e.touches.length !== 1 || drag || abortDrag.current) { resetPull(); return }
+    if (pullStart.current == null || pullRefreshing.current) return
+    const dist = Math.max(0, e.touches[0].clientY - pullStart.current)
+    pullDistance.current = dist
+    const armed = dist > 70
+    if (dist > 8) {
+      if (!pullVisible.current || pullArmed.current !== armed) setPull({ dist: armed ? 71 : 9, refreshing: false })
+      pullVisible.current = true
+      pullArmed.current = armed
+      if (pullIndicator.current) pullIndicator.current.style.transform = `translateY(${Math.min(56, dist * .35)}px)`
+    } else if (pullVisible.current) { pullVisible.current = false; pullArmed.current = false; setPull(null) }
   }
   const onTouchEndPull = async () => {
-    const current = pull
-    pullStart.current = null
-    if (!current) return
-    if (current.dist > 70) {
-      setPull({ dist: current.dist, refreshing: true })
-      await fetchBookings()
-      setToast('Расписание обновлено')
-    }
-    setPull(null)
+    const dist = pullDistance.current
+    resetPull()
+    if (dist <= 70 || pullRefreshing.current || !online) return
+    pullRefreshing.current = true
+    setPull({ dist, refreshing: true })
+    try { if (await fetchBookings()) setToast('Расписание обновлено') }
+    finally { pullRefreshing.current = false; setPull(null) }
   }
 
   const tapFreeSlot = (e: React.MouseEvent<HTMLDivElement>, date: Date, employeeId: number | null) => {
@@ -1031,7 +1104,8 @@ export function SchedulePage() {
           const available = colWidth / l.lanes - 2
           const dur = l.endMin - l.startMin
           const hasTime = !week && available >= 55 && dur * pxPerMin >= 34
-          const hasName = !week && available >= 70 && dur * pxPerMin >= 56
+          const hasName = !week && available >= 65 && dur * pxPerMin >= 38
+          const hasService = !week && available >= 85 && dur * pxPerMin >= 50
           const b = l.booking
           const awaiting = b.status === 'pending' || b.status === 'pending_prepayment' || b.status === 'prepayment_sent'
           return (
@@ -1047,8 +1121,9 @@ export function SchedulePage() {
                 height: Math.max(6, dur * pxPerMin - 2),
               } as CSSProperties}
             >
-              {hasTime && <div className="t"><span>{b.time}</span><span>{endOf(b)}</span></div>}
-              {hasName && <div className="n">{firstName(b.client_name)}</div>}
+              {hasTime && <div className="t">{b.time.slice(0, 5)}–{endOf(b)}</div>}
+              {hasName && <div className="n">{b.client_name}</div>}
+              {hasService && <div className="svc">{b.service_name}</div>}
             </div>
           )
         })}
@@ -1091,7 +1166,7 @@ export function SchedulePage() {
   return createPortal(
     <div className={`ds-screen sched-screen ${focus ? 'is-focus' : ''}`} data-theme={theme}>
       {!focus && (
-        <header className="ds-shell-header" style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '5px 13px 5px 16px', flexShrink: 0 }}>
+        <header className="ds-shell-header sched-header">
           {/* Заголовок не сжимается: длинное название заведения обрезает селектор, а не «Расписание». */}
           <div className="ds-shell-title" style={{ minWidth: 0, maxWidth: '45%' }}>
             <h1 className="ds-h1" style={{ whiteSpace: 'nowrap' }}>Расписание</h1>
@@ -1106,6 +1181,24 @@ export function SchedulePage() {
       )}
 
       <div className="sched-page">
+        <div className="sched-dock">
+          <div className="sched-stepper">
+            <button onClick={() => shiftPeriod(-1)} aria-label="Предыдущая дата"><ChevronLeft size={17} /></button>
+            <button className="label" onClick={() => { setWeekOffset(0); setDayOffset(0) }} aria-label="Вернуться к текущей дате">{periodLabel}</button>
+            <button onClick={() => shiftPeriod(1)} aria-label="Следующая дата"><ChevronRight size={17} /></button>
+          </div>
+          <div className="ds-seg" role="group" aria-label="Период расписания">
+            <button onClick={() => setViewMode('day')} aria-pressed={viewMode === 'day'} className={`choice-accent ${viewMode === 'day' ? 'active' : ''}`}>День</button>
+            <button onClick={() => setViewMode('week')} aria-pressed={viewMode === 'week'} className={`choice-accent ${viewMode === 'week' ? 'active' : ''}`}>Неделя</button>
+          </div>
+          <button className="sched-mini" aria-expanded={toolsOpen} aria-label="Настроить вид" title="Показать инструменты" onClick={() => setToolsOpen((v) => !v)}>
+            <SlidersHorizontal size={16} />
+          </button>
+          <button className="sched-mini" aria-pressed={focus} aria-label={focus ? 'Свернуть график' : 'Развернуть график'} title={focus ? 'Вернуть панель' : 'Развернуть график'} onClick={() => setFocus((v) => !v)}>
+            {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </div>
+
         {tools.context && !focus && (
           <div className="sched-context">
             <div className="ds-context-eyebrow">Расписание · {periodLabel}</div>
@@ -1146,6 +1239,7 @@ export function SchedulePage() {
                 <div key={emp.id} className="sched-dayhead" title={emp.name}>
                   {emp.id !== 0 && <span className="sched-swatch" style={{ '--master': empColor(emp.id) } as CSSProperties} />}
                   <strong>{emp.id === 0 ? dayDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : firstName(emp.name)}</strong>
+                  {loadedQuery === scheduleQuery && !scheduleError && <small className="sched-master-count">{visibleBookings.filter((b) => b.date === formatDateISO(dayDate) && (emp.id === 0 || b.employee_id === emp.id)).length} записей</small>}
                 </div>
               ))
             : weekDates.map((d, i) => {
@@ -1176,9 +1270,10 @@ export function SchedulePage() {
           onTouchStart={onTouchStartPull}
           onTouchMove={onTouchMovePull}
           onTouchEnd={onTouchEndPull}
+          onTouchCancel={resetPull}
         >
           {pull && (
-            <div className="sched-pull" role="status">
+            <div ref={pullIndicator} className="sched-pull" role="status">
               {pull.refreshing ? <Loader2 size={15} className="animate-spin" /> : <span>{pull.dist > 70 ? '↻' : '↓'}</span>}
               {pull.refreshing ? 'Обновляем…' : pull.dist > 70 ? 'Отпустите для обновления' : 'Потяните вниз для обновления'}
             </div>
@@ -1222,34 +1317,17 @@ export function SchedulePage() {
             <button className="sched-zoom-reset" onClick={() => setHourPx(DEFAULT_HOUR_PX)} aria-label="Вернуть масштаб 100%" title="Сбросить масштаб"><RotateCcw size={18} /></button>
           )}
           {businessId && (
-            <button className="sched-fab" disabled={!online} title={online ? 'Записать клиента' : 'Изменения доступны только при подключении'} onClick={() => {
-              // Сегодня — сразу подставляем ближайшее время от текущей минуты (округляем вверх до 5 минут).
-              const date = viewMode === 'week' ? new Date() : dayDate
-              const isToday = formatDateISO(date) === todayISO
-              const rounded = Math.ceil(nowMin / 5) * 5
-              setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
-            }} aria-label="Записать клиента">
-              <Plus size={22} />
-            </button>
+            <ScheduleVoiceButton
+              key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
+              businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
+              employeeId={selectedEmployeeId} online={online} onRefresh={() => { void fetchBookings() }} onManual={() => {
+                const date = viewMode === 'week' ? new Date() : dayDate
+                const isToday = formatDateISO(date) === todayISO
+                const rounded = Math.ceil(nowMin / 5) * 5
+                setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
+              }}
+            />
           )}
-        </div>
-
-        <div className="sched-dock">
-          <div className="ds-seg">
-            <button onClick={() => setViewMode('day')} className={`choice-accent ${viewMode === 'day' ? 'active' : ''}`}>День</button>
-            <button onClick={() => setViewMode('week')} className={`choice-accent ${viewMode === 'week' ? 'active' : ''}`}>Неделя</button>
-          </div>
-          <div className="sched-stepper">
-            <button onClick={() => shiftPeriod(-1)} aria-label="Предыдущая дата"><ChevronLeft size={17} /></button>
-            <button className="label" onClick={() => { setWeekOffset(0); setDayOffset(0) }} aria-label="Вернуться к текущей дате">{periodLabel}</button>
-            <button onClick={() => shiftPeriod(1)} aria-label="Следующая дата"><ChevronRight size={17} /></button>
-          </div>
-          <button className="sched-mini" aria-expanded={toolsOpen} aria-label="Настроить вид" title="Показать инструменты" onClick={() => setToolsOpen((v) => !v)}>
-            <SlidersHorizontal size={16} />
-          </button>
-          <button className="sched-mini" aria-pressed={focus} aria-label={focus ? 'Свернуть график' : 'Развернуть график'} title={focus ? 'Вернуть панель' : 'Развернуть график'} onClick={() => setFocus((v) => !v)}>
-            {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
         </div>
 
         {toolsOpen && (
@@ -1293,7 +1371,7 @@ export function SchedulePage() {
       )}
 
       {drag && (
-        <div className="sched-ghost" style={{ left: drag.x, top: drag.y, '--master': drag.color } as CSSProperties}>
+        <div ref={ghostRef} className="sched-ghost" style={{ left: 0, top: 0, '--master': drag.color } as CSSProperties}>
           <strong>{drag.clientName}</strong>
           <small>{minToTime(drag.newMin)}–{minToTime(drag.newMin + drag.durMin)}{dayColumns[drag.colIndex]?.id ? ` · ${dayColumns[drag.colIndex].name}` : ''}</small>
         </div>
