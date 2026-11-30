@@ -252,6 +252,9 @@ def initialize(db) -> None:
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS search_plan_due ON search_plan(status,next_attempt,created_at);
+        CREATE TABLE IF NOT EXISTS search_plan_receipt (
+            request_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, user_id INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS mail_model_outage (
             model TEXT PRIMARY KEY, first_failure REAL NOT NULL,
             last_failure REAL NOT NULL, next_attempt REAL NOT NULL
@@ -963,39 +966,60 @@ def _plan_id(value):
     return value
 
 
+def _lookup_plan(db, identifier, user_id):
+    return db.execute("""
+        SELECT p.* FROM search_plan p WHERE p.user_id=? AND
+        (p.id=? OR p.id=(SELECT plan_id FROM search_plan_receipt WHERE request_id=? AND user_id=?))
+    """, (user_id, identifier, identifier, user_id)).fetchone()
+
+
+def _plan_response(db, row, request_id=None):
+    value = _plan_public(row)
+    if request_id is not None:
+        value["request_id"] = request_id
+    job = db.execute("SELECT id,company_id FROM search_job WHERE id=?", (row["id"],)).fetchone()
+    if job is not None and job["company_id"] == json.loads(row["payload"]).get("company_id", ""):
+        value["search_job_id"] = job["id"]
+    return value
+
+
 def enqueue_plan(data, user_id: int, request_id: str | None = None):
     payload = json.dumps(data.model_dump(mode="json", exclude_none=True), ensure_ascii=False, sort_keys=True)
     with db_open() as db:
         initialize(db)
         db.execute("BEGIN IMMEDIATE")
         if request_id is not None:
-            plan_id = _plan_id(request_id)
-            old = db.execute("SELECT * FROM search_plan WHERE id=?", (plan_id,)).fetchone()
+            _plan_id(request_id)
+            old = _lookup_plan(db, request_id, user_id)
             if old:
-                if old["user_id"] != user_id or old["payload"] != payload:
+                if old["payload"] != payload:
                     raise HTTPException(409, "Ключ плана уже использован")
-                return _plan_public(old)
-        else:
-            old = db.execute("SELECT * FROM search_plan WHERE user_id=? AND payload=? "
-                             "AND status IN ('queued','running','waiting_model') ORDER BY created_at LIMIT 1",
-                             (user_id, payload)).fetchone()
-            if old:
-                return _plan_public(old)
-            plan_id = uuid4().hex
+                return _plan_response(db, old, request_id)
+            if db.execute("SELECT 1 FROM search_plan WHERE id=? UNION ALL "
+                          "SELECT 1 FROM search_plan_receipt WHERE request_id=?", (request_id,request_id)).fetchone():
+                raise HTTPException(409, "Ключ плана уже использован")
+        # A fresh dispatcher request ID must not duplicate a pending identical plan.
+        old = db.execute("SELECT * FROM search_plan WHERE user_id=? AND payload=? "
+                         "AND status IN ('queued','running','waiting_model') ORDER BY created_at,id LIMIT 1",
+                         (user_id, payload)).fetchone()
+        if old:
+            if request_id is not None:
+                db.execute("INSERT INTO search_plan_receipt VALUES (?,?,?)", (request_id,old["id"],user_id))
+            return _plan_response(db, old, request_id)
+        plan_id = request_id or uuid4().hex
         now = utcnow()
         db.execute("INSERT INTO search_plan (id,user_id,payload,status,next_attempt,created_at,updated_at) "
                    "VALUES (?,?,?,'queued',?,?,?)", (plan_id,user_id,payload,time.time(),now,now))
-        return _plan_public(db.execute("SELECT * FROM search_plan WHERE id=?", (plan_id,)).fetchone())
+        return _plan_response(db, db.execute("SELECT * FROM search_plan WHERE id=?", (plan_id,)).fetchone(), request_id)
 
 
-def get_plan(plan_id: str, user_id: int):
+def get_plan(plan_id: str, user_id: int, *, studio=False):
     with db_open() as db:
         initialize(db)
-        row = db.execute("SELECT * FROM search_plan WHERE id=? AND user_id=?",
-                         (_plan_id(plan_id), user_id)).fetchone()
-        if row is None:
+        row = _lookup_plan(db, _plan_id(plan_id), user_id)
+        if row is None or (studio and json.loads(row["payload"]).get("company_id", "")):
             raise HTTPException(404, "План не найден")
-        return _plan_public(row)
+        return _plan_response(db, row, plan_id)
 
 
 def recover_plan_jobs():
@@ -1142,7 +1166,7 @@ async def studio_auto_plan_progress(plan_id: str, user_id: int,
                                     x_studio_key: str = Header(default=""),
                                     db: AsyncSession = Depends(get_db)):
     await _studio_plan_owner(user_id, x_studio_key, db)
-    return get_plan(plan_id, user_id)
+    return get_plan(plan_id, user_id, studio=True)
 
 
 @router.post("")
