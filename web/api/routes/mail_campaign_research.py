@@ -13,7 +13,7 @@ def reserve_for_research():
         initialize(db)
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("""
-            SELECT r.*, c.objective, c.company_brief FROM campaign_recipient r
+            SELECT r.*, c.objective, c.company_brief, c.company_id AS sender_company_id FROM campaign_recipient r
             JOIN campaign c ON c.id=r.campaign_id
             WHERE r.status='research_queued'
               AND c.status IN ('draft','paused')
@@ -36,13 +36,16 @@ SERVGO = {
 }
 
 
-def sender_company(brief_json: str) -> dict:
+def sender_company(brief_json: str, company_id: str = "") -> dict:
     """Who the letter is from: the campaign's company from the studio, or ServGo itself."""
     try:
         brief = json.loads(brief_json) if brief_json else None
     except ValueError:
         brief = None
-    if not isinstance(brief, dict) or not brief.get("name"):
+    if company_id and (not isinstance(brief, dict) or brief.get("id") != company_id
+                       or not isinstance(brief.get("name"), str) or not brief["name"].strip()):
+        raise ValueError("Missing or inconsistent sender company profile")
+    if not isinstance(brief, dict) or not isinstance(brief.get("name"), str) or not brief["name"].strip():
         return dict(SERVGO)
     return {key: value for key, value in brief.items() if key not in {"id", "profile_source"} and value}
 
@@ -91,8 +94,8 @@ async def prepare_one() -> bool:
         return False
 
     try:
+        sender = sender_company(row["company_brief"], row["sender_company_id"])
         source = await asyncio.to_thread(research_public_site, row["website"])
-        sender = sender_company(row["company_brief"])
         context = json.dumps({
             "company": row["company"] or "Неизвестно",
             "email": row["email"],

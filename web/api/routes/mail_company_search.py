@@ -772,11 +772,22 @@ COMPANY_ID = re.compile(r"[0-9a-fA-F-]{32,36}")
 async def company_brief(company_id: str) -> dict:
     """The chosen company's brief from the studio; ServGo's own description when none is chosen."""
     if not company_id:
+        # Central ServGo is identified by the trusted Studio slug, not a model or display name.
+        rows = await studio_get("/studio/internal/companies")
+        matches = [row for row in rows if isinstance(row, dict) and row.get("slug") == "servgo"] if isinstance(rows, list) else []
+        if len(matches) == 1:
+            candidate = matches[0].get("id")
+            if isinstance(candidate, str) and COMPANY_ID.fullmatch(candidate):
+                profile = await studio_get(f"/studio/internal/companies/{candidate}/brief")
+                if isinstance(profile, dict) and profile.get("id") == candidate and isinstance(profile.get("name"), str) and profile["name"].strip():
+                    return profile
+        # Preserve existing ServGo fallback without inventing geography or choosing another tenant.
         return dict(SERVGO)
     if not COMPANY_ID.fullmatch(company_id):
         raise HTTPException(422, "Неверная компания")
     brief = await studio_get(f"/studio/internal/companies/{company_id}/brief")
-    if not isinstance(brief, dict) or not brief.get("name"):
+    if (not isinstance(brief, dict) or brief.get("id") != company_id
+            or not isinstance(brief.get("name"), str) or not brief["name"].strip()):
         raise HTTPException(502, "Не удалось получить данные компании с growth.servgo.ru. Повторите позже.")
     return brief
 
@@ -805,7 +816,10 @@ class SuggestInput(BaseModel):
 @router.post("/suggest")
 async def suggest(data: SuggestInput, _=Depends(mail_owner)):
     """Niches worth searching in 2GIS for this company, worked out from its brief."""
-    brief = await company_brief(data.company_id)
+    return await _suggest_for_brief(await company_brief(data.company_id))
+
+
+async def _suggest_for_brief(brief: dict):
     answer = await hub(
         "Наша компания описана ниже. Предложи запросы для поиска в 2ГИС организаций, которые могут стать "
         "её клиентами (если она продаёт бизнесу) или партнёрами, через которых к ней придут клиенты (если она "
@@ -839,6 +853,98 @@ async def suggest(data: SuggestInput, _=Depends(mail_owner)):
             break
     city = answer.get("city") if isinstance(answer.get("city"), str) else ""
     return {"company": brief.get("name", ""), "city": city.strip()[:60], "queries": queries}
+
+
+class AutoSearchPlanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    company_id: str = Field(default="", max_length=64)
+    city: str | None = Field(default=None, min_length=2, max_length=60)
+    niche: str | None = Field(default=None, min_length=2, max_length=100)
+    provider: Literal["2gis", "exa", "yandex"] | None = None
+    want: int = Field(default=15, ge=1, le=25)
+
+
+def _grounded_plan_city(city: str, brief: dict) -> bool:
+    """A model suggestion cannot invent a target geography."""
+    if not city or len(city) < 2:
+        return False
+    geography = brief.get("geography")
+    if not isinstance(geography, (str, list, dict)):
+        return False
+    # Match whole geography entries, never a substring such as "Москва" in "кроме Москвы".
+    entries = geography if isinstance(geography, list) else [geography]
+    return any(isinstance(entry, str) and entry.strip().casefold() == city.strip().casefold()
+               for entry in entries)
+
+
+async def _auto_search_plan(data: AutoSearchPlanInput) -> dict:
+    """Prepare a bounded editable plan; no directory requests, jobs or sending."""
+    brief = await company_brief(data.company_id)
+    # Explicit complete targeting does not require a paid model call.
+    if data.niche and data.city:
+        suggested = {"city": "", "queries": []}
+    else:
+        try:
+            suggested = await asyncio.wait_for(_suggest_for_brief(brief), timeout=50)
+        except (HTTPException, asyncio.TimeoutError):
+            return {"company": brief.get("name", ""), "city": data.city or "", "want": data.want,
+                    "status": "model_unavailable", "steps": [], "needs": [], "starts_search": False}
+    inferred_city = suggested["city"]
+    city = data.city or (inferred_city if _grounded_plan_city(inferred_city, brief) else "")
+    queries = ([{"query": data.niche, "why": "Уточнение пользователя"}]
+               if data.niche else suggested["queries"])
+    result = {"company": brief.get("name", ""), "city": city, "want": data.want,
+              "city_source": "user" if data.city else ("profile" if city else "missing"),
+              "queries": queries, "steps": [], "needs": [],
+              "status": "needs_input", "starts_search": False}
+    if not city:
+        result["needs"].append("city")
+    if not queries:
+        result["needs"].append("niche")
+    if result["needs"]:
+        return result
+    capabilities = await providers(None)
+    eligible = [name for name in ("yandex", "exa", "2gis") if capabilities.get(name) is True]
+    try:
+        city_slug(city)
+    except HTTPException:
+        eligible = [name for name in eligible if name != "2gis"]
+    if data.provider:
+        eligible = [name for name in eligible if name == data.provider]
+    if not eligible:
+        result["status"] = "provider_unavailable"
+        return result
+    # Start small: at most three sequential jobs and 25 total requested matches.
+    # This is a target count, not a guarantee of unique leads or an API-cost quote.
+    selected = queries[:min(3, data.want)]
+    base, remainder = divmod(data.want, len(selected))
+    result["steps"] = [
+        {"niche": item["query"], "city": city,
+         "provider": eligible[index % len(eligible)],
+         "want": base + int(index < remainder), "why": item["why"]}
+        for index, item in enumerate(selected)
+    ]
+    result["status"] = "ready"
+    return result
+
+
+@router.post("/auto-plan")
+async def auto_search_plan(data: AutoSearchPlanInput, _=Depends(mail_owner)):
+    return await _auto_search_plan(data)
+
+
+@router.post("/internal/studio/auto-plan")
+async def studio_auto_search_plan(data: AutoSearchPlanInput, user_id: int,
+                                  x_studio_key: str = Header(default=""),
+                                  db: AsyncSession = Depends(get_db)):
+    """Keep existing Studio scope: platform owner, ServGo only."""
+    from .studio_sso import _secret
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403, "Forbidden")
+    user = await db.get(User, user_id) if user_id > 0 else None
+    if user is None or not owner(user) or data.company_id:
+        raise HTTPException(403, "Нет доступа к Mail")
+    return await _auto_search_plan(data)
 
 
 @router.post("")
