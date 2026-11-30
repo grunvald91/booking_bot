@@ -690,6 +690,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       },
     });
   } catch (error) {
+    if (options?.signal?.aborted) throw error;
     window.dispatchEvent(new Event('servgo-api-offline'))
     // Only a transport failure can fall back to saved data: never HTTP 401/403.
     if (offlineReadable && token) {
