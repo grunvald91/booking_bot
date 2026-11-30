@@ -32,7 +32,8 @@ PAGE_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline'; "
-        "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+        "img-src 'self' data:; script-src 'self'; manifest-src 'self'; worker-src 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
     ),
 }
 XML_HEADERS = {"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"}
@@ -81,7 +82,14 @@ def _html_page(*, title: str, description: str, path: str, body: str,
     canonical = _full_url(path)
     page = (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        '<meta name="theme-color" content="#ffffff">'
+        '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+        '<link rel="manifest" href="/manifest.webmanifest">'
+        '<link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+        '<meta name="apple-mobile-web-app-capable" content="yes">'
+        '<meta name="apple-mobile-web-app-title" content="ServGo">'
+        '<script defer src="/pwa-core.js"></script>'
         f'<title>{_text(title)}</title>'
         f'<meta name="description" content="{_text(description)}">'
         '<meta name="robots" content="index,follow,max-snippet:-1,max-image-preview:large">'

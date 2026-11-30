@@ -21,3 +21,12 @@ def test_unknown_drift_and_future_unreviewed_release_refused():
         plan(OLD, OLD, NEW, b"def article():\n    return 'future'\n")
     with pytest.raises(ValueError, match="Unrecognized"):
         plan(b"invalid @@", OLD, NEW, NEW)
+
+
+def test_explicit_reviewed_pwa_upgrade_only():
+    pwa = b"def article():\n    return 'pwa'\n"
+    assert plan(NEW, OLD, NEW, pwa, pwa) == "update"
+    assert plan(OLD, OLD, NEW, pwa, pwa) == "update"
+    assert plan(pwa, OLD, NEW, pwa, pwa) == "already"
+    with pytest.raises(ValueError, match="not the reviewed"):
+        plan(NEW, OLD, NEW, b"unreviewed", pwa)

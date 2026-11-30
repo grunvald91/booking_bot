@@ -20,6 +20,8 @@ from scripts.deploy_studio_canonical_sso import verify_account_routes
 PATH = "web/api/routes/seo_pages.py"
 BEFORE = "24d47972f516a28f67342fbe27952fc699852979"
 AFTER = "aef2dffbdb4222587295c9564df716558f840a80"
+# Explicitly reviewed public PWA metadata change; no arbitrary future code accepted.
+PWA_AFTER = "edbe4467cd11a8902e3f2f6f52ad41a368932fb6"
 
 
 def ast_equal(left: bytes, right: bytes) -> bool:
@@ -29,12 +31,14 @@ def ast_equal(left: bytes, right: bytes) -> bool:
         return False
 
 
-def plan(current: bytes, baseline: bytes, reviewed: bytes, candidate: bytes) -> str:
+def plan(current: bytes, baseline: bytes, reviewed: bytes, candidate: bytes,
+         pwa_reviewed: bytes | None = None) -> str:
     if current == candidate:
         return "already"
-    if candidate != reviewed:
+    approved = (reviewed,) if pwa_reviewed is None else (reviewed, pwa_reviewed)
+    if candidate not in approved:
         raise ValueError("SEO candidate is not the reviewed historical change")
-    if ast_equal(current, reviewed) or ast_equal(current, baseline):
+    if ast_equal(current, baseline) or any(ast_equal(current, version) for version in approved):
         return "update"
     raise ValueError("Unrecognized live SEO code; refusing to overwrite")
 
@@ -69,10 +73,11 @@ def release() -> None:
             print("STUDIO_SEO_PREREQUISITE=ALREADY_ACTIVE")
             return
         baseline, reviewed = blob(repo, BEFORE), blob(repo, AFTER)
+        pwa_reviewed = blob(repo, PWA_AFTER)
         print("seo_current_sha256=" + hashlib.sha256(current).hexdigest(),
               "seo_baseline_sha256=" + hashlib.sha256(baseline).hexdigest(),
               "seo_reviewed_sha256=" + hashlib.sha256(reviewed).hexdigest(), flush=True)
-        if plan(current, baseline, reviewed, candidate) != "update":
+        if plan(current, baseline, reviewed, candidate, pwa_reviewed) != "update":
             raise RuntimeError("Unexpected SEO rollout decision")
         if os.environ.get("APPLY", "false").lower() != "true":
             print("STUDIO_SEO_PREREQUISITE=PREFLIGHT_OK")
