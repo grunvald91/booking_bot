@@ -1,0 +1,3 @@
+# Canonical onboarding submit gateway
+
+PR #216 production probe returned 404 on servgo.ru. Existing Aiohttp handler is registered at /api/landing/connect-request on port 8080. Introduce only the canonical POST onboarding=submit transport; no reviewer endpoint, credentials, unrelated landing operations or arbitrary proxy. Validate the existing upstream using an empty JSON submission that must fail consent validation; no real user data. The production-only job on main uses the existing pinned SSH helper, checks configuration anchor and upstream, backs up, validates nginx, reloads and rolls back if smoke fails. If actual configuration differs, fail safely, inspect manually. Merge and confirm gateway before PR #216. No change to Telegram SMENA.
