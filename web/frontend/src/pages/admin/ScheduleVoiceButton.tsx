@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
 import { api } from '../../api/client'
+import { ScheduleDispatchCard } from './ScheduleDispatchCard'
 
 type Phase = 'idle' | 'permission' | 'recording' | 'processing' | 'result' | 'error'
 type Capture = {
@@ -41,16 +42,18 @@ function discard(capture: Capture) {
 
 // The parent keys this component by the selected company/date/master and
 // connectivity. No recording or late result can survive a context switch.
-export function ScheduleVoiceButton({ businessId, date, employeeId, online, onManual }: {
+export function ScheduleVoiceButton({ businessId, date, employeeId, online, onManual, onRefresh }: {
   businessId: number
   date: string | null
   employeeId: number | null
   online: boolean
   onManual: () => void
+  onRefresh: () => void
 }) {
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
+  const [epoch, setEpoch] = useState(0)
   const [elapsed, setElapsed] = useState(0)
   const [levels, setLevels] = useState(emptyLevels)
   const [held, setHeld] = useState(false)
@@ -72,6 +75,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     setHeld(false)
     setPhase('idle')
     setText('')
+    setEpoch(0)
     setElapsed(0)
     setLevels(emptyLevels())
   }
@@ -173,6 +177,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
             setPhase('error')
           } else {
             setText(result.text)
+            setEpoch(value => value + 1)
             setPhase('result')
           }
         } catch {
@@ -286,14 +291,16 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         {phase === 'result' && <>
           <label className="sched-voice-label" htmlFor="schedule-voice-text">Исправить текст</label>
           <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} onChange={event => setText(event.target.value)} rows={4} maxLength={8000} />
-          <p>Запись клиента ещё не создана. Подготовка карточки из команды подключается отдельно.</p>
+          <p className="sched-voice-caption">Проверьте распознанный текст и параметры до подтверждения.</p>
         </>}
+        {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
+          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} />}
         {phase === 'error' && <p role="alert">{text}</p>}
         <div className="sched-voice-actions">
           {held ? <><span><ArrowLeft size={17} /> Сдвиньте влево — отмена</span><span className="sched-voice-held-icon"><Mic size={28} /></span></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--primary" type="button" onClick={() => { cancel(); onManual() }}>Записать вручную</button>}
+              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { cancel(); onManual() }}>Записать вручную</button>}
               <button className="ds-btn ds-btn--ghost" type="button" onClick={cancel}>Отмена</button>
             </>}
         </div>
