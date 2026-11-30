@@ -81,7 +81,8 @@
 
 .sched-hit { position: absolute; left: 0; right: 0; z-index: 3; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .sched-hit:focus-visible { outline: 2px solid var(--s-accent); outline-offset: -2px; border-radius: 5px; }
-.sched-hit:active + .sched-block, .sched-hit:hover { background: rgba(255, 255, 255, 0.08); }
+.sched-hit:active + .sched-block { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) and (pointer: fine) { .sched-hit:hover { background: rgba(255, 255, 255, 0.08); } }
 
 .sched-drop { position: absolute; left: 1px; right: 1px; z-index: 5; pointer-events: none; border-radius: 8px; display: grid; place-items: center; font-size: 10px; color: var(--s-text); background: var(--s-surface-2); background: color-mix(in srgb, var(--master) 23%, var(--s-surface)); outline: 2px dashed var(--master); outline-offset: -2px; }
 .sched-ghost { position: fixed; z-index: 95; pointer-events: none; min-width: 130px; max-width: 180px; padding: 9px 12px; border-radius: 13px; color: #fff; font-size: 11px; line-height: 1.35; opacity: 0.94; transform: translate(12px, 12px); background: var(--master); background: linear-gradient(115deg, var(--master), color-mix(in srgb, var(--master) 78%, #192638)); box-shadow: 0 8px 25px rgba(20, 46, 72, 0.4); }
@@ -322,3 +323,28 @@
 
 /* A non-modal outage notice must not cover the active voice/booking sheet. */
 body:has(.sched-voice-overlay) .admin-payment-outage { visibility: hidden; }
+
+
+/* Gestures: linear hold, direct transform tracking, accessible controls. */
+.sched-hold-progress { position: absolute; inset: auto 17px 7px; height: 3px; border-radius: 2px; background: white; transform: scaleX(0); transform-origin: left center; pointer-events: none; }
+.sched-voice-held-icon { transition: none; will-change: transform; }
+.sched-cancel-hint { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sched-cancel-armed { display: none; }
+.sched-cancel-hint[data-armed] { color: #f87171 !important; }
+.sched-cancel-hint[data-armed] .sched-cancel-default { display: none; }
+.sched-cancel-hint[data-armed] .sched-cancel-armed { display: inline; }
+.sched-voice-sheet { padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); scroll-padding-bottom: 24px; }
+.sched-voice-sheet:focus { outline: none; }
+.sched-screen :is(button,input,textarea,select,summary,[tabindex="0"]):focus-visible { outline: 2px solid var(--s-accent); outline-offset: 3px; }
+.sched-voice-hint, .sched-dispatch-chips button, .sched-voice-sheet .ds-icon-btn { min-height: 44px; }
+.sched-voice-sheet .ds-icon-btn { min-width: 44px; }
+.sched-voice-actions, .sched-dispatch-confirm > div { flex-wrap: wrap; }
+.sched-voice-transcript { min-width: 0; box-sizing: border-box; }
+.sched-dispatch-followup .ds-input { min-width: 0; min-height: 44px; }
+@media (pointer: coarse) {
+  .sched-header .ds-icon-btn, .sched-mini, .sched-stepper button, .sched-dock .ds-seg button { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sched-screen .sched-fab, .sched-voice-sheet, .sched-voice-held-icon { transition: none; }
+  .sched-dispatch-progress svg { animation: none; }
+}
