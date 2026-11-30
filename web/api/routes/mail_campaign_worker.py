@@ -14,6 +14,7 @@ from .mail_campaign_store import (
     HEARTBEAT_KEY, audit, automation_enabled, initialize, put_setting,
 )
 from .owner_mail import db_open
+from .mail_company_search import recover_plan_jobs, run_plan_one
 
 
 def recover_stalled(*, worker_restart: bool = False) -> int:
@@ -63,10 +64,18 @@ async def loop() -> None:
         except BlockingIOError:
             raise SystemExit("ServGo Mail worker already running")
         recover_stalled(worker_restart=True)
+        recover_plan_jobs()
+        plan_task = None
         last_check = 0.0
         while True:
             did_work = False
             try:
+                # A slow planning model must not hold up the campaign worker.
+                if plan_task is None or plan_task.done():
+                    if plan_task is not None:
+                        finished, plan_task = plan_task, None
+                        finished.result()
+                    plan_task = asyncio.create_task(run_plan_one())
                 did_work = await tick()
             except Exception:
                 # Keep the worker alive; never dump mailbox data or credentials.
