@@ -1,0 +1,60 @@
+name: ServGo onboarding gateway
+on:
+  pull_request:
+    paths:
+      - 'scripts/ops/servgo_onboarding_nginx_release.py'
+      - 'tests/test_servgo_onboarding_nginx_release.py'
+      - '.github/workflows/servgo-onboarding-gateway.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/ops/servgo_onboarding_nginx_release.py'
+      - '.github/workflows/servgo-onboarding-gateway.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_servgo_onboarding_nginx_release.py
+      - name: Validate snippet with nginx parser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx
+          python - <<'PY'
+          from scripts.ops.servgo_onboarding_nginx_release import SNIPPET
+          from pathlib import Path
+          Path('/tmp/onboarding-nginx.conf').write_text('events {}\nhttp { server { listen 127.0.0.1:18080;\n' + SNIPPET + '\n} }')
+          PY
+          sudo nginx -t -c /tmp/onboarding-nginx.conf
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    env:
+      SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'paramiko==3.5.1'
+      - name: Apply exact nginx location with backup and rollback
+        run: |
+          python - <<'PY'
+          import base64, os, shlex
+          from pathlib import Path
+          from scripts.deploy_business_creation_and_reminders import connect, run
+          source = base64.b64encode(Path('scripts/ops/servgo_onboarding_nginx_release.py').read_bytes()).decode('ascii')
+          client = connect(os.environ['SERVGO_PASSWORD'])
+          try:
+              result = run(client, 'printf %s ' + shlex.quote(source) + ' | base64 -d | python3 - apply', timeout=150)
+              assert 'ONBOARDING_GATEWAY=DEPLOYED' in result or 'ONBOARDING_GATEWAY=ALREADY_ACTIVE' in result
+              print(result)
+          finally:
+              client.close()
+          PY
