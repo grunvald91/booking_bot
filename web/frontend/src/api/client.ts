@@ -683,13 +683,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     res = await fetch(`${API}${path}`, {
       ...options,
       headers: {
-        'Content-Type': 'application/json',
+        ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
         ...options?.headers,
       },
     });
   } catch (error) {
+    if (options?.signal?.aborted) throw error;
     window.dispatchEvent(new Event('servgo-api-offline'))
     // Only a transport failure can fall back to saved data: never HTTP 401/403.
     if (offlineReadable && token) {
@@ -733,6 +734,16 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  adminVoiceCapability: (businessId: number, signal?: AbortSignal) =>
+    request<{ configured: boolean; max_duration_ms: number }>(`/admin/schedule/voice/capability?business_id=${businessId}`, { cache: 'no-store', signal }),
+  adminVoiceDictate: (businessId: number, audio: Blob, durationMs: number, date: string | null, employeeId: number | null, signal: AbortSignal) => {
+    const form = new FormData()
+    form.append('audio', audio, 'voice')
+    form.append('duration_ms', String(durationMs))
+    if (date) form.append('selected_date', date)
+    if (employeeId !== null) form.append('employee_id', String(employeeId))
+    return request<{ text: string; empty: boolean }>(`/admin/schedule/voice/dictate?business_id=${businessId}`, { method: 'POST', body: form, signal, cache: 'no-store' })
+  },
   emailCapabilities: () => request<{ available: boolean }>('/auth/email/capabilities'),
   vkCapabilities: () => request<{ available: boolean }>('/auth/vk/capabilities'),
   vkAccount: () => request<{ available: boolean; linked: boolean; name: string | null }>('/auth/vk/account'),
