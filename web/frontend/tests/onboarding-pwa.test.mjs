@@ -29,3 +29,17 @@ test('unreviewed template storage additions and missing markers fail the build',
   assert.throws(()=>buildOnboardingPwa(original.replace('const KEY=','const OTHER=')))
   assert.throws(()=>buildOnboardingPwa(original.replace('</body>','<script>sessionStorage.setItem("x","y")</script></body>')))
 })
+
+test('gesture and keyboard accessibility guardrails are present',()=>{
+  const page=buildOnboardingPwa(original)
+  assert.match(page,/prefers-reduced-motion:reduce/)
+  assert.match(page,/pointer:coarse/)
+  assert.match(page,/beforeunload/)
+  assert.match(page,/aria-live','polite'/)
+  const sheet=readFileSync(new URL('src/components/CreateBusinessSheet.tsx',root),'utf8')
+  assert.match(sheet,/dialog\.showModal\(\)/)
+  assert.match(sheet,/onCancel=/)
+  assert.match(sheet,/submitLock\.current/)
+  assert.doesNotMatch(sheet,/ds-sheet-grip/)
+  assert.match(sheet,/pan-y pinch-zoom/)
+})

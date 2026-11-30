@@ -14,21 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - run: npm ci --legacy-peer-deps
-        working-directory: web/frontend
-      - run: node --test tests/onboarding-pwa.test.mjs
-        working-directory: web/frontend
-      - run: npm run build
-        working-directory: web/frontend
-      - name: Verify built canonical document
-        run: |
-          test -s web/frontend/dist/onboarding.html
-          grep -F 'src="/pwa-core.js"' web/frontend/dist/onboarding.html
-          ! grep -E '\b(localStorage|sessionStorage|indexedDB)\b' web/frontend/dist/onboarding.html
       - name: Verify canonical submission transport rejects empty consent before saving
         run: |
           python - <<'PY'

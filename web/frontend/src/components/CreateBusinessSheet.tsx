@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react'
 import { api } from '../api/client'
 import { errorMessage } from '../authUtils'
@@ -23,6 +23,8 @@ const BUSINESS_TYPES: { value: string; label: string }[] = [
  * Поля и правила те же, что при создании бизнеса в боте.
  */
 export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const submitLock = useRef(false)
   const [name, setName] = useState('')
   const [type, setType] = useState('')
   const [address, setAddress] = useState('')
@@ -30,11 +32,25 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    dialog.showModal()
+    return () => { if (dialog.open) dialog.close() }
+  }, [])
+
+  const canLeave = () => !submitLock.current && (
+    !(name.trim() || type || address.trim() || phone.trim()) ||
+    window.confirm('Закрыть форму? Введённые данные не будут сохранены.')
+  )
+  const requestClose = () => { if (canLeave()) onClose() }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (busy) return
+    if (submitLock.current) return
     if (!name.trim()) { setError('Введите название бизнеса'); return }
     if (!type) { setError('Выберите тип бизнеса'); return }
+    submitLock.current = true
     setBusy(true)
     setError('')
     try {
@@ -49,25 +65,26 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
       window.location.assign('/admin/settings')
     } catch (err) {
       setError(errorMessage(err))
+      submitLock.current = false
       setBusy(false)
     }
   }
 
   return (
-    <div className="ds-sheet-ov" onClick={onClose}>
-      <form className="ds-sheet" role="dialog" aria-label="Новый бизнес" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <div className="ds-sheet-grip" />
+    <dialog ref={dialogRef} aria-labelledby="create-business-title" className="ds-sheet-ov" style={{ position: 'fixed', inset: 0, width: '100%', maxWidth: 'none', height: '100%', maxHeight: 'none', margin: 0, padding: 0, border: 0, background: 'transparent' }} onCancel={e => { e.preventDefault(); requestClose() }}>
+      <form className="ds-sheet" style={{ maxHeight: 'calc(100dvh - env(safe-area-inset-top, 0px))', overscrollBehavior: 'contain', touchAction: 'pan-y pinch-zoom' }} onSubmit={submit}>
+
         <div className="ds-sheet-head">
           <div>
-            <h3>Новый бизнес</h3>
+            <h3 id="create-business-title">Новый бизнес</h3>
             <p>Часы работы и шаг записи подставятся по типу — потом их можно поменять в настройках.</p>
           </div>
-          <button type="button" className="ds-icon-btn" onClick={onClose} aria-label="Закрыть"><X size={18} /></button>
+          <button type="button" className="ds-icon-btn" onClick={requestClose} disabled={busy} style={{ minWidth: 44, minHeight: 44 }} aria-label="Закрыть"><X size={18} /></button>
         </div>
 
         <div className="ds-field">
           <label htmlFor="new-biz-name">Название</label>
-          <input id="new-biz-name" className="ds-input" value={name} maxLength={255}
+          <input id="new-biz-name" className="ds-input" autoFocus value={name} maxLength={255}
             onChange={(e) => setName(e.target.value)} placeholder="Например, Шиномонтаж на Мира" />
         </div>
 
@@ -77,7 +94,7 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
             {BUSINESS_TYPES.map((t) => (
               <button key={t.value} type="button"
                 className={type === t.value ? 'ds-btn ds-btn--on choice-accent selected' : 'ds-btn'}
-                aria-pressed={type === t.value} onClick={() => setType(t.value)}>
+                aria-pressed={type === t.value} style={{ minHeight: 44 }} disabled={busy} onClick={() => setType(t.value)}>
                 {t.label}
               </button>
             ))}
@@ -96,7 +113,7 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
             onChange={(e) => setPhone(e.target.value)} placeholder="+7XXXXXXXXXX" />
         </div>
 
-        <a href="/onboarding.html" className="ds-btn" style={{ display: 'block', textAlign: 'center' }}>Нужна помощь с подключением? Заполнить анкету</a>
+        <a href="/onboarding.html" className="ds-btn" aria-disabled={busy} onClick={event => { if (!canLeave()) event.preventDefault() }} style={{ display: 'block', textAlign: 'center', minHeight: 44 }}>Нужна помощь с подключением? Заполнить анкету</a>
 
         {error && <p role="alert" style={{ color: 'var(--s-danger)', fontSize: 13, margin: '0 0 10px' }}>{error}</p>}
 
@@ -104,6 +121,6 @@ export function CreateBusinessSheet({ onClose }: { onClose: () => void }) {
           {busy ? 'Создаём…' : 'Создать бизнес'}
         </button>
       </form>
-    </div>
+    </dialog>
   )
 }
