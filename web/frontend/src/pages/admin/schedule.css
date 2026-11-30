@@ -290,7 +290,7 @@
 @media (min-width: 820px) { .sched-voice-overlay { align-items: center; padding: 24px; } .sched-voice-sheet { border-radius: 24px; padding: 24px; } }
 @media (prefers-reduced-motion: reduce) { .sched-voice-meter span { transition: none; } }
 
-.sched-floating:has(.sched-voice-overlay) { z-index: 81; }
+.sched-floating:has(.sched-voice-overlay:not([hidden])) { z-index: 81; }
 
 
 /* Booking card uses the same server-issued confirmation/choice blocks as Studio. */
@@ -322,7 +322,7 @@
 .sched-voice-caption { font-size: 12px !important; color: var(--s-muted) !important; }
 
 /* A non-modal outage notice must not cover the active voice/booking sheet. */
-body:has(.sched-voice-overlay) .admin-payment-outage { visibility: hidden; }
+body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility: hidden; }
 
 
 /* Gestures: linear hold, direct transform tracking, accessible controls. */
@@ -348,3 +348,30 @@ body:has(.sched-voice-overlay) .admin-payment-outage { visibility: hidden; }
   .sched-screen .sched-fab, .sched-voice-sheet, .sched-voice-held-icon { transition: none; }
   .sched-dispatch-progress svg { animation: none; }
 }
+
+
+/* CSS-only sheet transitions: transform and opacity, no restart-on-interrupt keyframes.
+   Browsers without discrete display transitions keep the fully usable instant fallback. */
+.sched-voice-overlay[hidden] { display: none; opacity: 0; pointer-events: none; }
+.sched-voice-overlay { opacity: 1; }
+.sched-voice-sheet { transform: translateY(0); }
+@supports (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .sched-voice-overlay { transition: opacity 500ms cubic-bezier(.32,.72,0,1), display 500ms allow-discrete; }
+    .sched-voice-sheet { transition: transform 500ms cubic-bezier(.32,.72,0,1); }
+    .sched-voice-overlay[hidden] .sched-voice-sheet { transform: translateY(100%); }
+    @starting-style {
+      .sched-voice-overlay:not([hidden]) { opacity: 0; }
+      .sched-voice-overlay:not([hidden]) .sched-voice-sheet { transform: translateY(100%); }
+    }
+    @media (min-width: 820px) {
+      .sched-voice-overlay { transition-duration: 200ms; }
+      .sched-voice-sheet { transition: transform 200ms cubic-bezier(.165,.84,.44,1); }
+      .sched-voice-overlay[hidden] .sched-voice-sheet { transform: translateY(16px); }
+      @starting-style { .sched-voice-overlay:not([hidden]) .sched-voice-sheet { transform: translateY(16px); } }
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) { .sched-hold-progress { transition: none !important; } }
+.sched-voice-hint { bottom: 86px; }
+.sched-ghost { will-change: transform; }
