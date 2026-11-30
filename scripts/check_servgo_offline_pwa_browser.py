@@ -115,6 +115,91 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
+def check_admin_voice(p, url):
+    """Real browser gesture and MediaRecorder; no external STT or booking writes."""
+    browser = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+    try:
+        for width, height in ((390, 844), (1280, 900)):
+            context = browser.new_context(viewport={"width": width, "height": height},
+                                          permissions=["microphone"], service_workers="block")
+            context.add_cookies([{"name": "sg_shared", "value": "ok", "url": url}])
+            page = context.new_page()
+            page.add_init_script("""
+              localStorage.setItem('token','owner-fixture-token');
+              localStorage.setItem('userRole','owner');
+              localStorage.setItem('userName','Тестовый владелец');
+              localStorage.setItem('adminBusinessId','1');
+            """)
+            errors = []
+            uploads = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+            def api(route):
+                request = route.request
+                path = request.url.split("?", 1)[0].split("/api/", 1)[1]
+                if path == "admin/businesses":
+                    route.fulfill(json=[{"id": 1, "name": "Салон", "business_type": "salon", "is_active": True}])
+                elif path == "admin/businesses/1/services":
+                    route.fulfill(json=BUSINESS_DETAIL["services"])
+                elif path == "admin/businesses/1/employees":
+                    route.fulfill(json=BUSINESS_DETAIL["employees"])
+                elif path == "admin/bookings" and request.method == "GET":
+                    route.fulfill(json=[])
+                elif path == "admin/schedule/voice/capability":
+                    route.fulfill(json={"configured": True, "max_duration_ms": 60000})
+                elif path == "admin/schedule/voice/dictate":
+                    uploads.append((request.headers, request.post_data_buffer or b""))
+                    route.fulfill(json={"text": "Запиши на массаж завтра", "empty": False})
+                else:
+                    route.fallback()
+
+            page.route("**/api/**", api)
+            page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
+            plus = page.get_by_role("button", name="Записать клиента", exact=True)
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            plus.click()
+            page.get_by_role("dialog", name="Новая запись").wait_for()
+            page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
+            assert not uploads
+
+            def hold():
+                box = plus.bounding_box()
+                assert box, "Missing plus button"
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(600)
+                return x, y
+
+            x, y = hold()
+            page.mouse.move(x - 100, y, steps=4)
+            page.mouse.up()
+            page.locator(".sched-voice-overlay").wait_for(state="hidden")
+            assert not uploads, "Cancelled audio was uploaded"
+
+            hold()
+            page.mouse.up()
+            transcript = page.locator("#schedule-voice-text")
+            transcript.wait_for(timeout=10000)
+            assert transcript.input_value() == "Запиши на массаж завтра"
+            assert len(uploads) == 1
+            headers, body = uploads[0]
+            assert headers["content-type"].startswith("multipart/form-data; boundary=")
+            assert headers["authorization"] == "Bearer owner-fixture-token"
+            assert b'name="audio"' in body and b'name="selected_date"' in body
+            assert b'name="duration_ms"' in body
+            assert not errors, errors
+            transcript.fill("Запиши на массаж послезавтра")
+            assert transcript.input_value() == "Запиши на массаж послезавтра"
+            page.get_by_role("region", name="Голосовой ввод").get_by_role("button", name="Отмена").click()
+            assert len(uploads) == 1
+            context.close()
+            print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
+    finally:
+        browser.close()
+
+
 def main():
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -282,6 +367,7 @@ def main():
             booking_page.wait_for_url(url + "/business/1?seo_ref=source.signature", timeout=10000)
             print("PWA_BROWSER_BOOKING_REENTRY_AND_SEO_REF_OK", flush=True)
             client.close()
+            check_admin_voice(p, url)
             browser.close()
     finally:
         server.shutdown()
