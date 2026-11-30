@@ -115,7 +115,7 @@ function PendingPayments() {
   return createPortal(<>
     <div role="status" style={hasFreshAttention
       ? { position: 'fixed', top: 0, left: 0, right: 0, zIndex: 10000, background: '#9a3412', color: 'white', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }
-      : { position: 'fixed', right: 12, bottom: 76, zIndex: 1000, maxWidth: 'min(340px, calc(100vw - 24px))', background: '#9a3412', color: 'white', padding: '10px 14px', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      : { position: 'fixed', ...(pathname === '/admin/schedule' ? { left: 12, right: 'auto', maxWidth: 'min(280px, calc(100vw - 108px))' } : { right: 12, maxWidth: 'min(340px, calc(100vw - 24px))' }), bottom: 76, zIndex: 1000, background: '#9a3412', color: 'white', padding: '10px 14px', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <strong>{hasFreshAttention ? `Предоплаты на проверке: ${attention?.count}` : 'Проверка предоплат недоступна'}</strong>
       {hasFreshAttention
         ? <>
