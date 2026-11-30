@@ -11,7 +11,7 @@ function isConfirmation(block: ScheduleDispatchBlock): block is Confirm {
 
 // Render the existing dispatcher block contract in BookingBot's React layout.
 // No client-side slot matching, booking executor or model-generated HTML.
-export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh }: {
+export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh, onLock }: {
   businessId: number
   date: string | null
   employeeId: number | null
@@ -20,6 +20,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   visible: boolean
   onVoice: () => void
   onRefresh: () => void
+  onLock: (locked: boolean) => void
 }) {
   const sessionId = useRef<string | null>(null)
   if (sessionId.current === null) sessionId.current = crypto.randomUUID()
@@ -27,6 +28,8 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [followup, setFollowup] = useState('')
+  const followupInput = useRef<HTMLInputElement>(null)
+  const blockedConfirm = useRef<string | null>(null)
   const [uncertain, setUncertain] = useState(false)
   const request = useRef<AbortController | null>(null)
   const voiceTurn = useRef<{ epoch: number; key: string } | null>(null)
@@ -40,7 +43,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     request.current = controller
     setBusy(true)
     setError('')
-    if (operation === 'confirm') setUncertain(true)
+    if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); onLock(true); setUncertain(true) }
     try {
       const result = await api.adminScheduleDispatch(businessId, operation, surface, values, controller.signal)
       if (controller.signal.aborted) return
@@ -52,7 +55,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const prev = replies[replies.length - 2]
       setMessages(operation === 'state' ? [prev, last].filter((m): m is ScheduleDispatchMessage => !!m) : replies)
       if (operation === 'confirm' || recover) {
+        // A state read is not proof of an executed booking. Keep approval disabled
+        // after an ambiguous commit; use the authoritative receipt or manual review.
         setUncertain(false)
+        onLock(false)
         onRefresh()
       }
       setFollowup('')
@@ -64,6 +70,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         : 'Не удалось получить ответ диспетчера. Попробуйте уточнить команду.')
       if (operation === 'confirm' || recover) {
         setUncertain(true)
+        onLock(false)
         onRefresh()
       }
     } finally {
@@ -101,11 +108,12 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   // A state fetch after an unacknowledged commit must not permit clicking a
   // previously pending card. The server state is the source of truth.
   const blocks = latest?.blocks ?? []
-  const pending = currentCard?.state === 'pending' && !uncertain
+  const pending = currentCard?.state === 'pending' && !uncertain && currentCard.confirmation_id !== blockedConfirm.current
   const editableFields = /^(Услуга|Мастер|Дата и время \(Москва\)|Дата и время|Новая услуга|Новое время)$/
   const edit = (field: string) => {
     setFollowup(field.includes('Дата') || field.includes('время') ? 'Измени дату и время на ' :
       field.includes('слугу') ? 'Измени услугу на ' : 'Измени мастера на ')
+    followupInput.current?.focus()
   }
   const confirm = (accept: boolean) => {
     if (!currentCard || !pending || busy) return
@@ -156,7 +164,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         {block.options.map(option => <button key={option} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain}
           onClick={() => sendText(option)}>{option}</button>)}
       </div>
-      if (block.type === 'table') return <div key={index} className="sched-dispatch-table"><table>
+      if (block.type === 'table') return <div key={index} className="sched-dispatch-table" tabIndex={0} role="region" aria-label="Варианты записи"><table>
         <thead><tr>{block.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead>
         <tbody>{block.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
       </table></div>
@@ -169,7 +177,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       </div>)}
     <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
       <label htmlFor="schedule-dispatch-followup">Уточнить или изменить</label>
-      <input id="schedule-dispatch-followup" className="ds-input" value={followup} maxLength={8000}
+      <input ref={followupInput} id="schedule-dispatch-followup" className="ds-input" value={followup} maxLength={8000}
         disabled={busy || uncertain} onChange={event => setFollowup(event.target.value)} />
       <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || !followup.trim()}>Отправить</button>
     </form>
