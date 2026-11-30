@@ -1,0 +1,23 @@
+name: Mail Reacher preflight
+on:
+  pull_request:
+    paths:
+      - 'web/api/routes/mail_email_verification.py'
+      - 'tests/test_mail_email_verification.py'
+      - '.github/workflows/mail-reacher-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install httpx pytest
+      - run: python -m py_compile web/api/routes/mail_email_verification.py
+      - run: python -m pytest -q tests/test_mail_email_verification.py
