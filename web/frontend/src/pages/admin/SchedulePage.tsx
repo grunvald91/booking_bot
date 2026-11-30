@@ -27,6 +27,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { useConnectivity } from '../../utils/useConnectivity'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
+import { ScheduleVoiceButton } from './ScheduleVoiceButton'
 import './schedule.css'
 
 // ── Constants ──
@@ -1245,15 +1246,16 @@ export function SchedulePage() {
             <button className="sched-zoom-reset" onClick={() => setHourPx(DEFAULT_HOUR_PX)} aria-label="Вернуть масштаб 100%" title="Сбросить масштаб"><RotateCcw size={18} /></button>
           )}
           {businessId && (
-            <button className="sched-fab" disabled={!online} title={online ? 'Записать клиента' : 'Изменения доступны только при подключении'} onClick={() => {
-              // Сегодня — сразу подставляем ближайшее время от текущей минуты (округляем вверх до 5 минут).
-              const date = viewMode === 'week' ? new Date() : dayDate
-              const isToday = formatDateISO(date) === todayISO
-              const rounded = Math.ceil(nowMin / 5) * 5
-              setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
-            }} aria-label="Записать клиента">
-              <Plus size={28} />
-            </button>
+            <ScheduleVoiceButton
+              key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
+              businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
+              employeeId={selectedEmployeeId} online={online} onManual={() => {
+                const date = viewMode === 'week' ? new Date() : dayDate
+                const isToday = formatDateISO(date) === todayISO
+                const rounded = Math.ceil(nowMin / 5) * 5
+                setManual({ date, time: isToday ? minToTime(Math.min(rounded, 23 * 60 + 55)) : undefined, employeeId: selectedEmployeeId })
+              }}
+            />
           )}
         </div>
 
