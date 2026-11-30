@@ -635,7 +635,7 @@ def test_auto_plan_uses_profile_and_bounded_sources_without_start(env, monkeypat
         return {"city": "Сочи", "queries": [{"query": q, "why": "гости"} for q in
                                            ["отели", "фитнес клубы", "турфирмы", "офисы"]]}
     monkeypatch.setattr(search, "hub", fake_hub)
-    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(company_id=BRIEF["id"], want=8), None))
+    plan = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput(company_id=BRIEF["id"], want=8)))
     assert plan["status"] == "ready" and plan["city_source"] == "profile"
     assert [s["provider"] for s in plan["steps"]] == ["yandex", "exa", "2gis"]
     assert [s["want"] for s in plan["steps"]] == [3, 3, 2]
@@ -651,12 +651,12 @@ def test_auto_plan_does_not_invent_city_and_respects_overrides(env, monkeypatch)
     async def fake_hub(prompt):
         return {"city": "Лондон", "queries": [{"query": "салоны", "why": "запись"}]}
     monkeypatch.setattr(search, "hub", fake_hub)
-    missing = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(), None))
+    missing = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput()))
     assert missing["needs"] == ["city"] and missing["steps"] == []
-    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="барбершопы", want=2), None))
+    plan = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="барбершопы", want=2)))
     assert plan["city_source"] == "user"
     assert plan["steps"] == [{"niche": "барбершопы", "city": "Сочи", "provider": "2gis", "want": 2, "why": "Уточнение пользователя"}]
-    unavailable = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa"), None))
+    unavailable = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput(city="Сочи", provider="exa")))
     assert unavailable["status"] == "provider_unavailable" and unavailable["steps"] == []
     assert not env.asked
 
@@ -671,7 +671,7 @@ def test_central_plan_reads_only_exact_servgo_profile(env, monkeypatch):
         assert "Сочи" in prompt
         return {"city":"Сочи", "queries":[{"query":"салоны","why":"запись"}]}
     monkeypatch.setattr(search, "hub", fake_hub)
-    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(), None))
+    plan = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput()))
     assert plan["status"] == "ready" and plan["city_source"] == "profile"
     assert asyncio.run(search.company_brief("")) == profile
 
@@ -681,9 +681,9 @@ def test_auto_plan_explicit_target_survives_unavailable_model(env, monkeypatch):
     async def offline(prompt):
         raise search.HTTPException(503, "unavailable")
     monkeypatch.setattr(search, "hub", offline)
-    plan = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="салоны"), None))
+    plan = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput(city="Сочи", niche="салоны")))
     assert plan["status"] == "ready"
-    missing = asyncio.run(search.auto_search_plan(search.AutoSearchPlanInput(city="Сочи"), None))
+    missing = asyncio.run(search._auto_search_plan(search.AutoSearchPlanInput(city="Сочи")))
     assert missing["status"] == "model_unavailable" and not missing["steps"]
 
 
@@ -709,3 +709,96 @@ def test_sender_with_wrong_profile_cannot_generate_draft(env, monkeypatch):
     assert asyncio.run(research.prepare_one())
     with owner_mail.db_open() as db:
         assert db.execute("SELECT status FROM campaign_recipient WHERE campaign_id=?", (cid,)).fetchone()["status"] == "draft_error"
+
+
+def test_plan_queue_idempotency_scope_and_restart(env, monkeypatch):
+    from types import SimpleNamespace
+    plan_id = "a" * 32
+    data = search.AutoSearchPlanInput(city="Сочи", provider="exa", want=1)
+    first = search.enqueue_plan(data, 7, plan_id)
+    assert first["status"] == "queued" and first["starts_search"] is False
+    assert search.enqueue_plan(data, 7, plan_id) == first
+    with pytest.raises(search.HTTPException) as exc:
+        search.get_plan(plan_id, 8)
+    assert exc.value.status_code == 404
+    with pytest.raises(search.HTTPException) as exc:
+        search.enqueue_plan(search.AutoSearchPlanInput(city="Москва"), 7, plan_id)
+    assert exc.value.status_code == 409
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET status='running' WHERE id=?", (plan_id,))
+    search.recover_plan_jobs()
+    assert search.get_plan(plan_id, 7)["status"] == "queued"
+
+    class Session:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def get(self, cls, uid):
+            return SimpleNamespace(id=uid, telegram_id=0)
+
+    monkeypatch.setattr(search, "async_session", Session)
+    monkeypatch.setattr(search, "owner", lambda user: user.id == 7)
+    async def unavailable(*args, **kwargs):
+        raise search.PlanDeferred(search.time.time() + 300, "model_unavailable")
+    monkeypatch.setattr(search, "_auto_search_plan", unavailable)
+    assert asyncio.run(search.run_plan_one())
+    waiting = search.get_plan(plan_id, 7)
+    assert waiting["status"] == "waiting_model" and waiting["next_attempt"] > search.time.time()
+    assert not asyncio.run(search.run_plan_one())
+    search.recover_plan_jobs()
+    assert search.get_plan(plan_id, 7)["status"] == "waiting_model"
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET next_attempt=0 WHERE id=?", (plan_id,))
+    async def ready(*args, **kwargs):
+        return {"status": "ready", "starts_search": False, "steps": [], "want": 1}
+    monkeypatch.setattr(search, "_auto_search_plan", ready)
+    assert asyncio.run(search.run_plan_one())
+    assert search.get_plan(plan_id, 7)["status"] == "ready"
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT COUNT(*) FROM search_job").fetchone()[0] == 0
+
+
+def test_plan_model_retry_schedule_and_delayed_fallback(env, monkeypatch):
+    instant = [1000.0]
+    calls = []
+    async def chain():
+        return ["primary", "reserve"]
+    async def model(prompt, name):
+        calls.append(name)
+        if name == "primary":
+            raise httpx.ReadTimeout("offline")
+        return {"ok": True}
+    monkeypatch.setattr(search.mail_models, "team_models", chain)
+    monkeypatch.setattr(search.mail_models, "call_mail_model", model)
+
+    def deferred_at(value):
+        instant[0] = value
+        with pytest.raises(search.PlanDeferred) as exc:
+            asyncio.run(search._plan_generate("test", clock=lambda: instant[0]))
+        return exc.value.retry_at
+
+    assert deferred_at(1000) == 1300
+    assert deferred_at(1001) == 1300 and calls == ["primary"]
+    assert deferred_at(1300) == 1600
+    assert deferred_at(4600) == 5500
+    assert deferred_at(87399) == 87400
+    instant[0] = 87400
+    assert asyncio.run(search._plan_generate("test", clock=lambda: instant[0])) == {"ok": True}
+    assert calls[-2:] == ["primary", "reserve"]
+
+
+def test_model_response_error_never_unlocks_fallback(env, monkeypatch):
+    calls = []
+    async def chain():
+        return ["primary", "reserve"]
+    async def malformed(prompt, name):
+        calls.append(name)
+        raise ValueError("invalid JSON")
+    monkeypatch.setattr(search.mail_models, "team_models", chain)
+    monkeypatch.setattr(search.mail_models, "call_mail_model", malformed)
+    for now in (1000.0, 100000.0):
+        with pytest.raises(search.PlanDeferred) as exc:
+            asyncio.run(search._plan_generate("test", clock=lambda: now))
+        assert exc.value.reason == "model_response_invalid"
+    assert calls == ["primary", "primary"]
