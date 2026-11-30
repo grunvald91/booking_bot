@@ -4,9 +4,11 @@ on:
     paths:
       - 'scripts/servgo_mail_live_smoke_20261130.py'
       - '.github/workflows/servgo-mail-live-smoke-20261130.yml'
-  push:
+  workflow_run:
+    workflows: ["Release ServGo Studio Mail"]
+    types: [completed]
     branches: [main]
-    paths: ['.github/workflows/servgo-mail-live-smoke-20261130.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -14,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,8 +38,14 @@ jobs:
                   assert node.value not in {"approve", "launch", "send", "dispatch"}
           PY
   live:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
-    needs: validate
+    if: >-
+      ${{ (github.event_name == 'workflow_run' &&
+            github.event.workflow_run.conclusion == 'success' &&
+            github.event.workflow_run.event == 'push' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.head_repository.full_name == github.repository) ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+            github.actor == github.repository_owner) }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 25
@@ -44,11 +53,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+      - name: Scope to the reviewed smoke update
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ] || ! git diff --quiet HEAD^ HEAD -- scripts/servgo_mail_live_smoke_20261130.py; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.scope.outputs.run == 'true'
         with:
           python-version: '3.12'
-      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+      - if: steps.scope.outputs.run == 'true'
+        run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
       - name: Bounded live search and draft-only verification
+        if: steps.scope.outputs.run == 'true'
         env:
           SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
         run: python -m scripts.servgo_mail_live_smoke_20261130
