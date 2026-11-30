@@ -1,4 +1,4 @@
-name: Server 155 CPU-only PyTorch migration
+name: Server 155 verify CPU-only PyTorch migration
 
 on:
   push:
@@ -9,35 +9,27 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: server-155-cpu-pytorch-migration
-  cancel-in-progress: false
-
 jobs:
-  migrate:
+  audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 8
     env:
       SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
       SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
       SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
-      HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Switch isolated Concierge Python, then shared system Python
+      - name: Verify installed packages, services and disk space
         shell: bash
+        env:
+          HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
         run: |
           set -euo pipefail
           test -n "$SSHPASS"
-          work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
-          known_hosts="$work/known_hosts"
-          candidate="$work/key"
+          known_hosts=$(mktemp)
+          candidate=$(mktemp)
+          trap 'rm -f "$known_hosts" "$candidate"' EXIT
           ssh-keyscan -T 15 -p "$SERVER_PORT" -t ed25519,ecdsa,rsa "$SERVER_HOST" 2>/dev/null |
             while IFS= read -r line; do
               printf '%s\n' "$line" > "$candidate"
@@ -49,45 +41,57 @@ jobs:
             echo 'Production SSH host key mismatch' >&2
             exit 1
           fi
-          python -m py_compile scripts/ops/migrate_servgo_cpu_pytorch.py
-          for stage in concierge system; do
-            case "$stage" in
-              concierge) torch=2.11.0 ;;
-              system) torch=2.12.0 ;;
-            esac
-            mkdir "$work/$stage"
-            python -m pip download --only-binary=:all: --no-deps --no-cache-dir \
-              --index-url https://download.pytorch.org/whl/cpu \
-              --dest "$work/$stage" "torch==$torch+cpu"
-          done
-          remote=$(cat <<'REMOTE'
-          set -euo pipefail
-          before=$(df -B1 --output=avail / | tail -n 1)
-          work=$(mktemp -d /var/tmp/servgo-cpu-pytorch.XXXXXXXX)
-          cleanup() {
-            if [[ -e "$work/rollback-in-progress" ]]; then
-              echo "Rollback material preserved at $work" >&2
-            else
-              rm -rf -- "$work"
-            fi
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+            -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
+          set -eu
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from urllib.request import urlopen
+
+          probe = '''
+          from importlib.metadata import distributions
+          from pip._internal.locations import get_scheme
+          import json
+          env = {d.metadata["Name"].lower().replace("_", "-"): d.version
+                 for d in distributions(path=[get_scheme("torch").purelib]) if d.metadata.get("Name")}
+          cuda = [key for key in env if key.startswith("nvidia-") or
+                  key in {"cuda-bindings", "cuda-pathfinder", "cuda-toolkit", "triton"}]
+          print(json.dumps({"torch": env.get("torch"), "cuda_packages": len(cuda)}))
+          '''
+          environments = {
+              "concierge": ("/opt/sochi-concierge/venv/bin/python", "2.11.0+cpu"),
+              "system": ("/usr/bin/python3", "2.12.0+cpu"),
           }
-          trap cleanup EXIT
-          tar --extract --no-same-owner --no-same-permissions -f - -C "$work"
-          PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 python3 "$work/migrate_servgo_cpu_pytorch.py" "$work" "$MIGRATION_STAGE"
-          if [[ -e "$work/rollback-in-progress" ]]; then exit 1; fi
-          cleanup
-          trap - EXIT
-          after=$(df -B1 --output=avail / | tail -n 1)
-          echo "stage=$MIGRATION_STAGE available_before_bytes=$before available_after_bytes=$after delta_bytes=$((after - before))"
+          for label, (binary, version) in environments.items():
+              raw = subprocess.check_output([binary, "-I", "-B", "-c", probe], text=True, timeout=30)
+              result = json.loads(raw)
+              print(f"environment={label} torch={result['torch']} cuda_packages={result['cuda_packages']}")
+              if result != {"torch": version, "cuda_packages": 0}:
+                  raise RuntimeError("Unexpected environment package inventory")
+          services = ("sochi-concierge.service", "sochi-concierge-web.service",
+                      "sochi-weekly-plan.timer", "booking-bot.service", "booking-web-api.service")
+          for unit in services:
+              status = subprocess.run(["systemctl", "is-active", unit],
+                                      capture_output=True, text=True, timeout=10).stdout.strip()
+              print(f"service={unit} state={status}")
+              if status != "active":
+                  raise RuntimeError(f"Service not active: {unit}")
+          for label, url in (("concierge", "http://127.0.0.1:8090/api/health"),
+                             ("growth", "http://127.0.0.1:8091/health")):
+              with urlopen(url, timeout=10) as response:
+                  print(f"http_health={label} status={response.status}")
+                  if response.status != 200:
+                      raise RuntimeError(f"Unexpected health status for {label}")
+          logs = subprocess.run(["journalctl", "--unit=sochi-concierge.service", "--since=2026-11-30 19:49:20 UTC",
+                                 "--no-pager", "--output=cat"], capture_output=True, text=True, timeout=15)
+          startup = sum("Application started" in line for line in logs.stdout.splitlines())
+          polling = sum(bool(re.search(r"getUpdates.*(?:200 OK|HTTP/[0-9.]+\"\s+200)", line))
+                        for line in logs.stdout.splitlines())
+          print(f"telegram_service_start_markers={startup} telegram_polling_http_200_markers={polling}")
+          print(f"available_bytes={os.statvfs('/').f_bavail * os.statvfs('/').f_frsize}")
+          PY
           df -h /
           REMOTE
-          )
-          for stage in concierge system; do
-            echo "===== $stage migration ====="
-            bundle="$work/$stage"
-            cp scripts/ops/migrate_servgo_cpu_pytorch.py "$bundle/"
-            tar -c -C "$bundle" -f - . |
-              sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
-                -o ConnectTimeout=20 -o ServerAliveInterval=20 -p "$SERVER_PORT" \
-                "$SERVER_USER@$SERVER_HOST" "MIGRATION_STAGE=$stage bash -c $(printf '%q' "$remote")"
-          done
