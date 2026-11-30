@@ -885,8 +885,8 @@ async def _auto_search_plan(data: AutoSearchPlanInput) -> dict:
         suggested = {"city": "", "queries": []}
     else:
         try:
-            suggested = await _suggest_for_brief(brief)
-        except HTTPException:
+            suggested = await asyncio.wait_for(_suggest_for_brief(brief), timeout=50)
+        except (HTTPException, asyncio.TimeoutError):
             return {"company": brief.get("name", ""), "city": data.city or "", "want": data.want,
                     "status": "model_unavailable", "steps": [], "needs": [], "starts_search": False}
     inferred_city = suggested["city"]
