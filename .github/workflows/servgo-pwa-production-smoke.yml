@@ -1,0 +1,19 @@
+name: ServGo PWA production smoke (read only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/ci/pwa_production_smoke.py'
+      - '.github/workflows/servgo-pwa-production-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test smoke logic without network
+        run: python3 scripts/ci/pwa_production_smoke.py --self-test
+      - name: Observe canonical public routes
+        run: python3 scripts/ci/pwa_production_smoke.py
