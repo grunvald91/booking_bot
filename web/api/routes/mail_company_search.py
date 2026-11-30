@@ -38,6 +38,7 @@ from .owner_mail import ADDRESS, db_open, hub, mail_owner, owner, research_publi
 from ..database import User, get_db, async_session
 from . import owner_mail as mail_models
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 router = APIRouter(prefix="/owner-mail/api/company-search", tags=["mail-company-search"])
 
@@ -893,9 +894,12 @@ def _grounded_plan_city(city: str, brief: dict) -> bool:
                for entry in entries)
 
 
-async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None) -> dict:
+async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None, trace=None) -> dict:
     """Prepare a bounded editable plan; no directory requests, jobs or sending."""
+    trace = trace if trace is not None else {}
+    trace["stage"] = "company_profile"
     brief = await company_brief(data.company_id)
+    trace["stage"] = "prepare_model_prompt"
     # Explicit complete targeting does not require a paid model call.
     if data.niche and data.city:
         suggested = {"city": "", "queries": []}
@@ -905,6 +909,7 @@ async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None) -> dict
         except HTTPException:
             return {"company": brief.get("name", ""), "city": data.city or "", "want": data.want,
                     "status": "model_unavailable", "steps": [], "needs": [], "starts_search": False}
+    trace["stage"] = "validate_model_plan"
     inferred_city = suggested["city"]
     city = data.city or (inferred_city if _grounded_plan_city(inferred_city, brief) else "")
     queries = ([{"query": data.niche, "why": "Уточнение пользователя"}]
@@ -919,7 +924,9 @@ async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None) -> dict
         result["needs"].append("niche")
     if result["needs"]:
         return result
+    trace["stage"] = "search_provider_capabilities"
     capabilities = await providers(None)
+    trace["stage"] = "assemble_plan"
     eligible = [name for name in ("yandex", "exa", "2gis") if capabilities.get(name) is True]
     try:
         city_slug(city)
@@ -1059,19 +1066,45 @@ def _clear_outage(model):
         db.execute("DELETE FROM mail_model_outage WHERE model=?", (model,))
 
 
-async def _plan_generate(prompt, *, clock=None):
+async def _plan_generate(prompt, *, clock=None, trace=None):
     """Same 5/15 minute and 24h policy as Growth, persisted in the Mail database."""
     clock = clock or time.time
-    models = list(dict.fromkeys(await mail_models.team_models() or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]))
+    trace = trace if trace is not None else {}
+    trace["stage"] = "model_configuration"
+    configured = await mail_models.team_models()
+    models = list(dict.fromkeys(configured or [os.getenv("SERVGO_MAIL_AI_MODEL", "grok-4.7")]))
+
+    def model_label(value):
+        return value if re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", value) else "unrecognized_model_id"
+
+    trace["chain"] = [model_label(model) for model in models[:16]]
+    trace["source"] = "studio_router" if configured else "mail_default"
 
     async def attempt(chain):
         model, *reserves = chain
+        trace["stage"] = "model_retry_state"
         state = _outage(model)
         now = clock()
         if state is None or now >= state["next_attempt"]:
+            started = clock()
+            trace["model"] = model_label(model)
+            trace["stage"] = "model_request"
             try:
                 value = await mail_models.call_mail_model(prompt, model)
             except Exception as error:
+                # Store only model identifiers, coarse outcomes and timing.
+                # Never store provider response bodies, prompts or credentials.
+                trace["elapsed_seconds"] = max(0, round(clock() - started, 2))
+                if isinstance(error, httpx.HTTPStatusError):
+                    trace["outcome"] = "http_" + str(error.response.status_code)
+                elif isinstance(error, (httpx.TimeoutException, TimeoutError)):
+                    trace["outcome"] = "timeout"
+                elif isinstance(error, httpx.TransportError):
+                    trace["outcome"] = "transport_error"
+                elif isinstance(error, (ValueError, KeyError, TypeError, IndexError)):
+                    trace["outcome"] = "invalid_response"
+                else:
+                    trace["outcome"] = "configuration_or_dependency_error"
                 # Configuration/invalid JSON is not proof of model outage and must not
                 # unlock failover. Preserve the plan for a later attempt nonetheless.
                 transient = isinstance(error, (httpx.TransportError, TimeoutError)) or (
@@ -1085,8 +1118,12 @@ async def _plan_generate(prompt, *, clock=None):
                     raise PlanDeferred(now + 900, reason) from None
                 state = _record_outage(model, now, state)
             else:
+                trace.update(outcome="valid_json", elapsed_seconds=max(0, round(clock() - started, 2)))
                 _clear_outage(model)
                 return value
+        else:
+            trace.update(model=model_label(model), outcome="waiting_next_probe")
+            trace.pop("elapsed_seconds", None)
         if state["last_failure"] - state["first_failure"] < 86400 or not reserves:
             raise PlanDeferred(state["next_attempt"], "model_unavailable")
         try:
@@ -1107,22 +1144,46 @@ async def run_plan_one():
         db.execute("UPDATE search_plan SET status='running',updated_at=? WHERE id=?", (utcnow(), row["id"]))
     plan_id = row["id"]
     result, reason, due = {}, "", 0
+    trace = {"stage": "owner_database"}
+
+    async def generate(prompt):
+        return await _plan_generate(prompt, trace=trace)
+
     try:
         # Never execute queued work for an account whose owner privilege was revoked.
         async with async_session() as session:
             user = await session.get(User, row["user_id"])
+        trace["stage"] = "owner_permission"
         if user is None or not owner(user):
             state = "access_revoked"
         else:
-            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=_plan_generate)
+            trace["stage"] = "stored_plan_validation"
+            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=generate, trace=trace)
             state = result["status"]
             if state == "model_unavailable":
                 state, reason, due = "waiting_model", "model_unavailable", time.time() + 300
     except PlanDeferred as deferred:
         state, reason, due = "waiting_model", deferred.reason, deferred.retry_at
-    except Exception:
-        # Keep the durable plan, without exposing model response or profile data.
+    except Exception as error:
+        # Fixed categories only: no exception strings, SQL, stack traces or credentials.
+        if isinstance(error, DBAPIError):
+            category = "database_driver_error"
+        elif isinstance(error, SQLAlchemyError):
+            category = "database_session_error"
+        elif isinstance(error, (httpx.TimeoutException, TimeoutError)):
+            category = "timeout"
+        elif isinstance(error, (httpx.TransportError, ConnectionError)):
+            category = "connection_error"
+        elif isinstance(error, HTTPException):
+            category = "http_" + str(error.status_code)
+        elif isinstance(error, (ValueError, KeyError, TypeError, IndexError, AttributeError)):
+            category = "invalid_data"
+        else:
+            category = "unexpected_error"
+        trace["dependency_error"] = category
         state, reason, due = "waiting_model", "planning_dependency_error", time.time() + 900
+    if trace:
+        result["model_trace"] = trace
     with db_open() as db:
         initialize(db)
         db.execute("UPDATE search_plan SET status=?,result=?,reason=?,next_attempt=?,updated_at=? "

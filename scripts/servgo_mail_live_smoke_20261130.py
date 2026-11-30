@@ -95,15 +95,43 @@ def remote_smoke():
         plan_id = job_id
         plan = require(search + "auto-plan", {"request_id": plan_id},
                        data={"city": "Сочи", "provider": "exa", "want": 1})
-        deadline = time.monotonic() + 420
+        # Observe at least the next scheduled 15-minute retry plus a network
+        # attempt. This is only a CI observation budget, not a plan deadline.
+        initial_due = plan.get("next_attempt")
+        deadline = time.monotonic() + 1260
         while plan.get("status") in ("queued", "running", "waiting_model") and time.monotonic() < deadline:
             if plan.get("plan_id") != plan_id or plan.get("starts_search") is not False:
                 raise RuntimeError("Exact queued plan not confirmed")
+            trace = plan.get("model_trace")
+            if (plan.get("status") == "waiting_model" and plan.get("next_attempt") != initial_due
+                    and isinstance(trace, dict) and trace.get("dependency_error")):
+                break
             time.sleep(10)
             plan = require(search + "auto-plan", {"plan_id": plan_id})
         state = plan.get("status")
         if plan.get("plan_id") != plan_id:
             raise RuntimeError("Exact plan not confirmed")
+        # Report only the bounded diagnostic fields of the exact authorized plan.
+        reason = plan.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,80}", reason):
+            print("plan_reason=" + reason, flush=True)
+        due = plan.get("next_attempt")
+        if type(due) in (float, int) and 0 <= due <= 4102444800:
+            print("plan_next_attempt_epoch=" + str(due), flush=True)
+        trace = plan.get("model_trace")
+        if isinstance(trace, dict):
+            for field in ("stage", "dependency_error", "source", "model", "outcome"):
+                value = trace.get(field)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", value):
+                    print("plan_" + field + "=" + value, flush=True)
+            chain = trace.get("chain")
+            if isinstance(chain, list) and len(chain) <= 16 and all(
+                    isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", model)
+                    for model in chain):
+                print("plan_chain=" + ",".join(chain), flush=True)
+            elapsed = trace.get("elapsed_seconds")
+            if type(elapsed) in (float, int) and 0 <= elapsed <= 86400:
+                print("plan_elapsed_seconds=" + str(elapsed), flush=True)
         if state != "ready":
             print("auto_plan_status=" + (state if state in ("queued", "running", "waiting_model", "needs_input", "provider_unavailable", "model_unavailable") else "unexpected"), flush=True)
             raise RuntimeError("Plan not ready during observation; saved plan was not cancelled")
@@ -219,7 +247,7 @@ except Exception as error:
     raise SystemExit(1) from None
 """
     with connect() as ssh:
-        _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=1200)
+        _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=2400)
         for line in stdout:
             print(line.rstrip(), flush=True)
         if stdout.channel.recv_exit_status():
