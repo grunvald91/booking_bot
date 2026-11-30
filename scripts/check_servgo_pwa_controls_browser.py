@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright, expect
 
 DIST = Path(__file__).resolve().parents[1] / "web/frontend/dist"
 HTML = """<!doctype html><html lang="ru" data-theme="dark"><head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <script defer src="/pwa-core.js"></script></head><body>
 <nav class="mail-workspace-links"></nav><div class="sidebar-foot"></div>
@@ -31,16 +32,19 @@ def main():
                   window.testWorker = target;
                 })()""")
                 page = ctx.new_page()
-                page.route("**"+path, lambda route: route.fulfill(status=200,content_type="text/html",body=HTML))
+                page.route("**"+path, lambda route: route.fulfill(status=200,content_type="text/html; charset=utf-8",body=HTML))
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(f"http://127.0.0.1:{server.server_port}"+path)
+                assert page.evaluate("document.characterSet") == "UTF-8"
                 entry = page.locator("[data-servgo-pwa-entry]").first
                 expect(entry).to_be_visible()
                 expect(page.locator("dialog.sg-pwa-panel")).to_have_count(0)
                 entry.click()
                 dialog = page.locator("dialog.sg-pwa-panel")
                 expect(dialog).to_be_visible()
+                expect(dialog.locator("#sg-pwa-title")).to_have_text("Приложение ServGo")
+                expect(dialog.locator("[data-pwa-summary]")).to_have_text("ServGo в браузере")
                 expect(dialog.locator("[data-pwa-instructions]")).to_be_visible()
                 assert dialog.bounding_box()["width"] <= width
                 assert dialog.locator("[data-pwa-check]").bounding_box()["height"] >= 44
@@ -54,6 +58,8 @@ def main():
                 dialog.locator("[data-pwa-install]").click()
                 expect(dialog.locator("[data-pwa-message]")).to_contain_text("отменена")
                 assert page.evaluate("window.prompted") is True
+                expect(dialog.locator("[data-pwa-install]")).to_be_disabled()
+                expect(dialog.locator("[data-pwa-instructions]")).to_be_visible()
                 page.evaluate("testWorker.controller={};testWorker.dispatchEvent(new Event('controllerchange'))")
                 expect(dialog.locator("[data-pwa-refresh]")).to_be_visible()
                 page.once("dialog", lambda d: d.dismiss())
