@@ -44,36 +44,48 @@ jobs:
           sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
             -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
           set -eu
-          echo '===== ROOT FILESYSTEM ====='
-          df -B1 --output=fstype,size,used,avail,pcent /
-          echo '===== CONTAINERD STORAGE (BYTES) ====='
-          du -xd1 -B1 -- /var/lib/containerd 2>/dev/null |
-            awk '$2 ~ /^\/var\/lib\/containerd(\/io\.containerd\.[a-z0-9._-]+)?$/'
-          echo '===== SELECTED APPLICATION AND SYSTEM DIRECTORIES (BYTES) ====='
-          for path in /opt/ai-growth-os /opt/ai_growth_os /opt/booking_bot /opt/elitlesbot \
-            /usr/local /usr/lib /usr/share; do
+          echo '===== KNOWN APPLICATION DIRECTORIES (BYTES) ====='
+          for path in /opt/sochi-concierge /opt/sochi-concierge/venv /usr/local/lib /usr/local/share; do
             if [[ -d "$path" ]]; then du -sxB1 -- "$path" 2>/dev/null || true; fi
           done
-          echo '===== ARCHIVED PERSISTENT JOURNAL ====='
-          find /var/log/journal -xdev -type f \( -name '*@*.journal' -o -name '*.journal~' \) \
-            -printf '%b\n' 2>/dev/null |
-            awk '{ blocks += $1 } END { printf "archived_files=%d allocated_bytes=%.0f\n", NR, blocks * 512 }'
-          echo '===== DOCKER JSON LOGS ====='
-          find /var/lib/docker/containers -xdev -type f -name '*-json.log*' \
-            -printf '%b\n' 2>/dev/null |
-            awk '{ blocks += $1 } END { printf "json_log_files=%d allocated_bytes=%.0f\n", NR, blocks * 512 }'
-          echo '===== DOCKER SYSTEM TOTALS ====='
-          if timeout 160s docker system df 2>/dev/null; then
-            :
-          else
-            printf 'docker_system_df_exit=%d\n' "$?"
-          fi
-          echo '===== DEFAULT BUILDER CACHE OLDER THAN 7 DAYS ====='
-          set -o pipefail
-          if timeout 45s docker buildx du --builder default --filter 'until=168h' 2>/dev/null |
-            awk '/^(Shared|Private|Reclaimable|Total):/'; then
-            :
-          else
-            printf 'docker_buildx_du_exit=%d\n' "$?"
-          fi
+          echo '===== DOCKER IMAGE REFERENCES ====='
+          timeout 150s python3 - <<'PY'
+          import http.client
+          import json
+          import socket
+          import time
+
+          class DockerSocket(http.client.HTTPConnection):
+              def connect(self):
+                  self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  self.sock.settimeout(self.timeout)
+                  self.sock.connect("/var/run/docker.sock")
+
+          def read(path):
+              conn = DockerSocket("localhost", timeout=100)
+              try:
+                  conn.request("GET", path)
+                  response = conn.getresponse()
+                  if response.status != 200:
+                      raise RuntimeError(f"Docker returned HTTP {response.status}")
+                  return json.load(response)
+              finally:
+                  conn.close()
+
+          containers = read("/containers/json?all=1")
+          images = read("/images/json?all=1")
+          referenced = {c["ImageID"] for c in containers if c.get("ImageID")}
+          images_by_id = {i["Id"]: i for i in images}
+          matched = set(images_by_id) & referenced
+          dangling = read("/images/json?filters=%7B%22dangling%22%3A%5B%22true%22%5D%7D")
+          candidates = [i for i in dangling if i["Id"] not in referenced and not any(tag != "<none>:<none>" for tag in i.get("RepoTags") or [])]
+          cutoff = time.time() - 14 * 86400
+          older = [i for i in candidates if 0 < i.get("Created", 0) <= cutoff]
+          print(f"containers_including_stopped={len(containers)}")
+          print(f"referenced_image_ids={len(referenced)}")
+          print(f"referenced_image_ids_matched={len(matched)}")
+          print(f"docker_images_unique={len(images_by_id)}")
+          print(f"dangling_unreferenced_untagged={len(candidates)}")
+          print(f"dangling_unreferenced_untagged_older_than_14d={len(older)}")
+          PY
           REMOTE
