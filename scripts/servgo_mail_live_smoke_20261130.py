@@ -91,11 +91,22 @@ def remote_smoke():
         latest = require(search + "progress")
         if not latest.get("available") or (latest.get("job") or {}).get("status") == "running":
             raise RuntimeError("Another search is running or progress is unavailable")
-        plan = require(search + "auto-plan", data={"city": "Сочи", "provider": "exa", "want": 1}, timeout=120)
+        # Reuse the same durable plan after CI observation ends; never cancel or recreate it.
+        plan_id = job_id
+        plan = require(search + "auto-plan", {"request_id": plan_id},
+                       data={"city": "Сочи", "provider": "exa", "want": 1})
+        deadline = time.monotonic() + 420
+        while plan.get("status") in ("queued", "running", "waiting_model") and time.monotonic() < deadline:
+            if plan.get("plan_id") != plan_id or plan.get("starts_search") is not False:
+                raise RuntimeError("Exact queued plan not confirmed")
+            time.sleep(10)
+            plan = require(search + "auto-plan", {"plan_id": plan_id})
         state = plan.get("status")
+        if plan.get("plan_id") != plan_id:
+            raise RuntimeError("Exact plan not confirmed")
         if state != "ready":
-            print("auto_plan_status=" + (state if state in ("needs_input", "provider_unavailable", "model_unavailable") else "unexpected"), flush=True)
-            raise RuntimeError("Live auto-plan did not produce a ready plan; no search started")
+            print("auto_plan_status=" + (state if state in ("queued", "running", "waiting_model", "needs_input", "provider_unavailable", "model_unavailable") else "unexpected"), flush=True)
+            raise RuntimeError("Plan not ready during observation; saved plan was not cancelled")
         steps = plan.get("steps")
         if (plan.get("starts_search") is not False or plan.get("want") != 1
                 or not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict)):
