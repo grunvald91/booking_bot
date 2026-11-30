@@ -35,6 +35,8 @@ app.include_router(seo_pages.router)
 app.include_router(seo_reporting.router)
 app.include_router(rental.router, tags=["rental"])
 app.include_router(admin.router, prefix="/admin", tags=["admin"])
+from .routes import admin_voice
+app.include_router(admin_voice.router)
 app.include_router(crm.router, prefix="/admin", tags=["crm"])
 app.include_router(master.router, prefix="/master", tags=["master"])
 app.include_router(studio_sso.router, tags=["studio"])
