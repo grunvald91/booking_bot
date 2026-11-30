@@ -175,6 +175,14 @@ class MailPwaTests(unittest.TestCase):
             self.assertNotIn('class="sg-pwa-workspace-nav"', page)
             self.assertNotIn('style="position:fixed;bottom:8px', page)
             self.assertNotIn("https://mail.servgo.ru/claim", page)
+            self.assertEqual(page.count('rel="manifest"'), 1)
+            self.assertIn('href="/manifest.webmanifest"', page)
+            self.assertEqual(page.count('src="/pwa-core.js"'), 1)
+            self.assertIn('href="/apple-touch-icon.png"', page)
+            self.assertIn("viewport-fit=cover", page)
+            self.assertLess(page.index('name="theme-color"'), page.index('src="/api/owner-mail/api/servgo-air-theme.js'))
+        for name in ("owner_mail_ui.html", "mail_campaign_dashboard.html"):
+            self.assertNotIn("/pwa-core.js", (folder / name).read_text())
 
     def test_workspace_protected_by_mail_owner_and_excludes_other_businesses(self):
         with patch.dict(os.environ, {"SERVGO_MAIL_GATEWAY_ENABLED": "true"}):
@@ -186,6 +194,8 @@ class MailPwaTests(unittest.TestCase):
             self.assertIn("private, no-store", response.headers["cache-control"])
             self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
             self.assertIn(b"/api/owner-mail/api", response.body)
+            self.assertIn(b'src="/pwa-core.js"', response.body)
+            self.assertIn("worker-src 'self'", response.headers["content-security-policy"])
             with patch.dict(os.environ, {"SERVGO_MAIL_OWNER_USER_ID": "9"}):
                 check_exception(lambda: asyncio.run(mail_pwa._workspace(
                     client, FakeDB(), "owner_mail_ui.html", mailbox=True)), 403)

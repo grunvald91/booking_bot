@@ -5,6 +5,7 @@ These optional HTML entry points adapt the two trusted static templates to
 their same-origin API paths; no IMAP/SMTP/AI behavior or permissions change.
 """
 from pathlib import Path
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -24,7 +25,8 @@ HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
-        "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
+        "img-src 'self' data:; manifest-src 'self'; worker-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'"
     ),
 }
 
@@ -32,6 +34,38 @@ HEADERS = {
 def _require_pwa(request: Request):
     if not canonical_mail_request(request):
         raise HTTPException(404, "Почтовый раздел в приложении не включён")
+
+
+def _attach_mail_pwa_head(page: str) -> str:
+    """Only for the two trusted templates after canonical owner authorization."""
+    # The source templates have one viewport tag and no separate manifest.
+    # Fail closed if a future template changes that contract.
+    end = page.find("</head>")
+    if end < 0:
+        raise ValueError("Mail template missing head")
+    head = page[:end]
+    if '<script defer src="/pwa-core.js"></script>' in head:
+        return page
+    if re.search(r'<link\b[^>]*\brel=["\']manifest["\']', head, re.I):
+        raise ValueError("Unexpected competing Mail manifest")
+    head, count = re.subn(
+        r'(<meta name="viewport" content=")([^"]+)(">)',
+        lambda m: m[1] + m[2] + ("" if "viewport-fit=" in m[2] else ",viewport-fit=cover") + m[3],
+        head,
+    )
+    if count != 1:
+        raise ValueError("Mail template must have exactly one viewport")
+    metadata = (
+        '<meta name="theme-color" content="#ffffff">'
+        '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+        '<link rel="manifest" href="/manifest.webmanifest">'
+        '<link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+        '<meta name="apple-mobile-web-app-capable" content="yes">'
+        '<meta name="apple-mobile-web-app-title" content="ServGo">'
+        '<script defer src="/pwa-core.js"></script>'
+    )
+    # Install metadata before the synchronous theme bootstrap.
+    return head.replace("</style>", "</style>" + metadata, 1) + page[end:]
 
 
 def adapt_mail_html(page: str, *, mailbox: bool = False) -> str:
@@ -62,7 +96,7 @@ def adapt_mail_html(page: str, *, mailbox: bool = False) -> str:
     page = page.replace('href="https://servgo.ru/workspace/growth"', 'href="/workspace/growth"')
     page = page.replace('href="/api/owner-mail/api/logout"',
                         'href="/api/owner-mail/workspace/logout"')
-    return page
+    return _attach_mail_pwa_head(page)
 
 
 async def _workspace(request: Request, session: AsyncSession, template: str, *, mailbox=False):
