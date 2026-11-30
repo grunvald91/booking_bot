@@ -121,7 +121,7 @@ def check_admin_voice(p, url):
     try:
         for width, height in ((390, 844), (1280, 900)):
             context = browser.new_context(viewport={"width": width, "height": height},
-                                          permissions=["microphone"], service_workers="block")
+                                          permissions=["microphone"], service_workers="block", has_touch=width < 500)
             context.add_cookies([{"name": "sg_shared", "value": "ok", "url": url}])
             page = context.new_page()
             page.add_init_script("""
@@ -228,6 +228,30 @@ def check_admin_voice(p, url):
             assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             assert len(uploads) == 1
+            if width < 500:
+                # Actual touch pointer events from Chromium CDP, not merely a
+                # narrow viewport with a mouse. Cancel after crossing threshold.
+                cdp = context.new_cdp_session(page)
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                def touch(kind, points):
+                    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(500)
+                touch("touchMove", [{"x": x - 100, "y": y, "id": 1}])
+                assert page.get_by_text("Отпустите для отмены", exact=True).is_visible()
+                touch("touchEnd", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                assert len(uploads) == 1, "Touch cancel sent audio"
+                # A second contact invalidates the first hold.
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                touch("touchStart", [{"x": x, "y": y, "id": 1}, {"x": x - 90, "y": y - 100, "id": 2}])
+                touch("touchCancel", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                assert len(uploads) == 1, "Interrupted multi-touch sent audio"
+                print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
     finally:
