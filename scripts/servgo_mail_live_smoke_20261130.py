@@ -108,9 +108,12 @@ def remote_smoke():
         reason = plan.get("reason")
         if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,80}", reason):
             print("plan_reason=" + reason, flush=True)
+        due = plan.get("next_attempt")
+        if type(due) in (float, int) and 0 <= due <= 4102444800:
+            print("plan_next_attempt_epoch=" + str(due), flush=True)
         trace = plan.get("model_trace")
         if isinstance(trace, dict):
-            for field in ("source", "model", "outcome"):
+            for field in ("stage", "dependency_error", "source", "model", "outcome"):
                 value = trace.get(field)
                 if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", value):
                     print("plan_" + field + "=" + value, flush=True)
