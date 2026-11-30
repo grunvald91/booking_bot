@@ -199,6 +199,8 @@ def check_admin_voice(p, url):
 
             hold()
             page.mouse.up()
+            page.get_by_text("Распознанная команда", exact=True).wait_for(timeout=10000)
+            page.get_by_text("Распознанная команда", exact=True).click()
             transcript = page.locator("#schedule-voice-text")
             transcript.wait_for(timeout=10000)
             assert transcript.input_value() == "Запиши на массаж завтра"
