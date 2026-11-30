@@ -592,6 +592,7 @@ export function SchedulePage() {
   const pullDistance = useRef(0)
   const pullRefreshing = useRef(false)
   const pullArmed = useRef(false)
+  const pullVisible = useRef(false)
   const pxPerMin = hourPx / 60
   useEffect(() => {
     const stop = () => abortDrag.current?.()
@@ -601,6 +602,9 @@ export function SchedulePage() {
     document.addEventListener('visibilitychange', hide)
     return () => { stop(); window.removeEventListener('servgo-offline-context-reset', stop); window.removeEventListener('blur', stop); document.removeEventListener('visibilitychange', hide) }
   }, [online, selectedEmployeeId, hourPx])
+  useEffect(() => {
+    if (pull && !pull.refreshing && pullIndicator.current) pullIndicator.current.style.transform = `translateY(${Math.min(56, pullDistance.current * .35)}px)`
+  }, [pull])
   useEffect(() => {
     if (drag && ghostRef.current) ghostRef.current.style.transform = `translate3d(${dragPosition.current.x + 12}px,${dragPosition.current.y + 12}px,0)`
   }, [drag])
@@ -1052,6 +1056,7 @@ export function SchedulePage() {
     pullStart.current = null
     pullDistance.current = 0
     pullArmed.current = false
+    pullVisible.current = false
     if (!pullRefreshing.current) setPull(null)
   }
   const onTouchStartPull = (e: React.TouchEvent) => {
@@ -1067,10 +1072,11 @@ export function SchedulePage() {
     pullDistance.current = dist
     const armed = dist > 70
     if (dist > 8) {
-      if (!pull || pullArmed.current !== armed) setPull({ dist: armed ? 71 : 9, refreshing: false })
+      if (!pullVisible.current || pullArmed.current !== armed) setPull({ dist: armed ? 71 : 9, refreshing: false })
+      pullVisible.current = true
       pullArmed.current = armed
       if (pullIndicator.current) pullIndicator.current.style.transform = `translateY(${Math.min(56, dist * .35)}px)`
-    } else resetPull()
+    } else if (pullVisible.current) { pullVisible.current = false; pullArmed.current = false; setPull(null) }
   }
   const onTouchEndPull = async () => {
     const dist = pullDistance.current
