@@ -1,4 +1,4 @@
-name: Server 155 disk allocation audit
+name: Server 155 NVIDIA Python dependency audit
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-      - name: Measure disk allocation without changing the server
+      - name: Inspect Python package metadata and GPU visibility
         shell: bash
         env:
           HOST_FP: uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU
@@ -44,65 +44,38 @@ jobs:
           sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
             -o ConnectTimeout=20 -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'LC_ALL=C bash -s' <<'REMOTE'
           set -eu
-          echo '===== ROOT FILESYSTEM ====='
-          df -B1 --output=fstype,size,used,avail,pcent /
-          echo '===== TOP LEVEL DIRECTORIES (ALLOCATED BYTES) ====='
-          nice -n 10 du -x -d1 -B1 / 2>/dev/null |
-            awk '$2 ~ /^\/(usr|var|opt|root|home|boot|etc|tmp|srv|mnt|media)?$/'
-          echo '===== KNOWN DIRECTORIES AND SWAPFILE (ALLOCATED BYTES) ====='
-          paths=()
-          for path in /swapfile /usr/lib /usr/local/lib /var/lib/containerd \
-            /var/lib/docker /var/lib/postgresql /var/log/journal \
-            /opt/sochi-concierge/venv /opt/booking_bot /opt/booking_bot/web/frontend/releases; do
-            if [[ -e "$path" ]]; then paths+=("$path"); fi
-          done
-          if (( ${#paths[@]} )); then nice -n 10 du -x -s -B1 -- "${paths[@]}" 2>/dev/null; fi
-          echo '===== CONTAINERD STORAGE BREAKDOWN (ALLOCATED BYTES) ====='
-          nice -n 10 du -x -B1 -d1 /var/lib/containerd 2>/dev/null |
-            awk '$2 ~ /^\/var\/lib\/containerd\/io\.containerd\.(snapshotter\.v1\.overlayfs|content\.v1\.content)$/'
-          echo '===== PYTHON DEPENDENCIES (ALLOCATED BYTES) ====='
-          python3 - <<'PY'
-          from collections import Counter
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          from importlib.metadata import distributions
           from pathlib import Path
-          import os
-          import subprocess
+          import re
+          import shutil
 
-          packages = {
-              "torch", "torchvision", "torchaudio", "nvidia", "triton", "tensorflow",
-              "onnxruntime", "onnxruntime_gpu", "cv2", "paddle", "numpy", "scipy",
-              "pyarrow", "playwright", "transformers", "llama_cpp", "jaxlib",
-              "ctranslate2", "av", "numba", "gradio", "faster_whisper",
+          roots = {
+              "system": Path("/usr/local/lib"),
+              "concierge": Path("/opt/sochi-concierge/venv/lib"),
           }
-          layouts = (
-              (Path("/usr/local/lib"), "system_python"),
-              (Path("/opt/sochi-concierge/venv/lib"), "sochi_concierge_python"),
-          )
-          for root, label in layouts:
-              directories = sorted(set(root.glob("python*/site-packages")) |
-                                   set(root.glob("python*/dist-packages")))
-              entries = [path for directory in directories if directory.is_dir()
-                         for path in directory.iterdir() if not path.is_symlink()]
-              if not entries:
-                  print(label, "no_package_folders_found")
-                  continue
-              result = subprocess.run(
-                  ["nice", "-n", "10", "du", "-x", "-s", "-B1", "-0", "--", *entries],
-                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
-              )
-              totals = Counter()
-              for record in result.stdout.split(b"\0"):
-                  if record:
-                      size, raw_path = record.split(b"\t", 1)
-                      name = Path(os.fsdecode(raw_path)).name
-                      if name in packages:
-                          group = name
-                      elif name.endswith(".dist-info"):
-                          group = "package_metadata"
-                      else:
-                          group = "other_packages"
-                      totals[group] += int(size)
-              print(label, f"total_bytes={sum(totals.values())}")
-              for name, size in totals.most_common(10):
-                  print(label, name, size)
+          for label, root in roots.items():
+              paths = sorted(set(root.glob("python*/site-packages")) |
+                             set(root.glob("python*/dist-packages")))
+              print(f"===== {label} Python =====")
+              for package in sorted(distributions(path=[str(p) for p in paths]),
+                                    key=lambda item: item.metadata.get("Name") or ""):
+                  name = (package.metadata.get("Name") or "").lower().replace("_", "-")
+                  if re.fullmatch(r"(?:nvidia-[a-z0-9-]+|torch|triton)", name):
+                      print(name, package.version)
+                      if name == "torch":
+                          cuda_names = sorted({match.group(0) for requirement in package.requires or []
+                                               if (match := re.match(r"nvidia-[a-zA-Z0-9-]+", requirement))})
+                          print("torch_requires=" + ",".join(cuda_names))
+          print("===== GPU visibility =====")
+          devices = Path("/sys/bus/pci/devices")
+          print(f"pci_available={devices.is_dir()}")
+          nvidia_devices = 0
+          for device in devices.glob("*"):
+              if (device / "vendor").read_text().strip() == "0x10de":
+                  nvidia_devices += 1
+          print(f"nvidia_pci_devices={nvidia_devices}")
+          print(f"nvidia_character_devices={sum(p.is_char_device() for p in Path('/dev').glob('nvidia*'))}")
+          print(f"nvidia_smi_installed={shutil.which('nvidia-smi') is not None}")
           PY
           REMOTE
