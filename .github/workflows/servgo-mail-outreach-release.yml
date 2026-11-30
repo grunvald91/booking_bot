@@ -1,0 +1,96 @@
+name: Deploy ServGo Mail outreach (scoped)
+on:
+  pull_request:
+    paths: ['.github/workflows/servgo-mail-outreach-release.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/servgo-mail-outreach-release.yml']
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BOT_TOKEN: test-token
+      DATABASE_URL: 'sqlite+aiosqlite:///:memory:'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt -r web/api/requirements.txt pytest aiosqlite 'paramiko==3.5.1'
+      - name: Verify combined reviewed Mail code
+        run: |
+          python -m pytest -q tests/test_mail_company_search.py tests/test_mail_campaign_safety_v4.py tests/test_mail_email_verification.py tests/test_mail_search_deploy.py
+      - name: Scoped release and protected route check
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.actor == github.repository_owner
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: ${{ github.event_name == 'push' || inputs.apply }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import shlex
+          import subprocess
+          from pathlib import Path
+          from scripts import deploy_mail_search as rollout
+
+          before = "4f7a4aebd8c3eed36f3398228e6ec068339a9347"
+          reviewed = "c5ecb105da29eeddc55d8b80e3989723fb69e05e"
+          existing = ("web/api/routes/mail_company_search.py", "web/api/routes/mail_campaign_research.py")
+          added = "web/api/routes/mail_email_verification.py"
+          for target in (*existing, added):
+              expected = subprocess.check_output(["git", "show", f"{reviewed}:{target}"])
+              if Path(target).read_bytes() != expected:
+                  raise RuntimeError("Mail source changed since reviewed merge: " + target)
+          rollout.EXPECTED_OLD = {
+              target: hashlib.sha256(subprocess.check_output(["git", "show", f"{before}:{target}"])).hexdigest()
+              for target in existing
+          }
+          rollout.EXPECTED_OLD[added] = None
+          rollout.NEW_URL = "/owner-mail/api/company-search/internal/studio/auto-plan"
+          original_discover = rollout.discover
+          original_code = rollout.code_of
+
+          def mail_worker_only(ssh):
+              workers = [
+                  row for row in original_discover(ssh)
+                  if "web.api.routes.mail_campaign_worker" in row[1]
+                  and "," not in row[0] and row[0].endswith(".service")
+                  and row[0] != rollout.WEB_UNIT
+              ]
+              if len({row[0] for row in workers}) != 1:
+                  raise RuntimeError("Expected a single dedicated Mail worker unit")
+              return workers
+
+          def protected_plan(ssh, path):
+              if path != rollout.NEW_URL:
+                  return original_code(ssh, path)
+              # No authentication, no paid model invocation or real search.
+              url = "http://127.0.0.1:8000" + path + "?user_id=0"
+              code = rollout.run(ssh, "curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "
+                  "-X POST -H 'Content-Type: application/json' --data '{}' " + shlex.quote(url))
+              if code not in ("401", "403"):
+                  return code
+              for old in ("/owner-mail/api/company-search/providers",
+                          "/owner-mail/api/company-search/internal/studio/progress?user_id=0"):
+                  if original_code(ssh, old) not in ("401", "403"):
+                      return "existing_route_failed"
+              return code
+
+          rollout.discover = mail_worker_only
+          rollout.code_of = protected_plan
+          rollout.main()
+          PY
