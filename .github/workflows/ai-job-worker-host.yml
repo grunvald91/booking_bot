@@ -1,17 +1,21 @@
-name: Verify existing owned Telegram proxy routes
+name: AI Job worker Telegram proxy preflight
 on:
   push:
     branches: [work/ai-job-worker-20261102]
-    paths: [.github/workflows/ai-job-worker-host.yml]
+    paths: [.github/workflows/ai-job-worker-host.yml, scripts/diagnose_ai_job_worker.py]
 permissions:
   contents: read
+concurrency:
+  group: ai-job-worker-host-preflight
+  cancel-in-progress: false
 jobs:
   inspect:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
       SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+      AI_JOB_TELEGRAM_CLI_PROXY: ${{ secrets.AI_JOB_TELEGRAM_CLI_PROXY }}
     steps:
-      - run: python -m pip install --quiet 'paramiko==3.5.1'
       - uses: actions/checkout@v4
+      - run: python -m pip install --quiet 'paramiko==3.5.1'
       - run: python scripts/diagnose_ai_job_worker.py
