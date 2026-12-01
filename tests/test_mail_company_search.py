@@ -1375,3 +1375,60 @@ def test_accumulation_manual_review_and_import_cannot_exceed_target(env):
     with owner_mail.db_open() as db:
         assert {r[0] for r in db.execute("SELECT email FROM campaign_recipient WHERE campaign_id=?", (campaign_id,))} == {
             "b@example.org", "c@example.org"}
+
+
+
+def test_accumulation_revisits_incomplete_same_provider_identity(env, monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", "synthetic-exa")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    discovered = []
+    researched = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"results": [{"url": "https://mint-studio.ru/", "title": "Мята"}]}
+
+    class Client(FakeClient):
+        async def post(self, url, *, headers, json):
+            assert url == "https://api.exa.ai/search"
+            discovered.append(json["query"])
+            return Response()
+
+    def research(url, *args):
+        researched.append(url)
+        return {} if len(researched) == 1 else {"mailto": ["hello@mint-studio.ru"]}
+
+    monkeypatch.setattr(search.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(search, "research_public_site", research)
+    identifier = accumulated_job([step("салоны", "exa"), step("студии", "exa")], want=2)
+    asyncio.run(search.run_accumulated_job(identifier, "салоны", "Сочи", 2, dict(search.SERVGO)))
+
+    with owner_mail.db_open() as db:
+        view = search._view(db, identifier)
+        assert view["job"]["status"] == "done"
+        assert view["job"]["accumulation"]["stages_completed"] == 2
+        assert view["counts"]["ready"] == 1
+        assert len(view["hits"]) == 1
+        assert view["hits"][0]["email"] == "hello@mint-studio.ru"
+    assert len(discovered) == len(researched) == 2
+
+
+def test_accumulation_known_ids_protect_settled_contacts_but_not_incomplete(env):
+    identifier = accumulated_job([step("салоны", "exa")])
+    with owner_mail.db_open() as db:
+        db.executemany("INSERT INTO search_hit(job_id,firm_id,name,email,fit,fit_reason,imported) "
+                       "VALUES (?,?,?,?,?,?,?)", [
+            (identifier, "ready", "A", "a@example.org", 1, "", 0),
+            (identifier, "rejected", "B", "", 0, "", 0),
+            (identifier, "manual", "C", "", 1, "Проверено владельцем вручную", 0),
+            (identifier, "imported", "D", "d@example.org", None, "", 1),
+            (identifier, "no_email", "E", "", 1, "", 0),
+            (identifier, "uncertain", "F", "f@example.org", None, "", 0),
+        ])
+        assert search._known_firm_ids(db, identifier, search.SearchStage(1)) == {
+            "ready", "rejected", "manual", "imported"}
+        assert search._known_firm_ids(db, identifier, None) == {
+            "ready", "rejected", "manual", "imported", "no_email", "uncertain"}
