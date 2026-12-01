@@ -43,6 +43,7 @@ function harness() {
       return [value, next => { value = typeof next === 'function' ? next(value) : next }]
     },
     useEffect(effect) { effect() },
+    useRef(current) { return { current } },
   }
   vm.runInNewContext(js + '\n;globalThis.testHook = useAdminBusiness; globalThis.peek = () => ({ cachedToken, cachedBusinesses, cacheEpoch, fetchPromise, fetchToken });', sandbox)
   return { window, localStorage, requests, use: sandbox.testHook, peek: sandbox.peek }
@@ -83,4 +84,20 @@ test('logout prevents pending request from refilling the company list', async ()
   await settle()
   assert.equal(h.peek().cachedBusinesses, null)
   assert.equal(h.peek().cachedToken, null)
+})
+
+test('notification selects only a business from the current authorized list', async () => {
+  const h=harness()
+  h.localStorage.setItem('token','token')
+  h.localStorage.setItem('adminBusinessId','1')
+  h.use(2)
+  h.requests[0].resolve([{id:1},{id:2}])
+  await settle()
+  assert.equal(h.localStorage.getItem('adminBusinessId'),'2')
+  const other=harness()
+  other.localStorage.setItem('token','token')
+  other.use(999)
+  other.requests[0].resolve([{id:1}])
+  await settle()
+  assert.equal(other.localStorage.getItem('adminBusinessId'),'1')
 })

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useConnectivity } from '../../utils/useConnectivity'
 import { api, ApiError, type MasterBooking, type MasterSchedule } from '../../api/client'
 import { ClientShell } from '../../components/ClientShell'
+import { readPushView } from '../../utils/pushView'
 
 const WINDOW_DAYS = 14
 
@@ -60,7 +61,9 @@ export function MasterPage() {
   const online = useConnectivity()
   const today = useMemo(() => toKey(new Date()), [])
   const nowHHMM = `${pad(new Date().getHours())}:${pad(new Date().getMinutes())}`
-  const [from, setFrom] = useState(today)
+  const [pushView] = useState(() => readPushView(window.location.search, 'master'))
+  const pendingPush = useRef(pushView)
+  const [from, setFrom] = useState(pushView?.date || today)
   const [rawData, setRawData] = useState<MasterSchedule | null>(null)
   const [loadedFrom, setLoadedFrom] = useState('')
   const data = loadedFrom === from ? rawData : null
@@ -132,6 +135,13 @@ export function MasterPage() {
     }
     return map
   }, [data])
+  useEffect(() => {
+    const target = pendingPush.current
+    if (!target || !data || loading) return
+    pendingPush.current = null
+    if (from !== target.date || !data.bookings.some(b => b.id === target.bookingId && b.date === target.date)) return
+    document.getElementById(`master-booking-${target.bookingId}`)?.scrollIntoView({ block: 'center', behavior: 'instant' })
+  }, [data, loading, from])
   const offDays = useMemo(() => new Set((data?.days_off || []).map((d) => d.date)), [data])
   const businesses = new Set((data?.employees || []).map((e) => e.business_id))
   const names = (data?.employees || []).map((e) => e.employee_name).join(', ')
@@ -178,6 +188,7 @@ export function MasterPage() {
                   {(byDay.get(day) || []).map((b) => (
                     <article
                       key={b.id}
+                      id={`master-booking-${b.id}`}
                       className="ds-card"
                       style={{ padding: 14, display: 'grid', gap: 6, opacity: b.status === 'cancelled' ? 0.55 : 1 }}
                     >

@@ -15,11 +15,12 @@ function response(body, type = 'text/plain', headers = {}) {
   return value
 }
 
-function createHarness(network = async () => response('live'), { failBundle = false } = {}) {
+function createHarness(network = async () => response('live'), { failBundle = false, windows = [] } = {}) {
   const listeners = new Map()
   const entries = new Map()
   const networkRequests = []
   const opened = []
+  const notifications = []
   let skippedWaiting = false
   let failNextBundle = failBundle
   const key = (request) => new URL(typeof request === 'string' ? request : request.url, ORIGIN).href
@@ -57,7 +58,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
 
   const clients = {
     claim: async () => undefined,
-    matchAll: async () => [],
+    matchAll: async () => windows,
     openWindow: async (url) => { opened.push(url); return undefined },
   }
 
@@ -66,7 +67,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     addEventListener(name, handler) { listeners.set(name, handler) },
     skipWaiting: async () => { skippedWaiting = true },
     clients,
-    registration: { showNotification: async () => undefined },
+    registration: { showNotification: async (...args) => { notifications.push(args) } },
   }
 
   const fetch = async (request) => {
@@ -106,7 +107,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     return pointer ? pointer.text() : 'servgo-pwa-v4'
   }
   return {
-    dispatch, request, caches, entries, networkRequests, self, opened,
+    dispatch, request, caches, entries, networkRequests, self, opened, notifications,
     hasActivatedNewWorker: () => skippedWaiting,
     setFailBundle: value => { failNextBundle = value },
     activeCacheName,
@@ -257,4 +258,54 @@ test('push notification target cannot navigate the installed app to an untrusted
   const notification = { data: { url: 'https://external.example/phish' }, close() {} }
   await h.dispatch('notificationclick', { notification }).done
   assert.deepEqual(h.opened, [ORIGIN + '/my'])
+})
+
+test('notification routes reject unsafe same-origin endpoints and malformed query parameters', async () => {
+  const bad = ['/logout','/studio/sso?t=secret','/api/owner-mail/workspace/logout',
+    '/my?next=https://evil.example','/admin/schedule?business_id=1&date=2026-02-31&booking_id=2',
+    '/admin/prepayments?business_id=1&booking_id=2&booking_id=3',
+    '/admin/prepayments?business_id=1&booking_id=9007199254740992',
+    'https://u@servgo.ru/my','/my#x','/b/a%2Fb','javascript:alert(1)']
+  for (const url of bad) {
+    const h = createHarness()
+    await h.dispatch('notificationclick',{notification:{data:{url},close(){}}}).done
+    assert.deepEqual(h.opened,[ORIGIN+'/my'],url)
+  }
+})
+test('notification opens exact target without replacing a working client', async () => {
+  let navigated=0, focused=0
+  const target=ORIGIN+'/admin/schedule?business_id=3&date=2026-12-01&booking_id=42'
+  const working={url:ORIGIN+'/studio/products/example/create',navigate(){navigated++},focus(){focused++}}
+  const h=createHarness(undefined,{windows:[working]})
+  await h.dispatch('notificationclick',{notification:{data:{url:target},close(){}}}).done
+  assert.deepEqual(h.opened,[target])
+  assert.equal(navigated,0)
+  assert.equal(focused,0)
+  const exact={url:target,focus:async()=>{focused++}}
+  const h2=createHarness(undefined,{windows:[working,exact]})
+  await h2.dispatch('notificationclick',{notification:{data:{url:target},close(){}}}).done
+  assert.equal(focused,1)
+  assert.deepEqual(h2.opened,[])
+})
+test('legacy client tokens and exact role-specific destinations survive', async () => {
+  for (const url of ['/b/12345678-1234-1234-1234-123456789abc','/master?date=2026-12-01&booking_id=42',
+    '/admin/prepayments?business_id=3&booking_id=42','/admin/schedule','/my']) {
+    const h=createHarness()
+    await h.dispatch('notificationclick',{notification:{data:{url},close(){}}}).done
+    assert.deepEqual(h.opened,[ORIGIN+url])
+  }
+})
+test('null payload is safe and prepayment wake-up carries no booking data', async () => {
+  const messages=[]
+  const h=createHarness(undefined,{windows:[
+    {url:ORIGIN+'/admin/schedule',postMessage:m=>messages.push(m)},
+    {url:ORIGIN+'/my',postMessage(){throw Error('wrong audience')}}]})
+  await h.dispatch('push',{data:{json:()=>null}}).done
+  assert.equal(h.notifications[0][0],'ServGo')
+  await h.dispatch('push',{data:{json:()=>({event_kind:'prepayment_submitted',
+    url:'/admin/prepayments?business_id=3&booking_id=42',booking_id:42})}}).done
+  assert.equal(messages.length,1)
+  assert.equal(messages[0].type,'servgo-prepayment-update')
+  assert.deepEqual(Object.keys(messages[0]),['type'])
+  assert.equal(h.notifications[1][1].requireInteraction,true)
 })

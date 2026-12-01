@@ -68,7 +68,7 @@ async def details(booking_id: int, user=Depends(get_current_admin), db=Depends(g
         .order_by(BookingReceipt.id.desc()))).scalars())
     reviews = list((await db.execute(select(PrepaymentReview).where(PrepaymentReview.booking_id == booking_id)
         .order_by(PrepaymentReview.id.desc()))).scalars())
-    return {"booking": _admin_booking_out(booking),
+    return {"booking": _admin_booking_out(booking), "business_id": booking.business_id,
             "visit": [_admin_booking_out(b) for b in visit],
             "prepayment_total": sum(b.prepayment_amount or 0 for b in visit),
             "receipts": [{"id": p.id, "mime_type": p.mime_type, "size": p.size, "created_at": p.created_at} for p in proofs],

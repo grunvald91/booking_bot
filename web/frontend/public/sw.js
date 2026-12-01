@@ -153,57 +153,93 @@ self.addEventListener('fetch', (event) => {
   })())
 })
 
+// Notification destinations are a small, read-only navigation contract.
+// Same-origin alone is insufficient: logout, OAuth tickets, arbitrary API URLs
+// and private resources must never be reached via a notification payload.
+function notificationTarget(raw) {
+  const fallback = new URL('/my', self.location.origin).href
+  if (typeof raw !== 'string' || raw.length > 1024) return fallback
+  try {
+    const url = new URL(raw, self.location.origin)
+    if (url.origin !== self.location.origin || url.username || url.password || url.hash) return fallback
+    const path = url.pathname
+    if (/^\/(?:rental\/)?b\/[A-Za-z0-9_-]{16,128}$/.test(path)) {
+      return url.search ? fallback : url.href
+    }
+    const schemas = {
+      '/my': [], '/master': ['date', 'booking_id'],
+      '/admin/schedule': ['business_id', 'date', 'booking_id'],
+      '/admin/prepayments': ['business_id', 'booking_id'],
+    }
+    const keys = schemas[path]
+    if (!Array.isArray(keys)) return fallback
+    if (!url.search) return url.href // Older notifications are still supported.
+    const params = url.searchParams
+    const received = [...params.keys()]
+    if (received.length !== keys.length || keys.some(k => params.getAll(k).length !== 1)) return fallback
+    for (const key of keys) {
+      const value = params.get(key)
+      if (key === 'date') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number(value.slice(0,4)) < 1000) return fallback
+        const date = new Date(value + 'T00:00:00Z')
+        if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== value) return fallback
+      } else if (!/^[1-9]\d{0,15}$/.test(value) || !Number.isSafeInteger(Number(value))) return fallback
+    }
+    // Canonical key order also makes exact-window reuse deterministic.
+    url.search = keys.map(k => k + '=' + encodeURIComponent(params.get(k))).join('&')
+    return url.href
+  } catch { return fallback }
+}
+
 self.addEventListener('push', (event) => {
   let payload = {}
   try {
-    payload = event.data ? event.data.json() : {}
+    const parsed = event.data ? event.data.json() : {}
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed
   } catch {
     payload = { body: event.data ? event.data.text() : '' }
   }
-
-  const title = payload.title || 'ServGo'
+  const text = (value, fallback, limit) => typeof value === 'string' && value.trim()
+    ? value.slice(0, limit) : fallback
+  const url = notificationTarget(payload.url)
+  const isPayment = payload.event_kind === 'prepayment_submitted' &&
+    new URL(url).pathname === '/admin/prepayments'
   const options = {
-    requireInteraction: payload.event_kind === 'prepayment_submitted',
-    renotify: payload.event_kind === 'prepayment_submitted',
-    body: payload.body || 'У вас есть обновление по записи',
+    requireInteraction: isPayment,
+    renotify: isPayment,
+    body: text(payload.body, 'У вас есть обновление по записи', 500),
     icon: '/icon-192.png',
-    tag: payload.tag || 'servgo',
-    data: {
-      url: payload.url || '/my',
-      bookingId: payload.booking_id || null,
-    },
+    tag: text(payload.tag, 'servgo', 180),
+    data: { url },
   }
-
   event.waitUntil(Promise.all([
-    self.registration.showNotification(title, options),
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      if (payload.event_kind === 'prepayment_submitted') {
-        clients.forEach((client) => client.postMessage({ type: 'servgo-prepayment-update' }))
+    self.registration.showNotification(text(payload.title, 'ServGo', 120), options),
+    isPayment ? self.clients.matchAll({ type: 'window' }).then(clients => {
+      for (const client of clients) {
+        try {
+          const current = new URL(client.url)
+          if (current.origin === self.location.origin && /^\/admin(?:\/|$)/.test(current.pathname)) {
+            client.postMessage({ type: 'servgo-prepayment-update' })
+          }
+        } catch { /* No private payload or cross-origin forwarding. */ }
       }
-    }),
+    }) : Promise.resolve(),
   ]))
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  let targetUrl = new URL('/my', self.location.origin).href
-  try {
-    const requested = new URL(event.notification?.data?.url || '/my', self.location.origin)
-    // A notification must not send the installed PWA to an untrusted origin.
-    if (requested.origin === self.location.origin) targetUrl = requested.href
-  } catch (_) { /* keep /my */ }
-
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ('focus' in client) {
-          if ('navigate' in client && client.url !== targetUrl) {
-            return client.navigate(targetUrl).then(() => client.focus())
-          }
-          return client.focus()
-        }
+  const targetUrl = notificationTarget(event.notification?.data?.url)
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    // Only reuse an already matching screen. Never navigate an unrelated
+    // window: it might contain a draft, voice recording or unsaved booking.
+    for (const client of clients) {
+      if (client.url === targetUrl && typeof client.focus === 'function') {
+        try { await client.focus(); return } catch { /* Try another window. */ }
       }
-      return self.clients.openWindow ? self.clients.openWindow(targetUrl) : undefined
-    })
-  )
+    }
+    if (typeof self.clients.openWindow === 'function') await self.clients.openWindow(targetUrl)
+    // The browser/OS ultimately decides whether to open or reuse its app window.
+  })())
 })
