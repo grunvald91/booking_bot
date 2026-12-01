@@ -1,0 +1,39 @@
+name: ServGo push schema migration
+on:
+  pull_request:
+    paths:
+      - 'scripts/ops/servgo_push_scope_schema.py'
+      - 'scripts/deploy_push_scope_schema.py'
+      - 'tests/test_push_scope_schema.py'
+      - '.github/workflows/servgo-push-scope-schema.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/ops/servgo_push_scope_schema.py'
+      - 'scripts/deploy_push_scope_schema.py'
+      - '.github/workflows/servgo-push-scope-schema.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install pytest pytest-asyncio sqlalchemy
+      - run: python -m pytest -q tests/test_push_scope_schema.py
+  server:
+    needs: verify
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    env:
+      SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+      PUSH_SCHEMA_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'apply' || 'preflight' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'paramiko==3.5.1'
+      - run: python -m scripts.deploy_push_scope_schema
