@@ -1038,6 +1038,18 @@ def test_provider_blocked_plan_reuses_saved_targeting_on_exact_retry(env, monkey
 
     flags["exa"] = True
     assert search.enqueue_plan(data, 7, identifier)["status"] == "queued"
+
+    async def temporarily_unavailable(uid):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(search, "_plan_owner_allowed", temporarily_unavailable)
+    assert asyncio.run(search.run_plan_one())
+    waiting = search.get_plan(identifier, 7)
+    assert waiting["status"] == "waiting_model" and waiting["queries"] == saved["queries"]
+    assert len(calls) == 1
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET next_attempt=0 WHERE id=?", (identifier,))
+    monkeypatch.setattr(search, "_plan_owner_allowed", allowed)
     assert asyncio.run(search.run_plan_one())
     ready = search.get_plan(identifier, 7)
     assert ready["status"] == "ready" and ready["plan_id"] == identifier
