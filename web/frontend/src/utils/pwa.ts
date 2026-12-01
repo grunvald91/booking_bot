@@ -27,13 +27,13 @@ let tail: Promise<unknown> = Promise.resolve()
 let generation = 0
 // Serialize local changes and, where supported, cross-tab changes. No tokens,
 // subscription endpoints or booking credentials are persisted by this module.
-function serialized<T>(task: () => Promise<T>): Promise<T> {
+async function serialized<T>(task: () => Promise<T>): Promise<T> {
   // Request the cross-tab lock synchronously, before publishing a new login.
   // Delaying the request behind a local promise would let another tab overtake it.
   const next = navigator.locks?.request
     ? navigator.locks.request('servgo-push-lifecycle', task) : tail.then(task)
   tail = next.catch(() => {})
-  return next
+  return await next
 }
 function bounded<T>(promise: Promise<T>, ms = 8000): Promise<T> {
   return new Promise((resolve, reject) => {
