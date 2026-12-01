@@ -103,7 +103,7 @@ function harness() {
     crypto: webcrypto, TextEncoder, Uint8Array,
     URL, Date: FakeDate,
     window: { location: { origin: 'https://servgo.ru' }, dispatchEvent(event) { events.push(event) } },
-    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts.detail } },
+    CustomEvent: class { constructor(type, opts = {}) { this.type = type; this.detail = opts.detail } },
     console,
   })
   return { code: exports, db, localStorage, events, advance(ms) { now += ms } }
