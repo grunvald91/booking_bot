@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import inspect
 import shlex
+import time
+
+import paramiko
 
 from scripts.release_yandex_mail import connect
 
@@ -99,6 +102,7 @@ def remote_smoke():
         # attempt. This is only a CI observation budget, not a plan deadline.
         initial_due = plan.get("next_attempt")
         deadline = time.monotonic() + 1260
+        next_report = 0.0
         while plan.get("status") in ("queued", "running", "waiting_model") and time.monotonic() < deadline:
             if plan.get("plan_id") != plan_id or plan.get("starts_search") is not False:
                 raise RuntimeError("Exact queued plan not confirmed")
@@ -106,6 +110,9 @@ def remote_smoke():
             if (plan.get("status") == "waiting_model" and plan.get("next_attempt") != initial_due
                     and isinstance(trace, dict) and trace.get("dependency_error")):
                 break
+            if time.monotonic() >= next_report:
+                print("smoke_observing=plan", flush=True)
+                next_report = time.monotonic() + 60
             time.sleep(10)
             plan = require(search + "auto-plan", {"plan_id": plan_id})
         state = plan.get("status")
@@ -155,6 +162,7 @@ def remote_smoke():
         print("search_reused=yes", flush=True)
 
     deadline = time.monotonic() + 420
+    next_report = 0.0
     while time.monotonic() < deadline:
         job = progress()
         if not isinstance(job, dict) or job.get("id") != job_id or job.get("provider") != "exa" or job.get("want") != 1:
@@ -162,6 +170,9 @@ def remote_smoke():
         state = job.get("status")
         if state != "running":
             break
+        if time.monotonic() >= next_report:
+            print("smoke_observing=search", flush=True)
+            next_report = time.monotonic() + 60
         time.sleep(10)
     else:
         raise RuntimeError("Search still running; inspect exact existing job, do not start another")
@@ -206,6 +217,7 @@ def remote_smoke():
         if queued.get("campaign_id") != campaign_id or queued.get("queued") != added:
             raise RuntimeError("Draft preparation not confirmed")
     deadline = time.monotonic() + 420
+    next_report = 0.0
     while time.monotonic() < deadline:
         prep = require(campaign + "preparation-progress", params)
         statuses = prep.get("status_counts")
@@ -217,6 +229,9 @@ def remote_smoke():
             raise RuntimeError("Invalid exact preparation progress")
         if not any(statuses.get(k, 0) for k in ("research_queued", "researching")):
             break
+        if time.monotonic() >= next_report:
+            print("smoke_observing=drafts", flush=True)
+            next_report = time.monotonic() + 60
         time.sleep(10)
     else:
         raise RuntimeError("Draft preparation still running; inspect existing campaign")
@@ -238,20 +253,81 @@ def remote_smoke():
     print("mail_live_smoke=success", flush=True)
 
 
+def remote_entry():
+    """Serialize observations of this exact smoke; never interrupt another observer."""
+    import fcntl
+    import os
+    import stat
+
+    # This lock is for the test only, not the live campaign worker or its queue.
+    fd = os.open("/run/lock/servgo-mail-live-smoke-20261130.lock",
+                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise RuntimeError("Unexpected smoke lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("smoke_observer=busy", flush=True)
+            raise SystemExit(75) from None
+        remote_smoke()
+    finally:
+        os.close(fd)
+
+
+def observe(source, *, budget=2400):
+    """Retry ambiguous transport loss only; never retry a confirmed test failure."""
+    deadline = time.monotonic() + budget
+    reconnects = 0
+    while time.monotonic() < deadline:
+        # connect() retains the existing host pin and authentication checks.
+        # An authentication failure is not a resumable transport interruption.
+        with connect() as ssh:
+            transport = ssh.get_transport()
+            if transport is None or not transport.is_active():
+                raise RuntimeError("Authenticated SSH transport unavailable")
+            transport.set_keepalive(30)
+            completed, busy, code = False, False, None
+            try:
+                _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source),
+                                               timeout=max(1, int(deadline - time.monotonic())))
+                for line in stdout:
+                    message = line.rstrip()
+                    print(message, flush=True)
+                    completed |= message == "mail_live_smoke=success"
+                    busy |= message == "smoke_observer=busy"
+                code = stdout.channel.recv_exit_status()
+            except (OSError, EOFError, paramiko.SSHException):
+                # The remote result is unknown. A new observation will use the
+                # same IDs and will not acquire the lock until the old one exits.
+                code = None
+        if code == 0:
+            if not completed:
+                raise RuntimeError("Live Mail smoke ended without success marker")
+            return
+        if code == 75 and busy:
+            print("smoke_reconnect_wait=previous_observer", flush=True)
+        elif code is None or code == -1:
+            reconnects += 1
+            if reconnects > 3:
+                raise RuntimeError("SSH observation interrupted repeatedly; saved plan was not cancelled")
+            print("smoke_reconnect=" + str(reconnects), flush=True)
+        else:
+            raise RuntimeError("Live Mail smoke did not fully pass")
+        time.sleep(min(15, max(0, deadline - time.monotonic())))
+    raise RuntimeError("Observation budget ended; saved plan was not cancelled")
+
+
 def main():
-    source = inspect.getsource(remote_smoke) + """
+    source = inspect.getsource(remote_smoke) + "\n" + inspect.getsource(remote_entry) + """
 try:
-    remote_smoke()
+    remote_entry()
 except Exception as error:
     print(str(error) if type(error) is RuntimeError else type(error).__name__, flush=True)
     raise SystemExit(1) from None
 """
-    with connect() as ssh:
-        _, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=2400)
-        for line in stdout:
-            print(line.rstrip(), flush=True)
-        if stdout.channel.recv_exit_status():
-            raise SystemExit("Live Mail smoke did not fully pass")
+    observe(source)
 
 
 if __name__ == "__main__":
