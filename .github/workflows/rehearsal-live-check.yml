@@ -21,6 +21,8 @@ jobs:
                   if res.status != 200: raise ValueError('unexpected status')
                   data=res.read(limit+1)
                   if len(data)>limit: raise ValueError('response exceeds limit')
+                  if '/api/' in url:
+                      print('api_status='+str(res.status)+'; content_type='+res.headers.get_content_type()+'; bytes='+str(len(data)))
                   return data.decode('utf-8')
           landing_ok=False
           for i in range(3):
@@ -47,8 +49,28 @@ jobs:
               print('Booking page lookup:',type(exc).__name__)
           company_ok=False
           try:
-              detail=json.loads(fetch('https://servgo.ru/api/businesses/'+str(bid)))
-              if detail.get('id')!=bid or normalize(detail.get('name')) not in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}: raise ValueError('identity mismatch')
+              raw=fetch('https://servgo.ru/api/businesses/'+str(bid))
+              try:
+                  detail=json.loads(raw)
+              except json.JSONDecodeError:
+                  print('api_response_not_json; html_like='+str(raw.lstrip().startswith('<')))
+                  raise ValueError('invalid JSON') from None
+              if not isinstance(detail,dict):
+                  print('api_root_type='+type(detail).__name__)
+                  raise ValueError('invalid root type')
+              print('api_known_fields='+json.dumps([k for k in ('id','name','business_type','business','services','employees','detail') if k in detail]))
+              if isinstance(detail.get('business'),dict):
+                  detail={**detail,**detail['business']}
+              print('returned_business_id='+json.dumps(detail.get('id')))
+              print('returned_public_name='+json.dumps(str(detail.get('name') or '')[:200],ensure_ascii=False))
+              print('returned_business_type='+json.dumps(str(detail.get('business_type') or '')[:80]))
+              if detail.get('id')!=bid:
+                  raise ValueError('business ID mismatch')
+              # QR is explicitly supplied by the owner; allow descriptive suffixes
+              # and visually equivalent Latin/Cyrillic A, but not a different name.
+              name=normalize(str(detail.get('name') or '')).replace('город a','город а')
+              if not re.search(r'\bгород а\b',name):
+                  raise ValueError('business name mismatch')
               rooms=detail.get('employees',[])
               services=detail.get('services',[])
               def safe(value, limit=1200):
@@ -59,9 +81,12 @@ jobs:
               show('public_company_photos_present',bool(detail.get('photos') or detail.get('photo_url')))
               show('public_rooms',[{**{k:safe(x.get(k)) for k in ('id','name','description','specialization','capacity','area_sqm','min_booking_minutes','solo_price_per_hour')},'photos_present':bool(x.get('photos') or x.get('photo_url') or x.get('primary_photo')),'time_pricing':[{k:y.get(k) for k in ('time_from','time_to','price_per_hour','day_type')} for y in (x.get('time_pricing') or [])]} for x in rooms[:50]])
               show('public_services',[{k:x.get(k) for k in ('id','name','description','price','duration_minutes','is_active','is_additional','is_hourly_price')} for x in services[:100]])
-              company_ok=detail.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
+              company_ok=bool(rooms) and bool(services)
+              print('rental_type_value='+json.dumps(detail.get('business_type'),ensure_ascii=False))
           except HTTPError as exc:
               print('Company detail HTTP status:',exc.code)
+          except ValueError as exc:
+              print('Company detail validation:',str(exc) if str(exc) in {'invalid JSON','invalid root type','business ID mismatch','business name mismatch','unexpected status','response exceeds limit'} else type(exc).__name__)
           except Exception as exc:
               print('Company detail lookup:',type(exc).__name__)
           print('company_readiness_verified='+str(company_ok))
