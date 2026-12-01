@@ -2,6 +2,7 @@ name: ServGo push schema migration
 on:
   pull_request:
     paths:
+      - 'migrations/add_push_subscriptions.sql'
       - 'scripts/ops/servgo_push_scope_schema.py'
       - 'scripts/deploy_push_scope_schema.py'
       - 'tests/test_push_scope_schema.py'
@@ -32,7 +33,7 @@ jobs:
       cancel-in-progress: false
     env:
       SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
-      PUSH_SCHEMA_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'apply' || 'preflight' }}
+      PUSH_SCHEMA_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'apply' || 'verify' }}
     steps:
       - uses: actions/checkout@v4
       - run: python -m pip install 'paramiko==3.5.1'

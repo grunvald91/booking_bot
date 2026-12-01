@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     endpoint TEXT NOT NULL UNIQUE,
+    binding_scope VARCHAR(64) NOT NULL DEFAULT 'legacy',
     p256dh TEXT NOT NULL,
     auth TEXT NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -19,3 +20,6 @@ CREATE INDEX IF NOT EXISTS ix_push_subscriptions_user_id
 
 CREATE INDEX IF NOT EXISTS ix_push_subscriptions_active
     ON push_subscriptions(is_active);
+
+-- Upgrade an existing deployment before releasing the updated API or sender.
+ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS binding_scope VARCHAR(64) NOT NULL DEFAULT 'legacy';
