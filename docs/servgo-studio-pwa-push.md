@@ -1,0 +1,7 @@
+# Studio PWA push, slice 1
+
+BookingBot is the only Web Push transport. The trusted Growth service may later send a committed terminal content event for the **initiating ServGo account**, using the existing internal service key. It must recheck the account's current access to the exact product, including StudioAccountProduct for independent workspaces. Linked businesses additionally require a live BookingBot studio role. Ambiguous links, legacy password-only accounts without a verified central identity, background SEO work without an initiator, and transient retries are excluded.
+
+The receiver accepts only two event kinds, a canonical UUID task identifier, one central user ID and a linked business ID or zero for a verified Studio-only workspace. It uses only active account-scoped subscriptions, generic fixed messages and an exact /workspace/growth link. No content text, tenant name or ticket is exposed. Browser tags collapse notifications for the same task; this is not durable delivery deduplication. No retry or outbox is added in this slice. Growth must only emit on a committed terminal transition, not on polling or repeated visits.
+
+This PR adds the receiver and safe service-worker target only. No Growth sender is connected, no real notification is sent during tests. The next slice must bind task initiators on authorized requests and implement the emitter; a device smoke test is required after both releases.

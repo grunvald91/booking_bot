@@ -85,6 +85,40 @@ def _patch_origin(source: str, target: str) -> tuple[str, bool]:
 ACCOUNT_ROUTES = ("studio_account_ticket", "studio_account_active")
 
 
+def _patch_push_route(source: str, target: str) -> str:
+    """Add exactly the reviewed request model and protected route."""
+    names = ("StudioPushNoticeIn", "studio_pwa_notice")
+    def find(tree, name):
+        return [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.AsyncFunctionDef))
+                and n.name == name]
+    desired = ast.parse(target)
+    live = ast.parse(source)
+    wanted = [find(desired, name) for name in names]
+    existing = [find(live, name) for name in names]
+    if not any(wanted):
+        if any(existing):
+            raise ValueError("Unexpected deployed Studio push route")
+        return source
+    if any(len(n) != 1 for n in wanted):
+        raise ValueError("Unexpected Studio push contract")
+    if any(existing):
+        if any(len(n) != 1 for n in existing) or any(
+                ast.dump(a[0]) != ast.dump(b[0]) for a,b in zip(existing,wanted)):
+            raise ValueError("Unexpected live Studio push route")
+        return source
+    anchor = find(live, "AccessOut")
+    if len(anchor) != 1:
+        raise ValueError("Missing reviewed Studio access anchor")
+    target_lines = target.splitlines(keepends=True)
+    blocks = []
+    for (node,) in wanted:
+        start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        blocks.append("".join(target_lines[start-1:node.end_lineno]))
+    lines = source.splitlines(keepends=True)
+    pos = anchor[0].lineno - 1
+    return "".join(lines[:pos]) + "\n\n".join(blocks) + "\n\n\n" + "".join(lines[pos:])
+
+
 def patch(source: str, target: str) -> tuple[str, bool]:
     """Preserve the live file; add only the reviewed account-level routes.
 
@@ -123,6 +157,7 @@ def patch(source: str, target: str) -> tuple[str, bool]:
         lines = revised.splitlines(keepends=True)
         start = anchors[0].decorator_list[0].lineno - 1
         revised = "".join(lines[:start]) + "\n\n".join(blocks) + "\n\n\n" + "".join(lines[start:])
+    revised = _patch_push_route(revised, target)
     # Import from the same reviewed release (not from remote production).
     # Support both `python -m scripts...` and the existing direct script invocation.
     try:
@@ -183,6 +218,19 @@ def verify_account_routes(client, target: str) -> None:
     print("STUDIO_ACCOUNT_ROUTES=PROTECTED")
 
 
+def verify_push_route(client, target: str) -> None:
+    if not any(isinstance(n, ast.AsyncFunctionDef) and n.name == "studio_pwa_notice"
+               for n in ast.parse(target).body):
+        return
+    body = '{"user_id":1,"business_id":0,"task_id":"00000000-0000-0000-0000-000000000001","event_kind":"content_ready"}'
+    code = run(client, "curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "
+               "-H 'Content-Type: application/json' --data " + shlex.quote(body) +
+               " http://127.0.0.1:8000/internal/studio/pwa-notice", timeout=10)
+    if code != "403":
+        raise RuntimeError("Studio push endpoint missing or not protected")
+    print("STUDIO_PUSH_ROUTE=PROTECTED")
+
+
 def release() -> None:
     password = os.environ.get("SERVGO_PASSWORD", "")
     if not password:
@@ -209,6 +257,7 @@ def release() -> None:
         if not changed:
             wait_for_api_health(client)
             verify_account_routes(client, target)
+            verify_push_route(client, target)
             print("STUDIO_CANONICAL_SSO=ALREADY_ACTIVE")
             return
         if os.environ.get("APPLY") != "true":
@@ -229,6 +278,7 @@ def release() -> None:
         # systemctl "active" can precede uvicorn readiness after a cold start.
         wait_for_api_health(client)
         verify_account_routes(client, target)
+        verify_push_route(client, target)
         # Verify the actual server file still returns only the approved origin.
         with sftp.open(REMOTE, "rb") as handle:
             active = handle.read().decode("utf-8")

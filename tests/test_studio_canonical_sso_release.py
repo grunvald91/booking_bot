@@ -123,3 +123,35 @@ def test_account_routes_probe_refuses_missing_or_unprotected_endpoints(monkeypat
     monkeypatch.setattr(deploy, "run", lambda *args, **kwargs: "404")
     with pytest.raises(RuntimeError):
         deploy.verify_account_routes(object(), target)
+
+
+def test_push_route_patch_preserves_all_existing_definitions():
+    target = (Path(__file__).resolve().parents[1] / "web/api/routes/studio_sso.py").read_text()
+    tree = ast.parse(target)
+    lines = target.splitlines(keepends=True)
+    nodes = [n for n in tree.body if getattr(n, "name", "") in ("StudioPushNoticeIn", "studio_pwa_notice")]
+    assert len(nodes) == 2
+    for node in reversed(nodes):
+        start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        del lines[start-1:node.end_lineno]
+    old = "".join(lines)
+    patched, changed = patch(old, target)
+    assert changed
+    assert ast.dump(ast.parse(patched)) == ast.dump(tree)
+    assert patch(patched, target) == (patched, False)
+    with pytest.raises(ValueError):
+        patch(old + "\ndef unknown():\n    return 7\n", target)
+    with pytest.raises(ValueError):
+        patch(patched.replace('"content_ready":', '"unexpected":'), target)
+
+
+def test_push_route_probe_is_anonymous_and_requires_403(monkeypatch):
+    target = (Path(__file__).resolve().parents[1] / "web/api/routes/studio_sso.py").read_text()
+    calls = []
+    monkeypatch.setattr(deploy, "run", lambda *a, **k: calls.append(a[1]) or "403")
+    deploy.verify_push_route(object(), target)
+    assert "/internal/studio/pwa-notice" in calls[0]
+    assert "X-Studio-Key" not in calls[0]
+    monkeypatch.setattr(deploy, "run", lambda *a, **k: "404")
+    with pytest.raises(RuntimeError):
+        deploy.verify_push_route(object(), target)
