@@ -25,7 +25,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import User, get_db
 from ..deps import get_current_user
+from ..studio_identity import read as read_browser_identity, ensure_identity
 
 router = APIRouter(prefix="/owner-mail", tags=["owner-mail"])
 COOKIE = "servgo_owner_mail"
@@ -150,6 +151,14 @@ def verify(token, kind):
         raise HTTPException(401, "Повторите вход через ServGo") from None
 
 
+def _require_current_pwa_identity(request: Request, user_id: int) -> None:
+    # The canonical Mail cookie is not an independent login. A central logout
+    # or account switch must immediately invalidate access to the old mailbox.
+    if request.url.netloc.casefold() == 'servgo.ru':
+        if not canonical_mail_request(request) or read_browser_identity(request.cookies.get('sg_identity')) != user_id:
+            raise HTTPException(401, 'Повторите вход через ServGo')
+
+
 async def mail_owner(request: Request, session: AsyncSession = Depends(get_db)):
     raw = request.cookies.get(COOKIE)
     if not raw:
@@ -159,6 +168,7 @@ async def mail_owner(request: Request, session: AsyncSession = Depends(get_db)):
         user_id = int(token["sub"])
     except (KeyError, TypeError, ValueError):
         raise HTTPException(401, "Неверная сессия") from None
+    _require_current_pwa_identity(request, user_id)
     user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not owner(user):
         raise HTTPException(403, "Нет доступа")
@@ -168,7 +178,15 @@ async def mail_owner(request: Request, session: AsyncSession = Depends(get_db)):
 
 
 @router.post("/entry")
-def entry(user: User = Depends(require_owner)):
+def entry(request: Request, response: Response, user: User = Depends(require_owner)):
+    response.headers['Cache-Control'] = 'no-store'
+    if mail_gateway_enabled():
+        if not canonical_mail_request(request):
+            raise HTTPException(403, 'Откройте почту через ServGo')
+        # Authenticated bearer can hydrate the existing shared identity cookie.
+        from .studio_sso import _secret
+        _secret('STUDIO_SSO_SECRET')
+        ensure_identity(response, user.id, request.cookies.get('sg_identity'))
     destination = "pwa" if mail_gateway_enabled() else "legacy"
     ticket = sign(user.id, "mail-entry", 60, jti=uuid4().hex, destination=destination)
     if destination == "pwa":
@@ -192,6 +210,7 @@ async def claim(ticket: str, request: Request, session: AsyncSession = Depends(g
         jti = str(data["jti"])
     except (KeyError, ValueError, TypeError):
         raise HTTPException(401, "Неверная ссылка") from None
+    _require_current_pwa_identity(request, user_id)
     user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not owner(user):
         raise HTTPException(403, "Нет доступа")
@@ -240,6 +259,8 @@ class LoginData(BaseModel):
 @router.post("/api/login")
 async def login(data: LoginData, request: Request, session: AsyncSession = Depends(get_db)):
     verify_mail_write_origin(request)
+    if canonical_mail_request(request):
+        raise HTTPException(401, 'Войдите через единый аккаунт ServGo')
     client = request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
     if too_many_failures(client):
         raise HTTPException(429, "Слишком много попыток. Подождите 15 минут")

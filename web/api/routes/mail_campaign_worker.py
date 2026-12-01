@@ -113,8 +113,8 @@ async def loop() -> None:
                     last_check = instant
                     try:
                         await check_replies()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning('Mail reply scan failed: %s', type(exc).__name__)
                 if not did_work:
                     await asyncio.sleep(8)
         finally:

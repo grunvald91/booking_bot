@@ -1,5 +1,6 @@
 import { clearOfflineSnapshots } from './utils/offlineStore'
 import { api, type AuthResponse } from './api/client'
+import { invalidateServGoPush } from './utils/pwa'
 
 export function errorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : 'Не удалось выполнить действие'
@@ -14,6 +15,8 @@ export async function clearLogin() {
   // awaiting a network request. A fresh tab must never restore a cookie login.
   localStorage.setItem('servgoExplicitLogout', '1')
   sessionStorage.setItem('servgoExplicitLogout', '1')
+  const pushCleanup = invalidateServGoPush()
+  localStorage.removeItem('servgoUserId')
   localStorage.removeItem('token')
   localStorage.removeItem('userRole')
   localStorage.removeItem('userName')
@@ -36,6 +39,9 @@ export async function clearLogin() {
   }
   // Finish clearing local/offline data even if remote logout failed.
   await clearOfflineSnapshots()
+  // Network failure must not undo local sign-out. Local unsubscribe is attempted
+  // even offline, and a failed revoke is reported rather than silently assumed.
+  if (!await pushCleanup) console.warn('ServGo push revocation not confirmed; check device notification settings')
   // The ServGo identity cookie must be deleted. A failed platform logout may
   // leave both the central session and its bound Studio session alive.
   if (completed[0].status === 'rejected') {
@@ -45,11 +51,16 @@ export async function clearLogin() {
 
 export function saveLogin(res: AuthResponse) {
   const previousToken = localStorage.getItem('token')
-  localStorage.setItem('token', res.token)
-  if (previousToken !== res.token) window.dispatchEvent(new Event('servgo-account-changed'))
+  const previousUser = localStorage.getItem('servgoUserId')
+  if ((previousUser && previousUser !== String(res.user.id)) || (!previousUser && previousToken !== res.token)) {
+    void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push subscription revocation not confirmed') })
+  }
+  localStorage.setItem('servgoUserId', String(res.user.id))
   localStorage.setItem('userRole', res.role)
   localStorage.setItem('userName', res.user.full_name)
-  window.dispatchEvent(new Event('servgo-login-saved'))
   sessionStorage.removeItem('servgoExplicitLogout')
   localStorage.removeItem('servgoExplicitLogout')
+  localStorage.setItem('token', res.token)
+  if (previousToken !== res.token || previousUser !== String(res.user.id)) window.dispatchEvent(new Event('servgo-account-changed'))
+  window.dispatchEvent(new Event('servgo-login-saved'))
 }

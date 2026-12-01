@@ -10,6 +10,7 @@ import os
 from sqlalchemy import or_, select
 
 from database.models import PushSubscription, User
+from bot.services.push_binding import ACCOUNT_SCOPE
 from .owner_mail import mail_gateway_enabled, owner
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,13 @@ async def send_mail_reply_notice(session, matched: int) -> int:
     if type(matched) is not int or matched <= 0:
         return 0
     conditions = []
-    user_id = _positive_id(os.getenv("SERVGO_MAIL_OWNER_USER_ID", ""))
-    telegram_id = _positive_id(os.getenv("SERVGO_MAIL_OWNER_TELEGRAM_ID", ""))
+    raw_user_id = os.getenv('SERVGO_MAIL_OWNER_USER_ID', '')
+    raw_telegram_id = os.getenv('SERVGO_MAIL_OWNER_TELEGRAM_ID', '')
+    user_id = _positive_id(raw_user_id)
+    telegram_id = _positive_id(raw_telegram_id)
+    if (raw_user_id and user_id is None) or (raw_telegram_id and telegram_id is None):
+        logger.warning('Mail push skipped: invalid owner configuration')
+        return 0
     if user_id:
         conditions.append(User.id == user_id)
     if telegram_id:
@@ -40,11 +46,14 @@ async def send_mail_reply_notice(session, matched: int) -> int:
     if not conditions:
         return 0
     candidates = list((await session.scalars(select(User).where(or_(*conditions)))).all())
-    if len(candidates) != 1 or not owner(candidates[0]):
+    if (len(candidates) != 1 or not owner(candidates[0]) or
+            (user_id is not None and candidates[0].id != user_id) or
+            (telegram_id is not None and candidates[0].telegram_id != telegram_id)):
         logger.warning("Mail push skipped: platform owner could not be resolved uniquely")
         return 0
     subscriptions = list((await session.scalars(select(PushSubscription).where(
         PushSubscription.user_id == candidates[0].id,
+        PushSubscription.binding_scope == ACCOUNT_SCOPE,
         PushSubscription.is_active.is_(True),
     ))).all())
     if not subscriptions:
@@ -69,12 +78,12 @@ async def notify_mail_replies(matched: int) -> int:
     if not os.getenv("DATABASE_URL", "").strip():
         logger.warning("Mail push skipped: central database is not configured in worker")
         return 0
-    from bot.services.webpush import webpush_configured
-    if not webpush_configured():
-        logger.warning("Mail push skipped: VAPID is not configured in worker")
-        return 0
-    from ..database import async_session
     try:
+        from bot.services.webpush import webpush_configured
+        if not webpush_configured():
+            logger.warning("Mail push skipped: VAPID is not configured in worker")
+            return 0
+        from ..database import async_session
         async with async_session() as session:
             sent = await send_mail_reply_notice(session, matched)
             await session.commit()

@@ -58,6 +58,7 @@ async def init_db():
         "ALTER TABLE employees ADD COLUMN access_email VARCHAR(320)",
         "CREATE INDEX IF NOT EXISTS ix_employees_access_email ON employees (access_email)",
         "ALTER TABLE bookings ADD COLUMN finished_at TIMESTAMP",
+        "ALTER TABLE push_subscriptions ADD COLUMN binding_scope VARCHAR(64) NOT NULL DEFAULT 'legacy'",
     ]
 
     for migration in migrations:
