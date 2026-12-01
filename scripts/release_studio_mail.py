@@ -40,7 +40,86 @@ def release_files(revision):
     return files
 
 
-def remote_rollout():
+def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servgo_sso.env",
+                          dropin_path="/etc/systemd/system/servgo-mail-worker.service.d/99-servgo-studio-internal.conf"):
+    """Use the existing systemd handoff without reading, copying or logging secret values."""
+    import os
+    import stat
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    handoff = Path(handoff_path)
+    dropin = Path(dropin_path)
+    worker = "servgo-mail-worker.service"
+    api = "booking-web-api.service"
+
+    def command(*args):
+        result = subprocess.run(args, timeout=60, capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError("Worker handoff service check failed: " + args[1])
+        return result.stdout.strip()
+
+    def sources(unit):
+        return command("systemctl", "show", "--property=EnvironmentFiles", "--value", unit).split()
+
+    command("systemctl", "is-active", api)
+    command("systemctl", "is-active", worker)
+    info = handoff.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise RuntimeError("Studio handoff must be a root-only regular file")
+    if str(handoff) not in sources(api):
+        raise RuntimeError("Booking API does not use the expected Studio handoff")
+    # The worker needs the internal service key, not the SSO ticket-signing key.
+    desired = ("[Service]\nEnvironmentFile=" + str(handoff) +
+               "\nUnsetEnvironment=STUDIO_SSO_SECRET\n").encode()
+    existing = None
+    if dropin.exists() or dropin.is_symlink():
+        previous = dropin.lstat()
+        if not stat.S_ISREG(previous.st_mode) or previous.st_uid != 0 or previous.st_mode & 0o022:
+            raise RuntimeError("Unexpected worker drop-in file")
+        existing = dropin.read_bytes()
+        if existing != desired:
+            raise RuntimeError("Worker handoff drop-in differs from reviewed configuration")
+    print("mail_worker_handoff=" + ("configured" if existing is not None else "missing_dropin"), flush=True)
+    if not apply:
+        return
+    if existing is not None and str(handoff) in sources(worker):
+        print("mail_worker_handoff_loaded=yes", flush=True)
+        return
+    created = False
+    try:
+        if existing is None:
+            dropin.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=dropin.parent, prefix=".studio-internal-", delete=False) as handle:
+                staged = Path(handle.name)
+                try:
+                    handle.write(desired)
+                    handle.flush()
+                    os.fchmod(handle.fileno(), 0o644)
+                    os.fsync(handle.fileno())
+                    # Never overwrite an unexpected file created concurrently.
+                    os.link(staged, dropin)
+                    created = True
+                finally:
+                    staged.unlink(missing_ok=True)
+        command("systemctl", "daemon-reload")
+        if str(handoff) not in sources(worker):
+            raise RuntimeError("Worker handoff not loaded by systemd")
+        command("systemctl", "restart", worker)
+        command("systemctl", "is-active", worker)
+        print("mail_worker_handoff_loaded=yes", flush=True)
+    except BaseException:
+        if created:
+            dropin.unlink()
+            command("systemctl", "daemon-reload")
+            command("systemctl", "restart", worker)
+            command("systemctl", "is-active", worker)
+            print("mail_worker_handoff_rolled_back=yes", flush=True)
+        raise
+
+
+def remote_rollout(configure_worker=None):
     """Run on the pinned host. Only status, source hashes and counts leave it."""
     import base64
     import fcntl
@@ -173,6 +252,8 @@ def remote_rollout():
             return
         if not todo:
             check_routes()
+            if configure_worker is not None:
+                configure_worker(True)
             return
 
         # The Mail worker now imports the durable planning implementation.
@@ -195,6 +276,8 @@ def remote_rollout():
             check_routes()
             if any(path.read_bytes() != source for path, (_, source) in todo.items()):
                 raise RuntimeError("Mail file verification failed after restart")
+            if configure_worker is not None:
+                configure_worker(True)
             print("mail_release_applied=" + release["revision"], flush=True)
         except BaseException:
             for path in changed:
@@ -210,6 +293,8 @@ def remote_rollout():
     lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if configure_worker is not None:
+            configure_worker(False)
         rollout()
     finally:
         os.close(lock)
@@ -233,9 +318,9 @@ def main():
         "apply": os.environ.get("APPLY") == "true",
         "files": release_files(revision),
     }
-    source = inspect.getsource(remote_rollout) + """
+    source = inspect.getsource(remote_worker_handoff) + "\n" + inspect.getsource(remote_rollout) + """
 try:
-    remote_rollout()
+    remote_rollout(remote_worker_handoff)
 except Exception as error:
     print(error if type(error) is RuntimeError else type(error).__name__, flush=True)
     raise SystemExit(1) from None

@@ -1198,6 +1198,11 @@ async def run_plan_one():
             category = "connection_error"
         elif isinstance(error, httpx.HTTPStatusError):
             category = "http_" + str(error.response.status_code)
+        elif (isinstance(error, HTTPException) and error.status_code == 503
+              and trace["stage"] == "owner_authorization_api"):
+            # The only local HTTPException here is from the worker\'s key configuration.
+            # An actual API response raises httpx.HTTPStatusError instead.
+            category = "worker_key_unconfigured"
         elif isinstance(error, HTTPException):
             category = "http_" + str(error.status_code)
         elif isinstance(error, (ValueError, KeyError, TypeError, IndexError, AttributeError)):

@@ -971,3 +971,28 @@ def test_worker_missing_internal_key_fails_closed(env, monkeypatch):
     with pytest.raises(search.HTTPException) as exc:
         asyncio.run(search._plan_owner_allowed(7))
     assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("local_failure", [True, False])
+def test_worker_owner_configuration_error_is_distinct_from_api_503(env, monkeypatch, local_failure):
+    plan_id = "f" * 32
+    search.enqueue_plan(search.AutoSearchPlanInput(city="Сочи"), 7, plan_id)
+
+    async def unavailable(uid):
+        if local_failure:
+            raise search.HTTPException(503, "PRIVATE WORKER CONFIG")
+        request = httpx.Request("GET", "http://127.0.0.1:8000/owner-mail/internal/studio/status")
+        response = httpx.Response(503, request=request)
+        response.raise_for_status()
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("No planning until owner authorization is verified")
+
+    monkeypatch.setattr(search, "_plan_owner_allowed", unavailable)
+    monkeypatch.setattr(search, "_auto_search_plan", forbidden)
+    assert asyncio.run(search.run_plan_one())
+    plan = search.get_plan(plan_id, 7)
+    assert plan["status"] == "waiting_model"
+    assert plan["model_trace"]["dependency_error"] == ("worker_key_unconfigured" if local_failure else "http_503")
+    assert "PRIVATE" not in json.dumps(plan["model_trace"])
+    assert plan["next_attempt"] > search.time.time()
