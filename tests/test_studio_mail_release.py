@@ -29,6 +29,7 @@ REQUIRED_METHODS = {
     "/owner-mail/api/company-search/internal/studio/resume-preview": ("get",),
     "/owner-mail/api/company-search/internal/studio/resume": ("post",),
     "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
+    "/owner-mail/api/company-search/internal/studio/providers": ("get",),
 }
 
 
@@ -96,6 +97,8 @@ def server(tmp_path, monkeypatch):
         if "X-studio-key" not in req.headers:
             raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
         assert req.headers["X-studio-key"] == "mock-key"
+        if parts.path.endswith("/internal/studio/providers"):
+            return response({"2gis": True, "exa": True, "yandex": False})
         return response({"allowed": False} if parts.query == "user_id=0" else {"campaigns": []})
 
     read_bytes = Path.read_bytes
