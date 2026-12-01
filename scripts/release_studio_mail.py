@@ -156,10 +156,10 @@ def remote_rollout(configure_worker=None):
             raise RuntimeError(f"Server command failed: {Path(args[0]).name} {args[1]}")
         return result.stdout.strip()
 
-    def request(path, headers=None):
+    def request(path, headers=None, *, timeout=5):
         req = urllib.request.Request(base + path, headers=headers or {})
         try:
-            with urllib.request.urlopen(req, timeout=5) as response:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             return error.code, b""
@@ -173,11 +173,22 @@ def remote_rollout(configure_worker=None):
             time.sleep(2)
         raise RuntimeError("BookingBot API health check failed")
 
+    def wait_openapi():
+        # /health is cheap, while the first OpenAPI generation can be expensive.
+        # Retry transient failures only. A successful response must still prove
+        # that every required route exists; no check is bypassed.
+        retryable = {0, 408, 425, 429, 500, 502, 503, 504}
+        for attempt in range(6):
+            code, response = request("/openapi.json", timeout=20)
+            print(f"mail_openapi_attempt={attempt + 1} status={code}", flush=True)
+            if code == 200:
+                return json.loads(response)["paths"]
+            if code not in retryable or attempt == 5:
+                raise RuntimeError(f"BookingBot OpenAPI unavailable (status={code})")
+            time.sleep(3)
+
     def check_routes():
-        code, response = request("/openapi.json")
-        if code != 200:
-            raise RuntimeError("BookingBot OpenAPI unavailable")
-        schema = json.loads(response)["paths"]
+        schema = wait_openapi()
         for path, method in paths.items():
             required = (method,) if isinstance(method, str) else method
             if not all(item in schema.get(path, {}) for item in required):
@@ -254,6 +265,7 @@ def remote_rollout(configure_worker=None):
             check_routes()
             if configure_worker is not None:
                 configure_worker(True)
+            print("mail_release_applied=" + release["revision"], flush=True)
             return
 
         # The Mail worker now imports the durable planning implementation.
@@ -326,7 +338,7 @@ except Exception as error:
     raise SystemExit(1) from None
 """
     with connect() as ssh:
-        stdin, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=360)
+        stdin, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=600)
         stdin.write(json.dumps(payload))
         stdin.flush()
         stdin.channel.shutdown_write()
