@@ -121,3 +121,35 @@ def test_not_interested_excludes_all_pending_copies_including_research(mailenv):
     with owner_mail.db_open() as db:
         assert {r["status"] for r in db.execute("SELECT status FROM campaign_recipient")} == {"excluded"}
         assert db.execute("SELECT count(*) FROM campaign_exclusions").fetchone()[0] == 1
+
+
+def test_worker_owner_probe_retries_until_verified_without_executing_plan(monkeypatch, capsys):
+    import asyncio
+    from web.api.routes import mail_campaign_worker as worker
+
+    attempts = []
+    outcomes = iter([ConnectionError("PRIVATE"), True, False])
+    pauses = []
+
+    async def authorize(uid):
+        assert uid == 0
+        attempts.append(uid)
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("A readiness probe must not execute a plan or send mail")
+
+    monkeypatch.setattr(worker, "_plan_owner_allowed", authorize)
+    monkeypatch.setattr(worker.asyncio, "sleep", sleep)
+    monkeypatch.setattr(worker, "run_plan_one", forbidden)
+    monkeypatch.setattr(worker, "dispatch_one", forbidden)
+    asyncio.run(worker.verify_owner_api())
+    assert attempts == [0, 0, 0]
+    assert pauses == [15, 15]
+    assert capsys.readouterr().out == "mail_worker_owner_api=verified\n"
