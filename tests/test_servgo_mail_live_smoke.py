@@ -167,3 +167,62 @@ def test_remote_source_is_standalone_and_compiles(monkeypatch):
     compile(sources[0], "<remote observer>", "exec")
     assert inspect.getsource(smoke.remote_smoke) in sources[0]
     assert inspect.getsource(smoke.remote_entry) in sources[0]
+
+
+def test_main_trigger_is_scoped_to_smoke_updates():
+    import re
+    from pathlib import Path
+
+    workflow = Path(".github/workflows/servgo-mail-live-smoke-20261130.yml").read_text()
+    release = Path(".github/workflows/servgo-studio-mail-release.yml").read_text()
+    push = workflow.split("  push:\n", 1)[1].split("  workflow_run:", 1)[0]
+    assert "branches: [main]" in push
+    assert set(re.findall(r"^      - '([^']+)'$", push, re.M)) == {
+        "scripts/servgo_mail_live_smoke_20261130.py",
+        ".github/workflows/servgo-mail-live-smoke-20261130.yml",
+    }
+    guarded = workflow.split("            push)", 1)[1].split("            workflow_run)", 1)[0]
+    release_paths = set(re.findall(r"^      - '([^']+)'$", release, re.M))
+    guarded_paths = set(re.findall(r"^                '([^']+)'", guarded, re.M))
+    assert guarded_paths == release_paths
+    assert "github.event.workflow_run.conclusion == 'success'" in workflow
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in workflow
+
+
+@pytest.mark.parametrize("event,changed,expected", [
+    ("push", ["scripts/servgo_mail_live_smoke_20261130.py"], "true"),
+    ("push", [".github/workflows/servgo-mail-live-smoke-20261130.yml"], "true"),
+    ("push", ["scripts/servgo_mail_live_smoke_20261130.py", "web/api/routes/mail_campaign_worker.py"], "false"),
+    ("workflow_run", ["scripts/servgo_mail_live_smoke_20261130.py", "web/api/routes/mail_campaign_worker.py"], "true"),
+    ("workflow_run", ["web/api/routes/mail_company_search.py"], "true"),
+    ("workflow_run", ["docs/other.md"], "false"),
+    ("workflow_dispatch", ["docs/other.md"], "true"),
+])
+def test_main_trigger_scope_executes_against_git_history(tmp_path, event, changed, expected):
+    import subprocess
+    import textwrap
+    from pathlib import Path
+
+    workflow = Path(".github/workflows/servgo-mail-live-smoke-20261130.yml").read_text()
+    scope = textwrap.dedent(workflow.split("        id: scope\n", 1)[1]
+                            .split("        run: |\n", 1)[1]
+                            .split("      - uses:", 1)[0])
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Smoke test")
+    git("config", "user.email", "smoke@example.invalid")
+    git("commit", "-q", "--allow-empty", "-m", "Before")
+    before = git("rev-parse", "HEAD")
+    for filename in changed:
+        target = tmp_path / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("test change")
+    git("add", ".")
+    git("commit", "-q", "-m", "Reviewed update")
+    output = tmp_path / "github-output"
+    subprocess.run(["bash", "-e", "-c", scope], cwd=tmp_path, check=True,
+                   env={**os.environ, "EVENT": event, "BEFORE": before, "GITHUB_OUTPUT": str(output)})
+    assert output.read_text().strip() == "run=" + expected
