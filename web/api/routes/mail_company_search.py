@@ -1581,7 +1581,7 @@ def _studio_search_progress(job_id: str | None):
                     "AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(search_hit.email)))",
                     (row["id"],)).fetchone()[0]
             return {"available": True, "job": job}
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
         return {"available": False}
 
 
