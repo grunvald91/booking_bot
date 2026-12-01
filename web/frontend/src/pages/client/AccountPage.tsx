@@ -8,6 +8,7 @@ import { TelegramAccountLink } from '../../components/TelegramAccountLink'
 import { ClientShell } from '../../components/ClientShell'
 import { YandexAccountLink } from '../../components/YandexAccountLink'
 import { VkAccountLink } from '../../components/VkAccountLink'
+import { NotificationSetup } from '../../components/NotificationSetup'
 
 export function AccountPage() {
   const [account, setAccount] = useState<Awaited<ReturnType<typeof api.emailAccount>> | null>(null)
@@ -36,6 +37,7 @@ export function AccountPage() {
       {account?.telegram ? <div className="bf-account-card"><span className="bf-kicker">Telegram привязан</span><strong>{account.telegram.username ? `@${account.telegram.username}` : account.telegram.id}</strong></div> : account?.email && (account.telegram_link_available ? <TelegramAccountLink /> : <p className="bf-intro">Привязка Telegram пока не настроена администратором платформы.</p>)}
       <YandexAccountLink />
       <VkAccountLink />
+      <NotificationSetup staff={isAdmin || isMaster} />
       <div className="bf-account-actions">
         <Link to="/workspace/studio-entry" className="bf-account-row"><Sparkles /><span>ServGo Studio</span></Link>
         {isMaster && <Link to="/master" className="bf-account-row"><CalendarDays /><span>Моё расписание мастера</span></Link>}

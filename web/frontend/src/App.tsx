@@ -33,7 +33,7 @@ import { SalesSettingsPage } from './pages/admin/SalesSettingsPage'
 import { RentalBookingStatusPage } from './pages/client/RentalBookingStatusPage'
 import { LegalPage } from './pages/client/LegalPage'
 import { applySeo } from './utils/seo'
-import { postLoginPath } from './utils/postLogin'
+import { postLoginPath, loginPathFor } from './utils/postLogin'
 import { routeAccess } from './utils/authRouteAccess'
 
 const BookingPage = lazy(() => import('./pages/client/BookingPage').then(module => ({ default: module.BookingPage })))
@@ -73,23 +73,25 @@ function UnifiedLogoutPage() {
   return <div role="status" style={{ padding: 24 }}>Завершаем выход из аккаунта…</div>
 }
 
-function ProtectedRoute({ children, restorationPending, loginPath = '/login' }: { children: React.ReactNode; restorationPending: boolean; loginPath?: string }) {
+function ProtectedRoute({ children, restorationPending, loginPath }: { children: React.ReactNode; restorationPending: boolean; loginPath?: string }) {
+  const location = useLocation()
   const access = routeAccess(
     localStorage.getItem('token'), localStorage.getItem('userRole'), false, restorationPending,
     localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1',
   )
   if (access === 'wait') return <div role="status" className="sg-route-loading">Восстанавливаем вход…</div>
-  if (access === 'login') return <Navigate to={loginPath} replace />
+  if (access === 'login') return <Navigate to={loginPath || loginPathFor(location.pathname, location.search)} replace />
   return <>{children}</>
 }
 
 function AdminRoute({ children, restorationPending }: { children: React.ReactNode; restorationPending: boolean }) {
+  const location = useLocation()
   const access = routeAccess(
     localStorage.getItem('token'), localStorage.getItem('userRole'), true, restorationPending,
     localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1',
   )
   if (access === 'wait') return <div role="status" style={{ padding: 24 }}>Восстанавливаем вход…</div>
-  if (access === 'login') return <Navigate to="/login" replace />
+  if (access === 'login') return <Navigate to={loginPathFor(location.pathname, location.search)} replace />
   return <>{children}</>
 }
 
@@ -152,7 +154,11 @@ function App() {
         }
         if (localStorage.getItem('token')) {
           try {
-            await api.getMe()
+            const checkedToken = localStorage.getItem('token')
+            const me = await api.getMe()
+            if (active && checkedToken === localStorage.getItem('token') && checkedToken) {
+              localStorage.setItem('servgoUserId', String(me.id))
+            }
             return
           } catch (error) {
             // Preserve the session during temporary network/server outages.

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Bell, BellOff, CheckCircle2 } from 'lucide-react'
-import { enableServGoPush, supportsWebPush } from '../utils/pwa'
+import { enableServGoPush, supportsWebPush, servGoPushEnabled, invalidateServGoPush } from '../utils/pwa'
 
 type State = 'checking' | 'idle' | 'enabled' | 'denied' | 'unsupported' | 'error'
 
@@ -8,26 +8,67 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
   const [state, setState] = useState<State>(() => !supportsWebPush() ? 'unsupported' : Notification.permission === 'denied' ? 'denied' : 'checking')
   const [message, setMessage] = useState('')
 
+  const sequence = useRef(0)
+  const action = useRef(false)
   useEffect(() => {
-    if (!supportsWebPush() || Notification.permission === 'denied') return
-
-    navigator.serviceWorker.ready
-      .then((registration) => registration.pushManager.getSubscription())
-      .then((subscription) => setState(subscription ? 'enabled' : 'idle'))
-      .catch(() => setState('idle'))
-  }, [])
+    let active = true
+    const refresh = () => {
+      if (action.current) return
+      const seq = ++sequence.current
+      if (!supportsWebPush()) { setState('unsupported'); return }
+      if (Notification.permission === 'denied') { setState('denied'); return }
+      setState('checking')
+      void servGoPushEnabled(notifyToken).then(enabled => {
+        if (active && seq === sequence.current) setState(enabled ? 'enabled' : 'idle')
+      }).catch(() => {
+        if (active && seq === sequence.current) {
+          setState('error'); setMessage('Не удалось проверить подписку. Повторите при подключении к интернету.')
+        }
+      })
+    }
+    refresh()
+    const changed = () => { sequence.current++; setState('idle'); setMessage(''); refresh() }
+    window.addEventListener('focus', refresh)
+    window.addEventListener('servgo-account-changed', changed)
+    window.addEventListener('servgo-logout', changed)
+    return () => {
+      active = false; sequence.current++
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('servgo-account-changed', changed)
+      window.removeEventListener('servgo-logout', changed)
+    }
+  }, [notifyToken])
 
   const enable = async () => {
+    if (action.current) return
+    action.current = true
+    const seq = ++sequence.current
     setState('checking')
     setMessage('')
     try {
       await enableServGoPush(notifyToken)
-      setState('enabled')
+      if (sequence.current === seq) setState('enabled')
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Не удалось включить уведомления'
-      setMessage(text)
-      setState(Notification.permission === 'denied' ? 'denied' : 'error')
-    }
+      if (sequence.current === seq) {
+        setMessage(text)
+        setState(Notification.permission === 'denied' ? 'denied' : 'error')
+      }
+    } finally { action.current = false }
+  }
+
+  const disable = async () => {
+    if (action.current) return
+    action.current = true
+    const seq = ++sequence.current
+    setState('checking'); setMessage('')
+    try {
+      const ok = await invalidateServGoPush()
+      if (sequence.current === seq) {
+        setState(ok ? 'idle' : 'error')
+        if (!ok) setMessage('Не удалось подтвердить отключение. Повторите или запретите уведомления в настройках устройства.')
+      }
+    } finally { action.current = false }
   }
 
   if (state === 'unsupported') {
@@ -54,6 +95,7 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
           <div>
             <p className="ds-text" style={{ fontWeight: 700 }}>Напоминания ServGo включены</p>
             <p className="ds-sub" style={{ marginTop: 2 }}>{staff ? 'Будем присылать уведомления о новых записях и предоплатах на проверке.' : 'Будем присылать системные уведомления о предстоящих визитах.'}</p>
+            <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" style={{ minHeight: 44, marginTop: 8 }} onClick={() => void disable()}>Отключить на этом устройстве</button>
           </div>
         </div>
       </div>
@@ -73,14 +115,14 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
               ? 'Разрешите уведомления для ServGo в настройках браузера или телефона.'
               : staff ? 'Включите уведомления о записях и отправленных предоплатах. Они не зависят от Telegram.' : 'Включите системные напоминания ServGo. Они не зависят от Telegram.'}
           </p>
-          {message && <p className="ds-sub" style={{ marginTop: 6, color: 'var(--s-danger)' }}>{message}</p>}
+          {message && <p role="status" className="ds-sub" style={{ marginTop: 6, color: 'var(--s-danger)' }}>{message}</p>}
           {state !== 'denied' && (
             <button
               type="button"
               onClick={enable}
               disabled={state === 'checking'}
               className="ds-btn ds-btn--primary ds-btn--sm"
-              style={{ marginTop: 10 }}
+              style={{ marginTop: 10, minHeight: 44 }}
             >
               {state === 'checking' ? 'Подключаем…' : 'Включить напоминания'}
             </button>

@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CalendarCheck2, ChevronDown, Mail, Phone, Send, Sparkles, Users } from 'lucide-react'
 import { Logo } from '../../components/Logo'
 import './login.css'
-import { consumeLoginDestination, pendingLoginDestination, postLoginPath, rememberLoginDestination, STUDIO_ENTRY } from '../../utils/postLogin'
+import { pendingLoginDestination, postLoginPath, rememberLoginDestination, roleAllowsDestination, STUDIO_ENTRY } from '../../utils/postLogin'
 import { api, type TelegramLoginPayload } from '../../api/client'
 import { errorMessage, saveLogin } from '../../authUtils'
 import { ClientShell } from '../../components/ClientShell'
@@ -57,26 +57,23 @@ export function LoginPage() {
   const [method, setMethod] = useState<'email' | 'telegram' | 'phone' | null>(joinTelegram ? 'telegram' : 'email')
 
   useEffect(() => {
-    if (studioNext !== STUDIO_ENTRY) return
     rememberLoginDestination(studioNext)
     let active = true
-    const handleSavedLogin = () => {
-      if (!active || !localStorage.getItem('token')) return
-      void api.getMe().then(() => {
-        if (active && pendingLoginDestination() === STUDIO_ENTRY) {
-          consumeLoginDestination()
-          navigate(STUDIO_ENTRY, { replace: true })
-        }
-      }).catch(() => {})
+    const resume = () => {
+      const target = pendingLoginDestination()
+      const token = localStorage.getItem('token')
+      const role = localStorage.getItem('userRole')
+      if (!active || !target || !token || !role || !roleAllowsDestination(target,role)) return
+      void api.getMe().then(async () => {
+        // Explicit sign-in flows may already have consumed the destination.
+        if (!active || token !== localStorage.getItem('token') || pendingLoginDestination() !== target) return
+        const destination = await postLoginPath(role)
+        if (active && token === localStorage.getItem('token')) navigate(destination,{replace:true})
+      }).catch(() => { /* Keep the normal login page available. */ })
     }
-    if (localStorage.getItem('token')) void api.getMe().then(() => {
-      if (active && pendingLoginDestination() === STUDIO_ENTRY) {
-        consumeLoginDestination()
-        navigate(STUDIO_ENTRY, { replace: true })
-      }
-    }).catch(() => { /* The normal login page remains available. */ })
-    window.addEventListener('servgo-login-saved', handleSavedLogin)
-    return () => { active = false; window.removeEventListener('servgo-login-saved', handleSavedLogin) }
+    resume()
+    window.addEventListener('servgo-login-saved', resume)
+    return () => { active = false; window.removeEventListener('servgo-login-saved', resume) }
   }, [navigate, studioNext])
 
   useEffect(() => {

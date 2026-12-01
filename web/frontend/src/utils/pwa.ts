@@ -1,60 +1,142 @@
-import { api } from '../api/client'
-
+// Browser subscription possession is not proof of the current account binding.
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
 }
-
 export function isStandalonePwa() {
   return window.matchMedia?.('(display-mode: standalone)').matches
     || (window.navigator as Navigator & { standalone?: boolean }).standalone === true
 }
-
 export function supportsWebPush() {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 }
-
 export function urlBase64ToUint8Array(value: string) {
   const padding = '='.repeat((4 - (value.length % 4)) % 4)
   const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/')
   const raw = window.atob(base64)
-  return Uint8Array.from([...raw].map((char) => char.charCodeAt(0)))
+  return Uint8Array.from([...raw].map(char => char.charCodeAt(0)))
 }
 
-export async function enableServGoPush(notifyToken?: string | null) {
-  if (!supportsWebPush()) {
-    throw new Error('Web Push не поддерживается этим браузером')
-  }
-
-  const permission = await Notification.requestPermission()
-  if (permission !== 'granted') {
-    throw new Error(permission === 'denied' ? 'Уведомления запрещены в настройках браузера' : 'Разрешение на уведомления не получено')
-  }
-
-  const registration = await navigator.serviceWorker.ready
-  const { public_key } = await api.getPushPublicKey()
-
-  let subscription = await registration.pushManager.getSubscription()
-  if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(public_key),
-    })
-  }
-
+type SubscriptionBody = { endpoint: string; keys: { p256dh: string; auth: string }; notify_token?: string }
+function bodyOf(subscription: PushSubscription, notifyToken?: string | null): SubscriptionBody {
   const json = subscription.toJSON()
-  if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-    throw new Error('Браузер не вернул полную push-подписку')
-  }
-
-  await api.subscribePush({
-    endpoint: json.endpoint,
-    keys: {
-      p256dh: json.keys.p256dh,
-      auth: json.keys.auth,
-    },
-    notify_token: notifyToken || undefined,
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) throw new Error('Браузер не вернул полную push-подписку')
+  return { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }, notify_token: notifyToken || undefined }
+}
+let tail: Promise<unknown> = Promise.resolve()
+let generation = 0
+// Serialize local changes and, where supported, cross-tab changes. No tokens,
+// subscription endpoints or booking credentials are persisted by this module.
+function serialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = tail.then(() => navigator.locks?.request
+    ? navigator.locks.request('servgo-push-lifecycle', task) : task())
+  tail = next.catch(() => {})
+  return next
+}
+function bounded<T>(promise: Promise<T>, ms = 8000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('Сервис уведомлений не ответил')), ms)
+    promise.then(value => { window.clearTimeout(timer); resolve(value) }, err => { window.clearTimeout(timer); reject(err) })
   })
-
-  return subscription
+}
+async function request<T>(path: string, body?: SubscriptionBody, token?: string | null): Promise<T> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 8000)
+  try {
+    const response = await fetch('/api/notifications/' + path, {
+      method: body ? 'POST' : 'GET', cache: 'no-store', credentials: 'omit',
+      headers: { ...(body ? {'Content-Type':'application/json'} : {}), ...(token ? {Authorization:'Bearer '+token} : {}) },
+      body: body ? JSON.stringify(body) : undefined, signal: controller.signal,
+    })
+    if (!response.ok) throw new Error('Не удалось проверить или изменить подписку (HTTP ' + response.status + ')')
+    return await response.json() as T
+  } finally { window.clearTimeout(timer) }
+}
+async function registration(create = false): Promise<ServiceWorkerRegistration | undefined> {
+  if (!supportsWebPush()) return undefined
+  const existing = await bounded(navigator.serviceWorker.getRegistration('/'))
+  if (existing?.active || !create) return existing
+  return bounded(navigator.serviceWorker.ready)
+}
+async function retire(reg: ServiceWorkerRegistration, sub: PushSubscription): Promise<boolean> {
+  // Retire locally even offline. Server revoke requires the matching keys but
+  // no active login and never reveals account information.
+  const remote = (() => {
+    try { return request<{ok:boolean}>('revoke', bodyOf(sub)).then(r => r.ok, () => false) }
+    catch { return Promise.resolve(false) }
+  })()
+  const local = bounded(sub.unsubscribe()).then(Boolean, () => false)
+  const close = bounded(reg.getNotifications()).then(items => items.forEach(item => item.close()), () => {})
+  const [revoked, removed] = await Promise.all([remote, local, close])
+  return revoked || removed
+}
+export function invalidateServGoPush(): Promise<boolean> {
+  generation += 1
+  if (!supportsWebPush()) return Promise.resolve(true)
+  return serialized(async () => {
+    const reg = await registration()
+    if (!reg) return true
+    const sub = await bounded(reg.pushManager.getSubscription())
+    if (!sub) {
+      await bounded(reg.getNotifications()).then(items => items.forEach(item => item.close()), () => {})
+      return true
+    }
+    return retire(reg, sub)
+  }).catch(() => false)
+}
+function identity(notifyToken?: string | null) {
+  const token = localStorage.getItem('token')
+  const epoch = generation
+  const current = () => epoch === generation && token === localStorage.getItem('token')
+    && !(token && localStorage.getItem('servgoExplicitLogout') === '1')
+  return { token, current, allowed: !!(token || notifyToken) }
+}
+export async function servGoPushEnabled(notifyToken?: string | null): Promise<boolean> {
+  const context = identity(notifyToken)
+  if (!supportsWebPush() || Notification.permission !== 'granted' || !context.allowed) return false
+  return serialized(async () => {
+    if (!context.current()) return false
+    const reg = await registration()
+    const sub = reg && await bounded(reg.pushManager.getSubscription())
+    if (!sub) return false
+    const status = await request<{enabled:boolean}>('subscription-status',bodyOf(sub,notifyToken),context.token)
+    return context.current() && status.enabled === true
+  })
+}
+export async function enableServGoPush(notifyToken?: string | null) {
+  if (!supportsWebPush()) throw new Error('Web Push не поддерживается этим браузером')
+  const context = identity(notifyToken)
+  if (!context.allowed || !context.current()) throw new Error('Войдите в аккаунт или откройте свою запись')
+  // Request directly in the user gesture, before any async registration work.
+  const permission = await Notification.requestPermission()
+  if (permission !== 'granted') throw new Error(permission === 'denied' ? 'Уведомления запрещены в настройках браузера' : 'Разрешение на уведомления не получено')
+  return serialized(async () => {
+    if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+    const reg = await registration(true)
+    if (!reg) throw new Error('Приложение ещё не готово. Повторите подключение.')
+    let sub = await bounded(reg.pushManager.getSubscription())
+    if (sub) {
+      const status = await request<{enabled:boolean}>('subscription-status',bodyOf(sub,notifyToken),context.token)
+      if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+      if (status.enabled) return sub
+      if (!await retire(reg,sub)) throw new Error('Не удалось отключить предыдущую подписку')
+      sub = await bounded(reg.pushManager.getSubscription())
+      if (sub) throw new Error('Браузер не удалил предыдущую подписку. Повторите позже.')
+    }
+    const {public_key} = await request<{public_key:string}>('vapid-public-key')
+    if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+    const key = urlBase64ToUint8Array(public_key)
+    // Keep creation serialized until it settles; a late subscription must not
+    // be created after the account-switch cleanup has finished.
+    sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
+    try {
+      if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+      await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+      return sub
+    } catch (error) {
+      await retire(reg,sub)
+      throw error
+    }
+  })
 }

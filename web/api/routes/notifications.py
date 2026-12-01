@@ -6,10 +6,10 @@ after a guest booking, to the booking owner resolved by the booking notify_token
 """
 
 from datetime_utils import utc_now
-from datetime import datetime
+from secrets import compare_digest
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,14 +22,14 @@ router = APIRouter()
 
 
 class PushKeysIn(BaseModel):
-    p256dh: str = Field(min_length=1)
-    auth: str = Field(min_length=1)
+    p256dh: str = Field(min_length=1, max_length=1024)
+    auth: str = Field(min_length=1, max_length=1024)
 
 
 class PushSubscriptionIn(BaseModel):
     endpoint: str = Field(min_length=8, max_length=4096)
     keys: PushKeysIn
-    notify_token: Optional[str] = None
+    notify_token: Optional[str] = Field(default=None, max_length=128)
 
 
 async def _resolve_subscription_user(
@@ -37,10 +37,9 @@ async def _resolve_subscription_user(
     user: Optional[User],
     db: AsyncSession,
 ) -> User:
-    if user:
-        return user
-
     if not body.notify_token:
+        if user:
+            return user
         raise HTTPException(status_code=401, detail="Authentication or booking notify token required")
 
     booking_result = await db.execute(
@@ -50,11 +49,59 @@ async def _resolve_subscription_user(
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
 
+    if user:
+        if booking.client_id != user.id:
+            raise HTTPException(status_code=403, detail="Booking belongs to another account")
+        return user
+
     user_result = await db.execute(select(User).where(User.id == booking.client_id))
     booking_user = user_result.scalar_one_or_none()
     if not booking_user:
         raise HTTPException(status_code=404, detail="Booking client not found")
     return booking_user
+
+
+def _same_keys(subscription: PushSubscription, body: PushSubscriptionIn) -> bool:
+    # Browser-held subscription secrets are required even to revoke an endpoint.
+    return (compare_digest(subscription.p256dh.encode(), body.keys.p256dh.encode())
+            and compare_digest(subscription.auth.encode(), body.keys.auth.encode()))
+
+
+@router.post("/subscription-status")
+async def subscription_status(
+    body: PushSubscriptionIn,
+    response: Response,
+    user: Optional[User] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    owner = await _resolve_subscription_user(body, user, db)
+    sub = await db.scalar(select(PushSubscription).where(
+        PushSubscription.endpoint == body.endpoint, PushSubscription.user_id == owner.id,
+        PushSubscription.is_active.is_(True),
+    ))
+    return {"enabled": bool(sub and _same_keys(sub, body))}
+
+
+@router.post("/revoke")
+async def revoke_browser_subscription(
+    body: PushSubscriptionIn,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Only revoke; never disclose the owner or whether an endpoint exists.
+
+    Proof of both browser-held keys allows logout from an expired session or
+    an anonymous guest booking, without keeping any booking credential.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    sub = await db.scalar(select(PushSubscription).where(
+        PushSubscription.endpoint == body.endpoint).with_for_update())
+    if sub and _same_keys(sub, body) and sub.is_active:
+        sub.is_active = False
+        sub.updated_at = utc_now()
+        await db.commit()
+    return {"ok": True}
 
 
 @router.get("/vapid-public-key")
@@ -76,11 +123,14 @@ async def subscribe(
     owner = await _resolve_subscription_user(body, user, db)
 
     result = await db.execute(
-        select(PushSubscription).where(PushSubscription.endpoint == body.endpoint)
+        select(PushSubscription).where(PushSubscription.endpoint == body.endpoint).with_for_update()
     )
     subscription = result.scalar_one_or_none()
 
+    newly_bound = not subscription or not subscription.is_active
     if subscription:
+        if not _same_keys(subscription, body) or (subscription.is_active and subscription.user_id != owner.id):
+            raise HTTPException(status_code=409, detail="Reset the previous browser subscription first")
         subscription.user_id = owner.id
         subscription.p256dh = body.keys.p256dh
         subscription.auth = body.keys.auth
@@ -103,7 +153,7 @@ async def subscribe(
     # the browser a notify_token. Deliver the already-created booking event now
     # so guest clients get the same immediate PWA confirmation as authenticated
     # clients. Prepayment-gated bookings wait for owner confirmation.
-    if body.notify_token:
+    if body.notify_token and newly_bound:
         try:
             booking_result = await db.execute(
                 select(Booking)
@@ -116,7 +166,7 @@ async def subscribe(
                 )
             )
             booking = booking_result.scalar_one_or_none()
-            if booking and booking.status in ("pending", "confirmed", "prepayment_confirmed"):
+            if booking and booking.client_id == owner.id and booking.status in ("pending", "confirmed", "prepayment_confirmed"):
                 from bot.services.webpush import send_client_event_webpush
                 event_kind = (
                     "rental_request_created"
@@ -147,7 +197,7 @@ async def unsubscribe(
         )
     )
     subscription = result.scalar_one_or_none()
-    if subscription:
+    if subscription and _same_keys(subscription, body):
         subscription.is_active = False
         subscription.updated_at = utc_now()
         await db.commit()
