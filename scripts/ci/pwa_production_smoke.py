@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ORIGIN = "https://servgo.ru"
+LEGACY_ORIGINS = {"https://growth.servgo.ru", "https://mail.servgo.ru"}
 LIMIT = 2_000_000
 TIMEOUT = 8
 
@@ -26,20 +27,25 @@ class Head(HTMLParser):
     def __init__(self):
         super().__init__()
         self.manifests = []
+        self.scripts = []
         self.root = False
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         if tag == "link" and "manifest" in (values.get("rel") or "").split():
             self.manifests.append(values.get("href"))
+        if tag == "script":
+            self.scripts.append(values.get("src"))
         if values.get("id") == "root":
             self.root = True
 
-def get(path):
+def get(path, origin=ORIGIN):
+    if origin not in LEGACY_ORIGINS | {ORIGIN}:
+        raise ValueError("Unapproved origin")
     if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
         raise ValueError("Only fixed local paths allowed")
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
-        response = opener.open(Request(ORIGIN + path, headers={
+        response = opener.open(Request(origin + path, headers={
             "User-Agent": "ServGoPWAReadOnlySmoke/1.0", "Accept": "*/*",
             "Cache-Control": "no-cache"}), timeout=TIMEOUT)
     except HTTPError as exc:
@@ -75,7 +81,7 @@ def manifest_ok(body):
         m = json.loads(body)
         if not isinstance(m, dict):
             return False
-        if not (m.get("scope") == "/" and m.get("start_url") == "/" and m.get("display") == "standalone"):
+        if not (m.get("id") == "/" and m.get("scope") == "/" and m.get("start_url") == "/" and m.get("display") == "standalone"):
             return False
         icons = m.get("icons")
         if not isinstance(icons, list) or not all(isinstance(i, dict) for i in icons):
@@ -109,11 +115,26 @@ def check(path, kind, r):
     if kind == "shell":
         h = Head()
         h.feed(body.decode("utf-8", "replace"))
-        ok = status == 200 and mime == "text/html" and h.root and h.manifests == ["/manifest.webmanifest"]
+        ok = status == 200 and mime == "text/html" and h.root and h.manifests == ["/manifest.webmanifest"] and h.scripts.count("/pwa-core.js") == 1
     elif kind == "manifest":
         ok = status == 200 and mime in {"application/manifest+json", "application/json"} and manifest_ok(body)
     elif kind == "worker":
         ok = status == 200 and mime in {"text/javascript", "application/javascript"} and b"addEventListener" in body and b"fetch" in body
+    elif kind == "core":
+        ok = status == 200 and mime in {"text/javascript", "application/javascript"} and all(
+            marker in body for marker in (b"window.ServGoPWA", b"servgo-pwa-state", b"enableInstallPrompt", b"checkForUpdate"))
+    elif kind == "controls":
+        ok = status == 200 and mime == "text/css" and b".sg-pwa-panel" in body
+    elif kind == "offline":
+        ok = status == 200 and mime == "text/html" and "Нет соединения с ServGo".encode() in body
+    elif kind == "asset-inventory":
+        try:
+            assets = json.loads(body)
+            ok = status == 200 and isinstance(assets, list) and bool(assets) and all(
+                isinstance(p, str) and p.startswith("/assets/") and "?" not in p and "#" not in p and ".." not in p
+                for p in assets) and any(p.endswith(".js") for p in assets) and any(p.endswith(".css") for p in assets)
+        except (ValueError, TypeError):
+            ok = False
     elif kind == "png":
         ok = status == 200 and mime == "image/png" and png_ok(path, body)
     elif kind == "svg":
@@ -136,8 +157,11 @@ def check(path, kind, r):
 
 CHECKS = [
     ("/", "shell"), ("/login", "shell"), ("/admin", "shell"),
-    ("/workspace/studio-entry", "shell"), ("/workspace/mail", "shell"),
+    ("/my", "shell"), ("/master", "shell"), ("/admin/schedule", "shell"),
+    ("/workspace/studio-entry", "shell"), ("/workspace/growth", "shell"), ("/workspace/mail", "shell"), ("/mail", "shell"),
     ("/manifest.webmanifest", "manifest"), ("/sw.js", "worker"),
+    ("/pwa-core.js", "core"), ("/pwa-controls.css", "controls"),
+    ("/offline.html", "offline"), ("/offline-assets.json", "asset-inventory"),
     ("/icon-192.png", "png"), ("/icon-512.png", "png"),
     ("/icon-maskable-512.png", "png"), ("/apple-touch-icon.png", "png"),
     ("/favicon.svg", "svg"), ("/api/health", "health"),
@@ -160,10 +184,29 @@ def audit(fetch=get):
                      "redirect_path": safe_target(path, r.get("location", ""))})
     return rows
 
+# Legacy URLs must remain available, not forcibly redirected to another origin.
+# Anonymous checks do not prove an authenticated legacy session still works.
+def legacy_audit(fetch=get):
+    rows = []
+    for origin, path in (("https://growth.servgo.ru", "/studio"), ("https://mail.servgo.ru", "/")):
+        try:
+            r = fetch(path, origin)
+            status = r.get("status")
+            location = r.get("location") or ""
+            target = urlsplit(urljoin(origin + path, location))
+            same = target.scheme == "https" and target.netloc == urlsplit(origin).netloc
+            ok = (status == 200 and r.get("mime") == "text/html") or status in {401, 403} or (
+                status in {301, 302, 303, 307, 308} and bool(location) and same)
+            state = "unreachable" if "error" in r else "pass" if ok else "finding"
+        except (OSError, ValueError, TimeoutError):
+            status, state = None, "unreachable"
+        rows.append({"origin": origin, "path": path, "kind": "legacy", "status": status, "result": state})
+    return rows
+
 def self_test():
     def response(status=200, mime="text/html", body=b"", location=""):
         return {"status": status, "mime": mime, "body": body, "location": location}
-    shell = response(body=b'<link rel="manifest" href="/manifest.webmanifest"><div id="root"></div>')
+    shell = response(body=b'<link rel="manifest" href="/manifest.webmanifest"><script src="/pwa-core.js"></script><div id="root"></div>')
     assert check("/", "shell", shell)[0] == "pass"
     assert check("/studio", "studio-protected", shell)[0] == "finding"
     assert check("/studio/login", "studio-login", response(303, location="/login?next=abc"))[0] == "pass"
@@ -181,6 +224,10 @@ def self_test():
     assert png_ok("/icon-192.png", header)
     assert not png_ok("/icon-512.png", header)
     assert len(audit(lambda _: {"error": "timeout"})) == len(CHECKS)
+    assert all(r["result"] == "pass" for r in legacy_audit(lambda p, o: response(303, location="/studio/login")))
+    assert all(r["result"] == "finding" for r in legacy_audit(lambda p, o: response(303, location="https://servgo.ru/login")))
+    assert check("/offline-assets.json", "asset-inventory", response(200, "application/json", b'["/assets/main.js","/assets/main.css"]'))[0] == "pass"
+    assert check("/offline-assets.json", "asset-inventory", response(200, "application/json", b'["/api/my","/assets/main.css"]'))[0] == "finding"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -190,7 +237,7 @@ def main():
     if args.self_test:
         print("Production smoke self-test passed")
         return
-    rows = audit()
+    rows = audit() + legacy_audit()
     for row in rows:
         print("PWA LIVE:", json.dumps(row, ensure_ascii=False))
     counts = {s: sum(r["result"] == s for r in rows) for s in ("pass", "finding", "unreachable")}
