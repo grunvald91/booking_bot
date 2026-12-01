@@ -1116,3 +1116,214 @@ def test_provider_route_revalidates_owner_and_only_returns_flags(env, monkeypatc
     result = asyncio.run(search.studio_search_providers(7, key, DB()))
     assert result["exa"] is True and result["yandex"] is False
     assert all(type(value) is bool for value in result.values())
+
+
+def accumulated_job(steps, want=3, job_id="a"*32):
+    with owner_mail.db_open() as db:
+        search.initialize(db)
+        init_campaigns(db)
+        db.execute("INSERT INTO search_job (id,niche,city,want,provider,status,created_at,updated_at) "
+                   "VALUES (?,?,?,?, 'multi','running','t','t')",
+                   (job_id, steps[0]["niche"], steps[0]["city"], want))
+        db.execute("INSERT INTO search_accumulation (job_id,user_id,steps) VALUES (?,?,?)",
+                   (job_id, 7, json.dumps(steps)))
+    return job_id
+
+
+def step(niche, provider):
+    return {"niche": niche, "city": "Сочи", "provider": provider}
+
+
+def test_accumulation_uses_real_engines_fills_remaining_target_and_stops(env, monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", "synthetic-exa")
+    monkeypatch.setenv("SERVGO_EXA_MAX_RESULTS", "50")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    requests = []
+    calls = []
+
+    class ExaResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"results": [
+                {"url": "https://mint-studio.ru/about", "title": "Мята"},
+                {"url": "https://second.example", "title": "Лотос"},
+                {"url": "https://third.example", "title": "Лотос"},
+                {"url": "https://fourth.example", "title": "Мята"},
+            ]}
+
+    class Client(FakeClient):
+        async def post(self, url, *, headers, json):
+            assert url == "https://api.exa.ai/search"
+            requests.append(json)
+            return ExaResponse()
+
+    monkeypatch.setattr(search.httpx, "AsyncClient", Client)
+
+    async def studio_get(path):
+        calls.append(path)
+        if path.endswith("/capabilities"):
+            return {"enabled": True}
+        assert "skip=0" in path
+        return {"organizations": [{"id": "1", "name": "Мята", "website": "https://www.mint-studio.ru/"}]}
+
+    monkeypatch.setattr(search, "studio_get", studio_get)
+    emails = {"www.mint-studio.ru": "one@mint-studio.ru", "mint-studio.ru": "one@mint-studio.ru",
+              "second.example": "two@second.example", "third.example": "three@third.example",
+              "fourth.example": "four@fourth.example"}
+    monkeypatch.setattr(search, "research_public_site",
+                        lambda url, *args: {"mailto": [emails[search.urlsplit(url).hostname]], "excerpt": ""})
+    identifier = accumulated_job([step("салоны", "yandex"), step("студии", "exa"), step("отели", "2gis")])
+    asyncio.run(search.run_accumulated_job(identifier, "салоны", "Сочи", 3, dict(search.SERVGO)))
+    with owner_mail.db_open() as db:
+        view = search._view(db, identifier)
+        assert view["job"]["status"] == "done"
+        assert view["counts"]["ready"] == 3
+        assert {h["email"] for h in view["hits"]} == {"one@mint-studio.ru", "two@second.example", "three@third.example"}
+        assert view["job"]["accumulation"]["stages_completed"] == 2
+        assert view["job"]["accumulation"]["outcomes"] == [
+            {"provider": "yandex", "status": "done", "ready_total": 1},
+            {"provider": "exa", "status": "done", "ready_total": 3},
+        ]
+        pages = [r[0] for r in db.execute("SELECT page FROM search_page_cache ORDER BY page")]
+        assert pages == [1000, 2000]
+        rows, _ = search._studio_import_snapshot(db, identifier, "Тест кампании", "Только черновики")
+        assert len(rows) == 3
+    assert len(requests) == 1 and requests[0]["numResults"] == 10
+    assert not env.asked
+    assert search._studio_search_progress(identifier)["job"]["ready"] == 3
+
+
+def test_accumulation_blocked_source_is_not_retried_and_shortfall_is_explicit(env, monkeypatch):
+    identifier = accumulated_job([step("салоны", "2gis"), step("студии", "2gis"), step("салоны", "exa")])
+    env.routes[search.search_url("sochi", "салоны", 1)] = (429, "")
+    calls = []
+
+    async def exa(job_id, niche, city, want, brief, *, stage):
+        calls.append(niche)
+        stage.finish("done")
+
+    monkeypatch.setattr(search, "run_exa_job", exa)
+    asyncio.run(search.run_accumulated_job(identifier, "салоны", "Сочи", 3, dict(search.SERVGO)))
+    with owner_mail.db_open() as db:
+        view = search._view(db, identifier)
+    assert view["job"]["status"] == "done"
+    assert "0 из 3" in view["job"]["message"]
+    assert [x["status"] for x in view["job"]["accumulation"]["outcomes"]] == ["blocked", "skipped", "done"]
+    assert len(env.asked) == 1 and calls == ["салоны"]
+
+
+def test_accumulation_resume_uses_cached_stage_and_keeps_previous_results(env, monkeypatch):
+    identifier = accumulated_job([step("салоны", "2gis"), step("студии", "exa")], want=2)
+    env.routes[search.search_url("sochi", "салоны", 1)] = (200, search_page(["1"], {"1": "Мята"}))
+    env.routes[search.firm_url("sochi", "1")] = (200, firm_page("1", "Мята", CONTACTS_FULL))
+    seen = []
+
+    async def interrupted(job_id, niche, city, want, brief, *, stage):
+        seen.append(stage.index)
+        assert search._save_page(job_id, stage.page(0), [{"saved": True}])
+        stage.finish("interrupted")
+
+    monkeypatch.setattr(search, "run_exa_job", interrupted)
+    asyncio.run(search.run_accumulated_job(identifier, "салоны", "Сочи", 2, dict(search.SERVGO)))
+    with owner_mail.db_open() as db:
+        view = search._view(db, identifier)
+        assert view["job"]["status"] == "interrupted" and view["counts"]["ready"] == 1
+        _, snapshot = search._resume_snapshot(db, identifier, studio=True)
+    assert snapshot["accumulation"]["stages_completed"] == 1
+
+    async def resume_stage(job_id, niche, city, want, brief, *, stage):
+        seen.append(stage.index)
+        assert search._saved_page(job_id, stage.page(0)) == [{"saved": True}]
+        stage.finish("done")
+
+    monkeypatch.setattr(search, "run_exa_job", resume_stage)
+
+    async def resume():
+        receipt = search.StudioResumeInput(request_id="b"*32, revision=snapshot["revision"])
+        assert (await search._resume_search(identifier, data=receipt))["resumed"]
+        task = search.RUNNING[identifier]
+        assert (await search._resume_search(identifier, data=receipt))["resumed"]
+        await task
+
+    asyncio.run(resume())
+    assert seen == [1, 1]
+    assert env.asked.count(search.firm_url("sochi", "1")) == 1
+    with owner_mail.db_open() as db:
+        view = search._view(db, identifier)
+        assert view["counts"]["ready"] == 1 and view["job"]["status"] == "done"
+        assert view["job"]["accumulation"]["stages_completed"] == 2
+
+
+def test_accumulation_plan_is_bounded_and_only_exact_owner_can_launch(env, monkeypatch):
+    async def profile(_):
+        return {"name": "ServGo"}
+
+    async def caps():
+        return {"exa": True, "2gis": True, "yandex": True}
+
+    async def suggest(*args, **kwargs):
+        return {"city": "", "queries": [{"query": x, "why": ""} for x in ("салоны", "студии", "отели")]}
+
+    monkeypatch.setattr(search, "company_brief", profile)
+    monkeypatch.setattr(search, "_suggest_for_brief", suggest)
+    request = search.AutoSearchPlanInput(city="Сочи", want=25)
+    plan = asyncio.run(search._auto_search_plan(request, capability_reader=caps))
+    assert len(plan["accumulation"]["steps"]) == 6 and plan["accumulation"]["target"] == 25
+    assert len({(x["niche"], x["provider"]) for x in plan["accumulation"]["steps"]}) == 6
+    restricted = asyncio.run(search._auto_search_plan(request.model_copy(update={"provider": "exa"}),
+                                                        capability_reader=caps))
+    assert {x["provider"] for x in restricted["accumulation"]["steps"]} == {"exa"}
+    identifier = "a"*32
+    search.enqueue_plan(request, 7, identifier)
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET status='ready',result=? WHERE id=?", (json.dumps(plan), identifier))
+    launch = search.StudioSearchInput(**{k: plan["steps"][0][k] for k in ("niche", "city", "provider")},
+                                       want=25, accumulate=True, request_id=identifier)
+    schedule = search._check_plan_launch(launch, 7)
+    assert schedule == plan["accumulation"]["steps"]
+    for value, user in ((launch, 8), (launch.model_copy(update={"want": 24}), 7),
+                        (launch.model_copy(update={"request_id": "c"*32}), 7),
+                        (launch.model_copy(update={"provider": "exa"}), 7)):
+        with pytest.raises(search.HTTPException):
+            search._check_plan_launch(value, user)
+
+    calls = []
+
+    async def engine(*args):
+        calls.append(args[0])
+        search._finish(args[0], "done")
+
+    monkeypatch.setattr(search, "run_accumulated_job", engine)
+
+    async def launch_twice():
+        first = await search._start_accumulated_search(launch, 7, schedule)
+        task = search.RUNNING[identifier]
+        assert await search._start_accumulated_search(launch, 7, schedule) == first
+        await task
+        search.RUNNING.pop(identifier, None)
+
+    asyncio.run(launch_twice())
+    assert calls == [identifier]
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT count(*) FROM search_job").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM search_accumulation").fetchone()[0] == 1
+
+
+def test_accumulation_duplicate_contact_upgrade_and_exclusions(env):
+    identifier = accumulated_job([step("салоны", "exa")], want=2)
+    stage = search.SearchStage(0)
+    with owner_mail.db_open() as db:
+        db.execute("INSERT INTO search_hit(job_id,firm_id,name,website) VALUES (?,?,?,?)",
+                   (identifier, "old", "Мята", "https://www.mint-studio.ru/about"))
+        db.execute("INSERT INTO campaign_exclusions(email,reason,created_at) VALUES (?,?,?)",
+                   ("excluded@example.org", "test", "t"))
+        assert not search._stage_accept(db, identifier, "excluded", {"email": "excluded@example.org"}, 1, 2, stage)
+        improved = {"email": "new@mint-studio.ru", "website": "https://mint-studio.ru"}
+        assert search._stage_accept(db, identifier, "new", improved, 1, 2, stage)
+        assert not db.execute("SELECT 1 FROM search_hit WHERE firm_id='old'").fetchone()
+        db.execute("INSERT INTO search_hit(job_id,firm_id,name,email,website,fit) VALUES (?,?,?,?,?,1)",
+                   (identifier, "new", "Мята", improved["email"], improved["website"]))
+        assert not search._stage_accept(db, identifier, "duplicate",
+                                        {"email": "NEW@mint-studio.ru", "website": "https://other.example"}, 1, 2, stage)
