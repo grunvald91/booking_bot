@@ -1787,11 +1787,16 @@ def _resume_snapshot(db, job_id, *, studio=False):
     found, ready = db.execute(
         "SELECT count(*), COALESCE(SUM(fit=1 AND email!=''),0) FROM search_hit WHERE job_id=?",
         (job_id,)).fetchone()
-    revision = hashlib.sha256(json.dumps(
-        [job_id,state,row["updated_at"],row["provider"],row["niche"],row["city"],row["want"],
-         row["company_brief"],found,ready],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    values = [job_id,state,row["updated_at"],row["provider"],row["niche"],row["city"],row["want"],
+              row["company_brief"],found,ready]
+    extra = {}
+    if row["provider"] == "multi":
+        ready = _stage_ready(db, job_id)
+        extra["accumulation"] = _accumulation_summary(db, job_id)
+        values.extend([ready, extra["accumulation"]])
+    revision = hashlib.sha256(json.dumps(values,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     return row, {"id":job_id,"status":state,"provider":row["provider"],"want":row["want"],
-                 "found":found,"ready":ready,"revision":revision}
+                 "found":found,"ready":ready,"revision":revision, **extra}
 
 
 class StudioResumeInput(BaseModel):
@@ -1831,8 +1836,7 @@ def _validate_resume(row, snapshot, data):
     if snapshot["status"] not in RESUMABLE:
         raise HTTPException(409, "Этот поиск не требует возобновления")
     if row["provider"] == "multi":
-        with db_open() as db:
-            accumulation = _accumulation_summary(db, row["id"])
+        accumulation = snapshot["accumulation"]
         if accumulation["stages_completed"] >= accumulation["stages_total"]:
             raise HTTPException(409, "Лимит этапов исчерпан; требуется новый план")
     if data is not None and (not hmac.compare_digest(snapshot["revision"], data.revision)
