@@ -494,6 +494,16 @@ def _stage_accept(db, job_id, firm_id, card, fit, want, stage):
     return True
 
 
+def _known_firm_ids(db, job_id, stage):
+    # For accumulated searches only settled contacts are final. A later stage
+    # may enrich the same provider ID with a previously missing email or fit.
+    sql = "SELECT firm_id FROM search_hit WHERE job_id=?"
+    if stage is not None:
+        sql += (" AND (imported=1 OR fit=0 OR fit_reason='Проверено владельцем вручную'"
+                " OR (fit=1 AND email!=''))")
+    return {row["firm_id"] for row in db.execute(sql, (job_id,))}
+
+
 def _stage_known(db, job_id, website, email=""):
     host = _stage_host(website)
     email = (email or "").strip().lower()
@@ -533,7 +543,7 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
     try:
         with db_open() as db:
             initialize(db)
-            known_ids = {r["firm_id"] for r in db.execute("SELECT firm_id FROM search_hit WHERE job_id=?", (job_id,))}
+            known_ids = _known_firm_ids(db, job_id, stage)
             ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                                (job_id,)).fetchone()[0]
         if stage is not None:
@@ -704,7 +714,7 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
             _touch(db, job_id, **({"pages_total": 1, "found_total": len(candidates)} if stage is None else {}))
         with db_open() as db:
             initialize(db)
-            known_ids = {r["firm_id"] for r in db.execute("SELECT firm_id FROM search_hit WHERE job_id=?", (job_id,))}
+            known_ids = _known_firm_ids(db, job_id, stage)
             ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                                (job_id,)).fetchone()[0]
 
@@ -792,8 +802,7 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
             return
         with db_open() as db:
             initialize(db)
-            known_ids = {r["firm_id"] for r in db.execute(
-                "SELECT firm_id FROM search_hit WHERE job_id=?", (job_id,))}
+            known_ids = _known_firm_ids(db, job_id, stage)
             ready = db.execute(
                 "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                 (job_id,)).fetchone()[0]
