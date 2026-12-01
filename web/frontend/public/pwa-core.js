@@ -101,6 +101,8 @@
   }
   function ensureStyles() {
     if (!stylesheet) {
+      stylesheet = document.querySelector?.('link[rel="stylesheet"][href="/pwa-controls.css"]') || null
+      if (stylesheet) return
       stylesheet = node('link')
       stylesheet.rel = 'stylesheet'
       stylesheet.href = '/pwa-controls.css'
@@ -240,6 +242,37 @@
       enableInstallPrompt()
     }
   }
+  // Only react to an actual visual-viewport occlusion with an editable focused.
+  // Native resize already works through CSS; never treat pinch-zoom as a keyboard.
+  let viewportFrame = 0
+  function syncViewport() {
+    viewportFrame = 0
+    const root = document.documentElement
+    const vv = window.visualViewport
+    const focus = document.activeElement
+    const editable = !!focus && !focus.readOnly && !focus.disabled &&
+      (focus.isContentEditable || focus.tagName === 'TEXTAREA' ||
+        (focus.tagName === 'INPUT' && /^(text|tel|email|number|password|search|url)$/i.test(focus.type || 'text')))
+    const layoutHeight = root.clientHeight || window.innerHeight || 0
+    const top = vv ? Math.max(0, vv.offsetTop || 0) : 0
+    const bottom = vv ? Math.max(0, layoutHeight - vv.height - top) : 0
+    const keyboard = eligible && mode() === 'installed' && editable && vv &&
+      Math.abs(vv.scale - 1) < 0.02 && layoutHeight - vv.height > 120
+    if (!root.style) return
+    if (keyboard) {
+      root.dataset.sgKeyboard = 'open'
+      root.style.setProperty('--sg-keyboard-top', Math.round(top) + 'px')
+      root.style.setProperty('--sg-keyboard-bottom', Math.round(bottom) + 'px')
+      root.style.setProperty('--sg-keyboard-height', Math.round(vv.height) + 'px')
+    } else {
+      delete root.dataset.sgKeyboard
+      for (const prop of ['--sg-keyboard-top','--sg-keyboard-bottom','--sg-keyboard-height']) root.style.removeProperty(prop)
+    }
+  }
+  function queueViewport() {
+    if (viewportFrame || !window.requestAnimationFrame) return
+    viewportFrame = window.requestAnimationFrame(syncViewport)
+  }
   window.ServGoPWA = Object.freeze({ state, install, register, checkForUpdate, enableInstallPrompt, openSettings })
   if (eligible) {
     window.addEventListener('beforeinstallprompt', event => {
@@ -256,6 +289,13 @@
     })
     sw?.addEventListener('controllerchange', onControllerChange)
     if (document.body) attachServerControls()
+    window.visualViewport?.addEventListener('resize', queueViewport)
+    window.visualViewport?.addEventListener('scroll', queueViewport)
+    window.addEventListener('resize', queueViewport)
+    document.addEventListener?.('focusin', queueViewport)
+    document.addEventListener?.('focusout', queueViewport)
+    window.addEventListener('pageshow', queueViewport)
+    queueViewport()
     window.addEventListener('online', renderPanel)
     window.addEventListener('offline', renderPanel)
     if (document.readyState === 'complete') void register()

@@ -58,3 +58,93 @@
   }
 }
 @media(prefers-reduced-motion:reduce) { .sg-pwa-entry,.sg-pwa-panel button { transition:none; } }
+
+/* Native shell contract. Scope layout changes to installed ServGo, not Telegram,
+   ordinary websites, or the Studio v4 keyboard controller already in use. */
+.sg-route-loading {
+  min-height:100dvh; display:grid; place-content:center;
+  padding:24px; color:var(--s-text,#1b2d42); background:var(--s-bg,#fff);
+}
+html[data-theme="dark"] .sg-route-loading { background:var(--s-bg,#111a29); color:var(--s-text,#f0f5fc); }
+html[data-pwa-mode="installed"]:not(.tg-webapp) :is(.bf-root,.ds-screen) {
+  box-sizing:border-box; top:var(--sg-keyboard-top,0px); bottom:var(--sg-keyboard-bottom,0px);
+  overscroll-behavior:contain;
+}
+html[data-pwa-mode="installed"]:not(.tg-webapp) :is(.ds-shell-content,.bf-inner,.ds-sheet,.bf-sheet) {
+  overscroll-behavior-y:contain; scroll-padding-block:12px;
+}
+@media (max-width:899px) {
+  html[data-pwa-mode="installed"]:not(.tg-webapp) :is(.bf-root,.ds-screen):not(.is-focus) {
+    padding-top:env(safe-area-inset-top,0px);
+    padding-left:env(safe-area-inset-left,0px);
+    padding-right:env(safe-area-inset-right,0px);
+  }
+  html[data-pwa-mode="installed"]:not(.tg-webapp) .bf-device:has(.bf-inner):not(:has(.bf-tabbar,.bf-bottombar,.bf-chat-bar,.bf-home-footer)) {
+    padding-bottom:env(safe-area-inset-bottom,0px);
+  }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"]:not(.tg-webapp) :is(.bf-tabbar,.ds-bottomnav) {
+    display:none;
+  }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] :is(.bf-sheet-ov,.ds-sheet-ov:not(dialog),.ds-center-ov) {
+    top:var(--sg-keyboard-top,0px); bottom:var(--sg-keyboard-bottom,0px);
+  }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] :is(.bf-sheet,.ds-sheet,.ds-dialog) {
+    max-height:calc(var(--sg-keyboard-height,100dvh) - 24px);
+    overflow-y:auto;
+  }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] dialog.sg-create-business-dialog[open] {
+    top:var(--sg-keyboard-top,0px); bottom:auto; height:var(--sg-keyboard-height,100dvh);
+  }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] dialog.sg-create-business-dialog .sg-create-business-form {
+    max-height:var(--sg-keyboard-height,100dvh);
+  }
+}
+@media(pointer:coarse) {
+  html[data-pwa-mode="installed"] :is(.bf-root,.ds-screen,.sg-create-business-dialog) :is(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color]),textarea,select) {
+    font-size: max(16px,1em);
+  }
+  html[data-pwa-mode="installed"] :is(.bf-user,.ds-sheet-head .ds-icon-btn,.bf-sheet button) {
+    min-height:44px; min-width:44px;
+  }
+}
+html[data-pwa-mode="installed"] :is(.bf-user,.ds-bn,.bf-tab,.ds-more-item) {
+  touch-action:manipulation; user-select:none; -webkit-user-select:none;
+}
+html[data-pwa-mode="installed"] .bf-screen { animation:none; }
+/* Mail uses native document scrolling; do not make a second fixed viewport. */
+html[data-pwa-mode="installed"] body.servgo-mail-v2 {
+  box-sizing:border-box; min-height:100dvh;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-left:env(safe-area-inset-left,0px);
+  padding-right:env(safe-area-inset-right,0px);
+}
+html[data-pwa-mode="installed"] body.servgo-mail-v2 :is(main,.app) { min-height:100dvh; }
+html[data-pwa-mode="installed"] body.servgo-mail-v2 .mail-workspace-links {
+  min-width:0; flex-wrap:wrap;
+}
+@media(max-width:850px) {
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] body.servgo-mail-v2 :is(.mail-v3-nav,.fab) { visibility:hidden; }
+  html[data-pwa-mode="installed"][data-sg-keyboard="open"] body.servgo-mail-v2 :is(dialog,#search-dialog) {
+    max-height:calc(var(--sg-keyboard-height,100dvh) - 24px); overflow:auto;
+  }
+}
+@media(pointer:coarse) {
+  html[data-pwa-mode="installed"] body.servgo-mail-v2 :is(input:not([type=checkbox],[type=radio]),textarea,select) { font-size:16px; }
+  html[data-pwa-mode="installed"] body.servgo-mail-v2 .mail-workspace-links :is(a,button) {
+    min-height:44px; touch-action:manipulation;
+  }
+}
+/* Studio v4 owns its fixed header and home composer keyboard math. Only protect
+   the existing shared navigation and inputs, without overriding its gesture logic. */
+@media(pointer:coarse) {
+  html[data-pwa-mode="installed"] body[data-growth-design="v4"] :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),textarea,select) {
+    font-size: max(16px,1em);
+  }
+  html[data-pwa-mode="installed"] body[data-growth-design="v4"] .mobile-nav :is(a,summary) {
+    min-height:44px; touch-action:manipulation;
+  }
+}
+html[data-pwa-mode="installed"] body[data-growth-design="v4"] .shell { min-height:100dvh; }
+@media(prefers-reduced-motion:reduce) {
+  html[data-pwa-mode="installed"] :is(.bf-root,.ds-screen) :is(.bf-screen,.ds-sheet,.bf-sheet) { animation:none!important; transition:none!important; }
+}

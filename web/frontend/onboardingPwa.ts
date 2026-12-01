@@ -5,7 +5,7 @@ export function buildOnboardingPwa(source: string): string {
     if (source.split(before).length !== 2) throw new Error('Onboarding template changed: ' + before.slice(0, 80))
     source = source.replace(before, () => after)
   }
-  replaceOnce('<meta name="theme-color" content="#ffffff">', '<meta name="theme-color" content="#ffffff">\n  <meta name="robots" content="noindex,nofollow,noarchive">\n  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n  <link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" href="/apple-touch-icon.png">\n  <meta name="apple-mobile-web-app-capable" content="yes">\n  <meta name="apple-mobile-web-app-title" content="ServGo">\n  <script defer src="/pwa-core.js"></script>')
+  replaceOnce('<meta name="theme-color" content="#ffffff">', '<meta name="theme-color" content="#ffffff">\n  <meta name="robots" content="noindex,nofollow,noarchive">\n  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n  <link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" href="/apple-touch-icon.png">\n  <meta name="apple-mobile-web-app-capable" content="yes">\n  <meta name="apple-mobile-web-app-title" content="ServGo">\n  <link rel="stylesheet" href="/pwa-controls.css">\n  <script defer src="/pwa-core.js"></script>')
   // In-memory only: no form contents or idempotency payload in origin-wide storage.
   replaceOnce("const KEY='servgo-owner-onboarding-v1';", "const draft = new Map();\n    const formMemory = {getItem: key => draft.get(key) ?? null, setItem: (key, value) => draft.set(key, value), removeItem: key => draft.delete(key)};\n    const KEY='servgo-owner-onboarding-v1';")
   source = source.replaceAll('localStorage.', 'formMemory.')

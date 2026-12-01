@@ -212,6 +212,9 @@ jobs:
       - name: Check canonical onboarding mobile and desktop UI in isolated Chromium
         run: python scripts/check_servgo_onboarding_pwa_browser.py
 
+      - name: Verify installed shell and visual viewport contract
+        run: python scripts/check_servgo_pwa_native_shell.py
+
       - name: Check shared PWA install and update controls
         run: python scripts/check_servgo_pwa_controls_browser.py
 
@@ -223,6 +226,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: servgo-login-viewports
-          path: artifacts/login-viewports/*.png
+          path: |
+            artifacts/login-viewports/*.png
+            artifacts/pwa-native/*.png
           if-no-files-found: ignore
           retention-days: 7
