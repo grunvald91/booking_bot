@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/servgo_mail_live_smoke_20261130.py'
+      - 'tests/test_servgo_mail_live_smoke.py'
       - '.github/workflows/servgo-mail-live-smoke-20261130.yml'
   workflow_run:
     workflows: ["Release ServGo Studio Mail"]
@@ -26,7 +27,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
       - run: python -m py_compile scripts/servgo_mail_live_smoke_20261130.py
+      - run: python -m pytest -q tests/test_servgo_mail_live_smoke.py
       - name: Check smoke has no sending or approval actions
         run: |
           python - <<'PY'
