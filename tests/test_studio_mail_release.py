@@ -93,7 +93,9 @@ def server(tmp_path, monkeypatch):
                     raise TimeoutError("simulated transient timeout")
                 raise HTTPError(req.full_url, failure, "unavailable", {}, None)
             return response({"paths": {path: {method: {} for method in methods}
-                                      for path, methods in REQUIRED_METHODS.items()}})
+                                      for path, methods in REQUIRED_METHODS.items()
+                                      if not (path.endswith("/internal/studio/providers")
+                                              and current in state.get("provider_route_absent", ()))}})
         if "X-studio-key" not in req.headers:
             raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
         assert req.headers["X-studio-key"] == "mock-key"
@@ -431,3 +433,17 @@ def test_release_rolls_back_push_config_when_worker_not_ready(server):
         release.remote_rollout(server.configure,config)
     assert actions==["check","apply","verify","rollback"]
     assert all((server.root/path).read_bytes()==server.original for path in release.MAIL_PATHS)
+
+
+def test_new_provider_route_not_required_on_old_release(server):
+    server.state["provider_route_absent"] = ("before", "rollback")
+    release.remote_rollout(server.configure)
+    assert server.phases == ["before", "after"]
+
+
+def test_new_provider_route_required_after_release(server):
+    server.state["provider_route_absent"] = ("before", "after", "rollback")
+    with pytest.raises(RuntimeError, match="Mail route missing: .*providers"):
+        release.remote_rollout(server.configure)
+    assert server.phases == ["before", "after", "rollback"]
+    assert all((server.root / path).read_bytes() == server.original for path in release.MAIL_PATHS)
