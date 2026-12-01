@@ -635,7 +635,8 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
             budget = max(10, min(50, int(os.getenv("SERVGO_EXA_MAX_RESULTS", "20"))))
             if stage is not None:
                 budget = min(budget, 25)
-            count = min(budget, max(10, (want or 10) * 2))
+            target = want - ready if stage is not None else (want or 10)
+            count = min(budget, max(10, target * 2))
             query = f"{niche} компании {city} официальный сайт контакты email"
             async with httpx.AsyncClient(timeout=35) as client:
                 response = await client.post(
@@ -648,6 +649,8 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
             rows = payload.get("results") or []
             if not isinstance(rows, list):
                 raise ValueError("Неверный ответ поиска Exa")
+            if stage is not None:
+                rows = rows[:count]
             seen: set[str] = set()
             candidates = []
             for result in rows:
@@ -891,12 +894,16 @@ def _view(db, job_id: str) -> dict:
                               datetime.fromisoformat(job["created_at"])).total_seconds()))
     except (ValueError, TypeError):
         elapsed = 0
+    ready = sum(1 for h in hits if h["email"] and h["fit"] == 1 and not h["imported"])
     if job["provider"] == "multi":
         job["accumulation"] = _accumulation_summary(db, job_id)
+        ready = db.execute(
+            "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!='' AND imported=0 "
+            "AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(search_hit.email)))",
+            (job_id,)).fetchone()[0]
     return {"job": job, "hits": hits, "progress": {"processed": len(hits), "elapsed_seconds": elapsed},
             "counts": {"found": len(hits), "with_email": sum(1 for h in hits if h["email"]),
-                       "fit": sum(1 for h in hits if h["fit"] == 1),
-                       "ready": sum(1 for h in hits if h["email"] and h["fit"] == 1 and not h["imported"])}}
+                       "fit": sum(1 for h in hits if h["fit"] == 1), "ready": ready}}
 
 
 COMPANY_ID = re.compile(r"[0-9a-fA-F-]{32,36}")
@@ -1713,20 +1720,27 @@ async def run_accumulated_job(job_id, niche, city, want, brief):
                 detail = (f"Накопительный поиск: {ready} из {want}; "
                           + ("цель достигнута" if ready >= want else "лимит этапов исчерпан"))
                 # Partial results are importable; an exhausted plan is not a promise of the target.
-                _finish(job_id, "done", detail)
+                status = "done" if ready or any(x["status"] == "done" for x in outcomes) else "error"
+                _finish(job_id, status, detail)
                 return
             item = steps[index]
             stage = SearchStage(index)
             provider = item["provider"]
-            engine = {"exa": run_exa_job, "yandex": run_yandex_job, "2gis": run_job}[provider]
-            await engine(job_id, item["niche"], city_slug(item["city"]) if provider == "2gis" else item["city"],
-                         want, brief, stage=stage)
+            if any(previous["provider"] == provider and previous["status"] in ("blocked", "error")
+                   for previous in outcomes):
+                # Respect provider refusals and outages; do not retry that source
+                # with a different niche during this bounded search.
+                stage.finish("skipped")
+            else:
+                engine = {"exa": run_exa_job, "yandex": run_yandex_job, "2gis": run_job}[provider]
+                await engine(job_id, item["niche"], city_slug(item["city"]) if provider == "2gis" else item["city"],
+                             want, brief, stage=stage)
             if not _is_running(job_id):
                 return
             if stage.status == "interrupted":
                 _finish(job_id, "interrupted", "Этап прерван; результаты и кеш сохранены")
                 return
-            if stage.status not in ("done", "blocked", "error"):
+            if stage.status not in ("done", "blocked", "error", "skipped"):
                 raise RuntimeError("Unknown search stage outcome")
             with db_open() as db:
                 initialize(db)
@@ -1816,6 +1830,11 @@ def _validate_resume(row, snapshot, data):
         raise HTTPException(409, "Другой поиск уже выполняется")
     if snapshot["status"] not in RESUMABLE:
         raise HTTPException(409, "Этот поиск не требует возобновления")
+    if row["provider"] == "multi":
+        with db_open() as db:
+            accumulation = _accumulation_summary(db, row["id"])
+        if accumulation["stages_completed"] >= accumulation["stages_total"]:
+            raise HTTPException(409, "Лимит этапов исчерпан; требуется новый план")
     if data is not None and (not hmac.compare_digest(snapshot["revision"], data.revision)
                              or not isinstance(row["want"], int) or not 1 <= row["want"] <= 25):
         raise HTTPException(409, "Поиск изменился; требуется новое подтверждение")
