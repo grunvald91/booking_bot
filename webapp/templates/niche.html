@@ -137,6 +137,30 @@
     </div>
 </section>
 
+{% if niche.slug == 'rehearsal' %}
+<section class="section" id="calculator">
+    <div class="wrap">
+        <div class="section-head"><p class="eyebrow">Посчитайте сами</p><h2>Сколько дополнительных часов окупят студию маркетинга?</h2><p>Введите свои цифры. Это сценарий, а не прогноз роста бронирований.</p></div>
+        <form class="calc" data-rehearsal-calc data-monthly-price="{{ niche.offer.studio_price_month }}" novalidate>
+            <div class="calc-fields">
+                <label class="field"><span>Цена аренды за час, ₽</span><input type="number" inputmode="decimal" min="0" max="1000000" step="1" name="rate" value="800"></label>
+                <label class="field"><span>Дополнительные часы в месяц</span><input type="number" inputmode="decimal" min="0" max="10000" step="1" name="hours" value="10"></label>
+                <label class="field"><span>Доля выручки после переменных расходов, %</span><input type="number" inputmode="decimal" min="0" max="100" step="1" name="margin" value="70"></label>
+                <p class="calc-hint">Примерные исходные данные. Разовые расходы на подключение, налоги и рекламный бюджет не включены, если вы не учли их в марже.</p>
+            </div>
+            <div class="calc-result" aria-live="polite">
+                <span class="label">Результат после ежемесячной подписки</span>
+                <strong data-rehearsal-net>—</strong>
+                <small>Дополнительная выручка: <span data-rehearsal-revenue>—</span></small>
+                <small>Студия маркетинга: {{ niche.offer.studio_price_text }} / месяц (обычный платный тариф)</small>
+                <small>Часов для окупаемости: <span data-rehearsal-break-even>—</span></small>
+            </div>
+        </form>
+        <noscript>Для расчёта включите JavaScript.</noscript>
+    </div>
+</section>
+{% endif %}
+
 <section class="section" id="pricing">
     <div class="wrap">
         <div class="section-head"><p class="eyebrow">{{ niche.pricing.eyebrow }}</p><h2>{{ niche.pricing.h2 }}</h2><p>{{ niche.pricing['copy'] }}</p></div>
@@ -233,6 +257,9 @@
             <label class="field"><span>Имя</span><input type="text" name="name" autocomplete="name" required></label>
             <div class="form-grid"><label class="field"><span>Телефон</span><input type="tel" name="phone" autocomplete="tel"></label><label class="field"><span>Email</span><input type="email" name="email" autocomplete="email"></label></div>
             <label class="field"><span>Что сейчас больше всего мешает расти?</span><textarea name="comment" rows="4" placeholder="Например: мало новых клиентов, пустые окна, нет времени на контент"></textarea></label>
+            <label class="field connect-consent"><span><input type="checkbox" name="consent" value="yes" required>
+                    Согласен(на) на обработку указанных контактных данных для ответа на заявку ServGo.
+                    Отправка формы не означает подписку на рекламные сообщения.</span></label>
             <p class="form-hint">Укажите имя и телефон или email.</p>
             <div class="form-status" data-connect-form-status role="status" aria-live="polite"></div>
             <div class="form-actions"><button class="btn btn-soft" type="button" data-close-connect-form>Отмена</button><button class="btn" type="submit">Отправить</button></div>
@@ -240,5 +267,6 @@
     </div>
 </div>
 <script src="/static/js/landing.js?v=9"></script>
+{% if niche.slug == 'rehearsal' %}<script src="/static/js/rehearsal-calc.js?v=1" defer></script>{% endif %}
 </body>
 </html>
