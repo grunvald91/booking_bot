@@ -25,6 +25,7 @@
         // falls back to the SPA: Google may skip rendering pages with noindex.
         // Other SPA routes are private/utility.
         if (!canonicalPath) {
+          if (document.documentElement) document.documentElement.dataset.sgEntry = "workspace";
           if (robots) robots.setAttribute('content', 'noindex, follow');
           return;
         }
@@ -79,6 +80,7 @@
       })();
     </script>
     <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/pwa-controls.css" />
     <script defer src="/pwa-core.js"></script>
     <!-- Не блокируем первую отрисовку, если Google Fonts медленный или недоступен. -->
     <title>ServGo — ИИ-платформа роста для бизнеса услуг и онлайн-запись</title>
@@ -107,6 +109,15 @@
     </script>
     <style>
       .seo-shell{max-width:560px;margin:0 auto;padding:32px 20px;font-family:Onest,system-ui,-apple-system,"Segoe UI",sans-serif;color:#1b2d42;background:#fff}
+      html[data-theme="dark"] .seo-shell{background:#111a29;color:#f0f5fc}
+      html[data-theme="dark"] .seo-shell p,html[data-theme="dark"] .seo-shell li{color:#b6c4d5}
+      html[data-theme="dark"] .seo-shell b{color:#f0f5fc}
+      html[data-theme="dark"] .seo-shell a,html[data-theme="dark"] .seo-shell h1 span{color:#7aabff}
+      .sg-private-entry{display:none}
+      html[data-sg-entry="workspace"] .seo-shell{display:none}
+      html[data-sg-entry="workspace"] .sg-private-entry{display:grid;min-height:100dvh;place-content:center;text-align:center;padding:24px;gap:12px;background:#fff;color:#1b2d42}
+      html[data-theme="dark"][data-sg-entry="workspace"] .sg-private-entry{background:#111a29;color:#f0f5fc}
+      .sg-private-entry a{color:inherit;text-decoration:underline}
       .seo-shell h1{font-size:30px;line-height:1.15;font-weight:600;margin:0 0 12px}
       .seo-shell h1 span{color:#3478d6}
       .seo-shell h2{font-size:18px;font-weight:600;margin:28px 0 8px}
@@ -126,6 +137,7 @@
   <body>
     <!-- Содержимое ниже видят поисковики и пользователи без JavaScript; React заменяет его при запуске. -->
     <div id="root">
+      <div class="sg-private-entry"><p role="status">Открываем ServGo…</p><a href="/">На главную</a></div>
       <main class="seo-shell">
         <h1>ИИ-платформа роста <span>для бизнеса услуг</span></h1>
         <p>ServGo — больше, чем онлайн-запись. Это команда ИИ-помощников, которая каждый день работает на рост вашего бизнеса: приводит клиентов, заполняет расписание, ведёт соцсети и подсказывает, что делать дальше.</p>

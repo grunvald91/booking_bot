@@ -62,6 +62,7 @@ def _attach_mail_pwa_head(page: str) -> str:
         '<link rel="apple-touch-icon" href="/apple-touch-icon.png">'
         '<meta name="apple-mobile-web-app-capable" content="yes">'
         '<meta name="apple-mobile-web-app-title" content="ServGo">'
+        '<link rel="stylesheet" href="/pwa-controls.css">'
         '<script defer src="/pwa-core.js"></script>'
     )
     # Install metadata before the synchronous theme bootstrap.

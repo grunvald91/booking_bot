@@ -27,16 +27,16 @@ export function OfflineNotice() {
   if (online) return null
   const when = savedAt == null
     ? null
-    : new Date(savedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : new Date(savedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })
   return (
     <div role="status" aria-live="polite" style={{
       position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999,
-      padding: '8px 14px', textAlign: 'center', background: '#263d59',
+      padding: 'calc(8px + env(safe-area-inset-top, 0px)) 14px', textAlign: 'center', background: '#263d59',
       color: '#fff', fontSize: 13, lineHeight: 1.4,
       boxShadow: '0 2px 10px rgba(0,0,0,.14)',
     }}>
       Нет соединения — просмотр сохранённых записей.
-      {when ? ` Обновлено: ${when}.` : ' Данные появятся, если ранее открывались с интернетом.'}
+      {when ? ` Обновлено: ${when} МСК.` : ' Данные появятся, если ранее открывались с интернетом.'}
       {' '}Изменения доступны только онлайн.
     </div>
   )

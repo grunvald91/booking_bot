@@ -78,7 +78,7 @@ function ProtectedRoute({ children, restorationPending, loginPath = '/login' }: 
     localStorage.getItem('token'), localStorage.getItem('userRole'), false, restorationPending,
     localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1',
   )
-  if (access === 'wait') return <div role="status" style={{ padding: 24 }}>Восстанавливаем вход…</div>
+  if (access === 'wait') return <div role="status" className="sg-route-loading">Восстанавливаем вход…</div>
   if (access === 'login') return <Navigate to={loginPath} replace />
   return <>{children}</>
 }
@@ -185,11 +185,11 @@ function App() {
   }, [navigate])
 
   if (!authReady) {
-    return <div role="status" style={{ padding: 24 }}>Проверяем вход…</div>
+    return <div role="status" className="sg-route-loading">Проверяем вход…</div>
   }
 
   return (
-    <><OfflineNotice /><RouteSeo /><AdminPaymentAttention /><Suspense fallback={<div role="status" className="flex min-h-[30vh] items-center justify-center">Загрузка…</div>}><Routes>
+    <><OfflineNotice /><RouteSeo /><AdminPaymentAttention /><Suspense fallback={<div role="status" className="sg-route-loading">Загрузка…</div>}><Routes>
       <Route element={<Layout />}>
         {/* Client routes */}
         <Route path="/" element={<HomePage />} />
