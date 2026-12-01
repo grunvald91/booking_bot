@@ -16,7 +16,7 @@ from .mail_campaign_store import (
     HEARTBEAT_KEY, audit, automation_enabled, initialize, put_setting,
 )
 from .owner_mail import db_open
-from .mail_company_search import recover_plan_jobs, run_plan_one
+from .mail_company_search import _plan_owner_allowed, recover_plan_jobs, run_plan_one
 
 
 def recover_stalled(*, worker_restart: bool = False) -> int:
@@ -54,6 +54,19 @@ async def tick() -> bool:
         return True
     # Drafts are still prepared for review; nothing is sent while switched off.
     return await dispatch_one() if sending_on else False
+
+
+async def verify_owner_api() -> None:
+    """Prove this worker can authenticate, without authorizing or executing a plan."""
+    while True:
+        try:
+            # The existing API must deny synthetic user zero even with a valid key.
+            if await _plan_owner_allowed(0) is False:
+                print("mail_worker_owner_api=verified", flush=True)
+                return
+        except Exception:
+            pass  # No credentials or response details in the service journal.
+        await asyncio.sleep(15)
 
 
 async def plan_loop() -> None:
@@ -95,6 +108,7 @@ async def loop() -> None:
             raise SystemExit("ServGo Mail worker already running")
         recover_stalled(worker_restart=True)
         planner = asyncio.create_task(plan_loop())
+        owner_probe = asyncio.create_task(verify_owner_api())
         last_check = 0.0
         try:
             while True:
@@ -119,7 +133,8 @@ async def loop() -> None:
                     await asyncio.sleep(8)
         finally:
             planner.cancel()
-            await asyncio.gather(planner, return_exceptions=True)
+            owner_probe.cancel()
+            await asyncio.gather(planner, owner_probe, return_exceptions=True)
 
 
 if __name__ == "__main__":

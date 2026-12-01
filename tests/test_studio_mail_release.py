@@ -22,8 +22,25 @@ def test_main_push_filter_matches_release_files():
     assert "github.event_name == 'push' || inputs.apply" in workflow
 
 
+REQUIRED_METHODS = {
+    "/owner-mail/internal/studio/status": ("get",),
+    "/owner-mail/api/campaigns/internal/studio/campaigns": ("get",),
+    "/owner-mail/api/campaigns/internal/studio/campaign-context": ("get",),
+    "/owner-mail/api/company-search/internal/studio/resume-preview": ("get",),
+    "/owner-mail/api/company-search/internal/studio/resume": ("post",),
+    "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
+}
+
+
+def response(data):
+    body = io.BytesIO(json.dumps(data).encode())
+    body.status = 200
+    return body
+
+
 @pytest.fixture
 def server(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     original = b"value = 'old'\n"
     candidate = b"value = 'new'\n"
     files = {}
@@ -38,65 +55,44 @@ def server(tmp_path, monkeypatch):
     payload = {"root": str(tmp_path), "revision": "a" * 40, "service": release.SERVICE,
                "apply": True, "files": files}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-    calls = []
+    calls, phases, observed = [], [], []
+    state = {"before": [], "after": [], "rollback": [], "worker_verified": True,
+             "invocation": "1" * 32, "handoff_created": True, "handoff_changed": True}
+    handoff_actions = []
+
+    def phase():
+        if not any(args[1] == "restart" for args in calls):
+            return "before"
+        return "after" if (tmp_path / release.MAIL_PATHS[0]).read_bytes() == candidate else "rollback"
 
     def systemctl(args, **kwargs):
         calls.append(args)
+        if args[0] == "journalctl":
+            assert "_SYSTEMD_UNIT=servgo-mail-worker.service" in args
+            assert "_SYSTEMD_INVOCATION_ID=" + state["invocation"] in args
+            assert "MESSAGE=mail_worker_owner_api=verified" in args
+            return subprocess.CompletedProcess(args, 0, stdout="mail_worker_owner_api=verified\n" if state["worker_verified"] else "")
+        if args[1] == "show" and "InvocationID" in args:
+            return subprocess.CompletedProcess(args, 0, stdout=state["invocation"])
         return subprocess.CompletedProcess(args, 0, stdout="42\n")
-
-    monkeypatch.setattr(subprocess, "run", systemctl)
-    return tmp_path, original, candidate, calls
-
-
-def test_preflight_refuses_drift_before_copying_or_restarting(server, monkeypatch):
-    root, original, _, calls = server
-    (root / release.MAIL_PATHS[-1]).write_bytes(b"unreviewed customization")
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: response({"status": "ok"}))
-    with pytest.raises(RuntimeError, match="differs from reviewed Git history"):
-        release.remote_rollout()
-    assert (root / release.MAIL_PATHS[0]).read_bytes() == original
-    assert not any("restart" in command for command in calls)
-
-
-def test_production_route_failure_restores_all_source_files(server, monkeypatch):
-    root, original, candidate, calls = server
-
-    def urlopen(req, **kwargs):
-        if req.full_url.endswith("/openapi.json"):
-            assert (root / release.MAIL_PATHS[0]).read_bytes() == candidate
-            return response({"paths": {}})
-        return response({"status": "ok"})
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    with pytest.raises(RuntimeError, match="Mail route missing"):
-        release.remote_rollout()
-    assert all((root / path).read_bytes() == original for path in release.MAIL_PATHS)
-    assert sum("restart" in command for command in calls) == 2
-
-
-def response(data):
-    body = io.BytesIO(json.dumps(data).encode())
-    body.status = 200
-    return body
-
-
-def test_release_verifies_routes_key_and_source(server, monkeypatch):
-    root, _, candidate, calls = server
-    methods = {
-        "/owner-mail/internal/studio/status": "get",
-        "/owner-mail/api/campaigns/internal/studio/campaigns": "get",
-        "/owner-mail/api/campaigns/internal/studio/campaign-context": "get",
-        "/owner-mail/api/company-search/internal/studio/resume-preview": "get",
-        "/owner-mail/api/company-search/internal/studio/resume": "post",
-        "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
-    }
 
     def urlopen(req, **kwargs):
         parts = urlsplit(req.full_url)
         if parts.path == "/health":
             return response({"status": "ok"})
         if parts.path == "/openapi.json":
-            return response({"paths": {path: {item: {} for item in ((method,) if isinstance(method, str) else method)} for path, method in methods.items()}})
+            current = phase()
+            phases.append(current)
+            observed.append(kwargs["timeout"])
+            if state[current]:
+                failure = state[current].pop(0)
+                if failure == "missing":
+                    return response({"paths": {}})
+                if failure == 0:
+                    raise TimeoutError("simulated transient timeout")
+                raise HTTPError(req.full_url, failure, "unavailable", {}, None)
+            return response({"paths": {path: {method: {} for method in methods}
+                                      for path, methods in REQUIRED_METHODS.items()}})
         if "X-studio-key" not in req.headers:
             raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
         assert req.headers["X-studio-key"] == "mock-key"
@@ -109,11 +105,117 @@ def test_release_verifies_routes_key_and_source(server, monkeypatch):
             return b"STUDIO_INTERNAL_KEY=mock-key\0SERVGO_MAIL_OWNER_USER_ID=7\0"
         return read_bytes(path)
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    def configure(action):
+        handoff_actions.append(action)
+        if action == "apply":
+            assert not any(args[1] == "restart" for args in calls)
+            return state["handoff_created"], state["handoff_changed"]
+        return False, False
+
+    def build_opener(proxy, redirects):
+        assert proxy.proxies == {}
+        assert redirects.redirect_request(None, None, None, None, None, None) is None
+        return SimpleNamespace(open=urlopen)
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    monkeypatch.setattr("urllib.request.build_opener", build_opener)
     monkeypatch.setattr(Path, "read_bytes", read)
-    release.remote_rollout()
-    assert all((root / path).read_bytes() == candidate for path in release.MAIL_PATHS)
-    assert sum("restart" in command for command in calls) == 1
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    return SimpleNamespace(root=tmp_path, original=original, candidate=candidate, calls=calls,
+                           phases=phases, observed=observed, state=state,
+                           configure=configure, handoff_actions=handoff_actions, payload=payload)
+
+
+def restarts(server):
+    return [args for args in server.calls if args[0:2] == ("systemctl", "restart")]
+
+
+def test_preflight_refuses_drift_before_copying_or_restarting(server):
+    (server.root / release.MAIL_PATHS[-1]).write_bytes(b"unreviewed customization")
+    with pytest.raises(RuntimeError, match="differs from reviewed Git history"):
+        release.remote_rollout(server.configure)
+    assert (server.root / release.MAIL_PATHS[0]).read_bytes() == server.original
+    assert not restarts(server)
+    assert server.handoff_actions == ["check"]
+
+
+def test_preflight_refuses_existing_openapi_failure(server):
+    server.state["before"] = [503] * 6
+    with pytest.raises(RuntimeError, match="OpenAPI unavailable"):
+        release.remote_rollout(server.configure)
+    assert server.phases == ["before"] * 6
+    assert not restarts(server)
+    assert server.handoff_actions == ["check"]
+    assert all((server.root / path).read_bytes() == server.original for path in release.MAIL_PATHS)
+
+
+def test_production_route_failure_restores_all_source_files(server):
+    server.state["after"] = ["missing"]
+    with pytest.raises(RuntimeError, match="Mail route missing"):
+        release.remote_rollout(server.configure)
+    assert all((server.root / path).read_bytes() == server.original for path in release.MAIL_PATHS)
+    assert len(restarts(server)) == 2
+    assert server.handoff_actions == ["check", "apply", "rollback"]
+    assert server.phases == ["before", "after", "rollback"]
+
+
+@pytest.mark.parametrize("initial_openapi_failures", [[], [0, 503, 504]])
+def test_release_verifies_routes_key_worker_and_source(server, initial_openapi_failures):
+    server.state["after"] = list(initial_openapi_failures)
+    release.remote_rollout(server.configure)
+    assert all((server.root / path).read_bytes() == server.candidate for path in release.MAIL_PATHS)
+    assert restarts(server) == [("systemctl", "restart", "booking-web-api.service", "servgo-mail-worker.service")]
+    assert server.handoff_actions == ["check", "apply"]
+    assert server.phases == ["before"] + ["after"] * (len(initial_openapi_failures) + 1)
+    assert server.observed == [20] * len(server.phases)
+    assert any(args[0] == "journalctl" for args in server.calls)
+
+
+@pytest.mark.parametrize("status,expected_attempts", [(503, 6), (500, 6), (404, 1), (403, 1)])
+def test_release_rolls_back_if_openapi_never_becomes_available(server, status, expected_attempts):
+    server.state["after"] = [status] * expected_attempts
+    with pytest.raises(RuntimeError, match=f"OpenAPI unavailable \\(status={status}\\)"):
+        release.remote_rollout(server.configure)
+    assert server.phases == ["before"] + ["after"] * expected_attempts + ["rollback"]
+    assert server.handoff_actions == ["check", "apply", "rollback"]
+    assert all((server.root / path).read_bytes() == server.original for path in release.MAIL_PATHS)
+    assert len(restarts(server)) == 2
+
+
+def test_worker_verification_failure_restores_files_and_dropin(server):
+    server.state["worker_verified"] = False
+    with pytest.raises(RuntimeError, match="Mail worker owner API verification unavailable"):
+        release.remote_rollout(server.configure)
+    assert server.handoff_actions == ["check", "apply", "rollback"]
+    assert server.phases == ["before", "after", "rollback"]
+    assert len(restarts(server)) == 2
+    assert all((server.root / path).read_bytes() == server.original for path in release.MAIL_PATHS)
+
+
+def test_rollback_does_not_claim_success_if_api_remains_broken(server, capsys):
+    server.state["after"] = ["missing"]
+    server.state["rollback"] = [503] * 6
+    with pytest.raises(RuntimeError, match="OpenAPI unavailable"):
+        release.remote_rollout(server.configure)
+    assert "mail_release_rolled_back=yes" not in capsys.readouterr().out
+    assert server.phases == ["before", "after"] + ["rollback"] * 6
+
+
+def test_configuration_only_release_restarts_only_worker(server, monkeypatch):
+    for path in release.MAIL_PATHS:
+        (server.root / path).write_bytes(server.candidate)
+    release.remote_rollout(server.configure)
+    assert restarts(server) == [("systemctl", "restart", "servgo-mail-worker.service")]
+    assert server.handoff_actions == ["check", "apply"]
+
+
+def test_preflight_checks_full_api_without_mutations(server, monkeypatch):
+    server.payload["apply"] = False
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(server.payload)))
+    release.remote_rollout(server.configure)
+    assert server.phases == ["before"]
+    assert server.handoff_actions == ["check"]
+    assert not restarts(server)
 
 
 @pytest.fixture
@@ -124,7 +226,7 @@ def worker_handoff(tmp_path, monkeypatch):
     handoff.chmod(0o600)
     dropin = tmp_path / "worker.service.d" / "99-servgo-studio-internal.conf"
     commands = []
-    state = {"api_has_source": True, "worker_has_source": False, "fail_restart": False}
+    state = {"api_has_source": True, "worker_has_source": False, "fail_reload": False}
     original_lstat = Path.lstat
     original_read = Path.read_bytes
 
@@ -148,11 +250,11 @@ def worker_handoff(tmp_path, monkeypatch):
             stdout = str(handoff) + " (ignore_errors=no)" if has_source else ""
         elif args[1] == "daemon-reload":
             state["worker_has_source"] = dropin.is_file()
-        elif args[1] == "restart":
-            assert args[-1] == "servgo-mail-worker.service"
-            if state["fail_restart"]:
-                state["fail_restart"] = False
+            if state["fail_reload"]:
+                state["fail_reload"] = False
                 code = 1
+        elif args[1] == "restart":
+            pytest.fail("Handoff staging must not restart services")
         return subprocess.CompletedProcess(args, code, stdout=stdout)
 
     monkeypatch.setattr(Path, "lstat", root_lstat)
@@ -161,27 +263,26 @@ def worker_handoff(tmp_path, monkeypatch):
     return handoff, dropin, commands, state
 
 
-def apply_worker_handoff(fixture, apply=True):
+def apply_worker_handoff(fixture, action="apply"):
     handoff, dropin, _, _ = fixture
-    release.remote_worker_handoff(apply, handoff_path=str(handoff), dropin_path=str(dropin))
+    return release.remote_worker_handoff(action, handoff_path=str(handoff), dropin_path=str(dropin))
 
 
 def test_worker_handoff_preflight_does_not_change_config(worker_handoff):
     _, dropin, commands, _ = worker_handoff
-    apply_worker_handoff(worker_handoff, False)
+    apply_worker_handoff(worker_handoff, "check")
     assert not dropin.exists()
     assert not any(args[1] in ("restart", "daemon-reload") for args in commands)
 
 
 def test_worker_handoff_reuses_existing_source_and_excludes_signing_key(worker_handoff):
     handoff, dropin, commands, state = worker_handoff
-    apply_worker_handoff(worker_handoff)
+    assert apply_worker_handoff(worker_handoff) == (True, True)
     assert dropin.read_text() == (
         "[Service]\nEnvironmentFile=" + str(handoff) + "\nUnsetEnvironment=STUDIO_SSO_SECRET\n")
     assert state["worker_has_source"]
-    assert sum(args[1] == "restart" for args in commands) == 1
-    apply_worker_handoff(worker_handoff)
-    assert sum(args[1] == "restart" for args in commands) == 1
+    assert apply_worker_handoff(worker_handoff) == (False, False)
+    assert not any(args[1] == "restart" for args in commands)
 
 
 def test_worker_handoff_refuses_unverified_source(worker_handoff):
@@ -212,11 +313,11 @@ def test_worker_handoff_refuses_insecure_source(worker_handoff):
     assert not any(args[1] == "restart" for args in commands)
 
 
-def test_worker_handoff_rolls_back_on_restart_failure(worker_handoff):
+def test_worker_handoff_rolls_back_on_reload_failure(worker_handoff):
     _, dropin, commands, state = worker_handoff
-    state["fail_restart"] = True
-    with pytest.raises(RuntimeError, match="service check failed: restart"):
+    state["fail_reload"] = True
+    with pytest.raises(RuntimeError, match="service check failed: daemon-reload"):
         apply_worker_handoff(worker_handoff)
     assert not dropin.exists()
     assert not state["worker_has_source"]
-    assert sum(args[1] == "restart" for args in commands) == 2
+    assert sum(args[1] == "daemon-reload" for args in commands) == 2

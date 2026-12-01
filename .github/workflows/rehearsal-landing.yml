@@ -1,0 +1,59 @@
+name: Rehearsal landing checks
+on:
+  pull_request:
+    paths:
+      - 'webapp/niches/**'
+      - 'webapp/templates/niche.html'
+      - 'webapp/static/js/rehearsal-calc.js'
+      - 'tests/test_rehearsal_landing.py'
+      - '.github/workflows/rehearsal-landing.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install 'Jinja2==3.1.6' 'PyYAML==6.0.2'
+      - name: Render actual niche templates without database
+        run: |
+          python - <<'PY'
+          from jinja2 import Environment, FileSystemLoader, select_autoescape
+          import runpy
+          loader = runpy.run_path('webapp/niches/__init__.py')
+          get_niche, list_niches = loader['get_niche'], loader['list_niches']
+          env = Environment(loader=FileSystemLoader('webapp/templates'), autoescape=select_autoescape())
+          template = env.get_template('niche.html')
+          for slug in list_niches():
+              niche = get_niche(slug)
+              html = template.render(niche=niche, other_niches=[{'slug':'example','label':'Example'}])
+              assert 'name="consent" value="yes" required' in html, slug
+              assert ('data-rehearsal-calc' in html) == (slug == 'rehearsal'), slug
+              assert ('Другие ниши ServGo' in html) == (slug != 'rehearsal'), slug
+              assert '[[' not in html, slug
+              if slug == 'rehearsal':
+                  assert 'data-monthly-price="2990"' in html
+                  assert 'id="rehearsal-demo"' in html
+                  assert 'не реальная доступность или бронь' in html
+                  assert 'name="niche" value="rehearsal"' in html
+          print('All niche templates rendered')
+          PY
+      - name: Calculator cases
+        run: |
+          node --check webapp/static/js/rehearsal-calc.js
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const calc = require('./webapp/static/js/rehearsal-calc.js');
+          assert.deepEqual(calc(800,10,70,2990),{revenue:8000,net:2610,breakEven:6});
+          assert.deepEqual(calc(800,0,70,2990),{revenue:0,net:-2990,breakEven:6});
+          assert.equal(calc(800,10,0,2990).breakEven,null);
+          assert.equal(calc(0,0,0,0).breakEven,0);
+          for (const invalid of ['', -1, Infinity, NaN, 101]) assert.equal(calc(800,10,invalid,2990),null);
+          console.log('Calculator cases passed');
+          JS
