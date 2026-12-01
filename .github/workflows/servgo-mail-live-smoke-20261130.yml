@@ -5,6 +5,11 @@ on:
       - 'scripts/servgo_mail_live_smoke_20261130.py'
       - 'tests/test_servgo_mail_live_smoke.py'
       - '.github/workflows/servgo-mail-live-smoke-20261130.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/servgo_mail_live_smoke_20261130.py'
+      - '.github/workflows/servgo-mail-live-smoke-20261130.yml'
   workflow_run:
     workflows: ["Release ServGo Studio Mail"]
     types: [completed]
@@ -47,6 +52,8 @@ jobs:
             github.event.workflow_run.event == 'push' &&
             github.event.workflow_run.head_branch == 'main' &&
             github.event.workflow_run.head_repository.full_name == github.repository) ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            github.event.deleted == false) ||
           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
             github.actor == github.repository_owner) }}
     runs-on: ubuntu-latest
@@ -57,17 +64,55 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Scope to the reviewed smoke update
         id: scope
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT" = "workflow_dispatch" ] || ! git diff --quiet HEAD^ HEAD -- scripts/servgo_mail_live_smoke_20261130.py web/api/routes/mail_company_search.py scripts/release_studio_mail.py; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
+          case "$EVENT" in
+            push)
+              # Combined Mail code + smoke updates must wait for production release.
+              [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]
+              changed=$(git diff --name-only "$BEFORE" HEAD -- \
+                'web/api/routes/mail_campaign_analytics.py' \
+                'web/api/routes/mail_campaign_api.py' \
+                'web/api/routes/mail_campaign_dispatch.py' \
+                'web/api/routes/mail_campaign_research.py' \
+                'web/api/routes/mail_campaign_review.py' \
+                'web/api/routes/mail_campaign_store.py' \
+                'web/api/routes/mail_campaign_unsubscribe.py' \
+                'web/api/routes/mail_campaign_worker.py' \
+                'web/api/routes/mail_pwa_push.py' \
+                'web/api/routes/mail_company_search.py' \
+                'web/api/routes/owner_mail.py' \
+                'scripts/release_studio_mail.py' \
+                '.github/workflows/servgo-studio-mail-release.yml')
+              if [ -n "$changed" ]; then
+                echo "Smoke deferred to successful Mail release"
+                echo "run=false" >> "$GITHUB_OUTPUT"
+              else
+                echo "run=true" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            workflow_run)
+              changed=$(git diff --name-only HEAD^ HEAD -- \
+                scripts/servgo_mail_live_smoke_20261130.py \
+                .github/workflows/servgo-mail-live-smoke-20261130.yml \
+                web/api/routes/mail_company_search.py \
+                scripts/release_studio_mail.py)
+              if [ -n "$changed" ]; then
+                echo "run=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "run=false" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            workflow_dispatch)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/setup-python@v5
         if: steps.scope.outputs.run == 'true'
         with:
