@@ -17,7 +17,7 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
       const seq = ++sequence.current
       if (!supportsWebPush()) { setState('unsupported'); return }
       if (Notification.permission === 'denied') { setState('denied'); return }
-      setState('checking')
+      setState('checking'); setMessage('')
       void servGoPushEnabled(notifyToken).then(enabled => {
         if (active && seq === sequence.current) setState(enabled ? 'enabled' : 'idle')
       }).catch(() => {
@@ -127,6 +127,7 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
               {state === 'checking' ? 'Подключаем…' : 'Включить напоминания'}
             </button>
           )}
+          {state === 'error' && <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" style={{ minHeight: 44, marginTop: 8 }} onClick={() => void disable()}>Отключить на этом устройстве</button>}
         </div>
       </div>
     </div>

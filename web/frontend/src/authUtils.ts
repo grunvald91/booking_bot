@@ -52,7 +52,7 @@ export async function clearLogin() {
 export function saveLogin(res: AuthResponse) {
   const previousToken = localStorage.getItem('token')
   const previousUser = localStorage.getItem('servgoUserId')
-  if (previousUser !== String(res.user.id) && previousToken !== res.token) {
+  if ((previousUser && previousUser !== String(res.user.id)) || (!previousUser && previousToken !== res.token)) {
     void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push subscription revocation not confirmed') })
   }
   localStorage.setItem('servgoUserId', String(res.user.id))

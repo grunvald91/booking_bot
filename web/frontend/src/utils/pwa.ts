@@ -28,8 +28,10 @@ let generation = 0
 // Serialize local changes and, where supported, cross-tab changes. No tokens,
 // subscription endpoints or booking credentials are persisted by this module.
 function serialized<T>(task: () => Promise<T>): Promise<T> {
-  const next = tail.then(() => navigator.locks?.request
-    ? navigator.locks.request('servgo-push-lifecycle', task) : task())
+  // Request the cross-tab lock synchronously, before publishing a new login.
+  // Delaying the request behind a local promise would let another tab overtake it.
+  const next = navigator.locks?.request
+    ? navigator.locks.request('servgo-push-lifecycle', task) : tail.then(task)
   tail = next.catch(() => {})
   return next
 }
@@ -73,7 +75,7 @@ async function retire(reg: ServiceWorkerRegistration, sub: PushSubscription): Pr
 export function invalidateServGoPush(): Promise<boolean> {
   generation += 1
   if (!supportsWebPush()) return Promise.resolve(true)
-  return serialized(async () => {
+  const cleanup = serialized(async () => {
     const reg = await registration()
     if (!reg) return true
     const sub = await bounded(reg.pushManager.getSubscription())
@@ -83,6 +85,9 @@ export function invalidateServGoPush(): Promise<boolean> {
     }
     return retire(reg, sub)
   }).catch(() => false)
+  // A hung browser push operation must not hold logout indefinitely. Keep the
+  // actual queued task serialized, but report timeout to the caller as failure.
+  return bounded(cleanup, 12000).catch(() => false)
 }
 function identity(notifyToken?: string | null) {
   const token = localStorage.getItem('token')

@@ -35,6 +35,7 @@ import { LegalPage } from './pages/client/LegalPage'
 import { applySeo } from './utils/seo'
 import { postLoginPath, loginPathFor } from './utils/postLogin'
 import { routeAccess } from './utils/authRouteAccess'
+import { invalidateServGoPush } from './utils/pwa'
 
 const BookingPage = lazy(() => import('./pages/client/BookingPage').then(module => ({ default: module.BookingPage })))
 const MasterPage = lazy(() => import('./pages/master/MasterPage').then(module => ({ default: module.MasterPage })))
@@ -157,6 +158,10 @@ function App() {
             const checkedToken = localStorage.getItem('token')
             const me = await api.getMe()
             if (active && checkedToken === localStorage.getItem('token') && checkedToken) {
+              const previousUser = localStorage.getItem('servgoUserId')
+              if (previousUser && previousUser !== String(me.id)) {
+                void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push revocation not confirmed') })
+              }
               localStorage.setItem('servgoUserId', String(me.id))
             }
             return
