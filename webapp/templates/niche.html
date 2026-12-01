@@ -67,7 +67,7 @@
                 <button class="btn" type="button" data-open-connect-form>Показать для моего бизнеса
                     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>
                 </button>
-                <a class="btn btn-soft" href="{{ niche.demo_site_url }}">Посмотреть запись</a>
+                <a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a>
             </div>
         </div>
         <div class="systems" aria-label="Две основные системы ServGo">
@@ -82,6 +82,20 @@
         </div>
     </div>
 </section>
+
+{% if niche.demo_preview %}
+<section class="section" id="rehearsal-demo" aria-labelledby="demo-heading">
+    <div class="wrap">
+        <div class="section-head"><p class="eyebrow">Демонстрационный пример</p><h2 id="demo-heading">{{ niche.demo_preview.title }}</h2><p>{{ niche.demo_preview.description }}</p></div>
+        <div class="cols">
+        {% for room in niche.demo_preview.rooms %}
+            <details class="col"><summary>{{ room.name }} · {{ room.price }}</summary><p>Пример свободного времени: {{ room.slots }}</p><p>Длительность и итоговая стоимость уточняются при бронировании в рабочей системе.</p></details>
+        {% endfor %}
+        </div>
+        <div class="demo"><button class="btn" type="button" data-open-connect-form>Запросить рабочую демонстрацию</button></div>
+    </div>
+</section>
+{% endif %}
 
 <section class="section" id="pains">
     <div class="wrap">
@@ -177,11 +191,11 @@
 <section class="section" id="final">
     <div class="wrap">
         <div class="section-head"><p class="eyebrow">{{ niche.final.eyebrow }}</p><h2>{{ niche.final.h2 }}</h2><p>{{ niche.final['copy'] }}</p></div>
-        <div class="demo"><button class="btn" type="button" data-open-connect-form>Показать ServGo для моего бизнеса</button><a class="btn btn-soft" href="{{ niche.demo_site_url }}">Посмотреть запись</a></div>
+        <div class="demo"><button class="btn" type="button" data-open-connect-form>Показать ServGo для моего бизнеса</button><a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a></div>
     </div>
 </section>
 
-{% if other_niches %}
+{% if other_niches and not niche.hide_other_niches %}
 <section class="section" aria-label="Другие ниши ServGo">
     <div class="wrap">
         <div class="section-head"><p class="eyebrow">ServGo для других ниш</p><h2>Та же платформа — разные боли бизнеса</h2></div>
