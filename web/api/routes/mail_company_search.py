@@ -1225,22 +1225,25 @@ async def run_plan_one():
         return await _plan_generate(prompt, trace=trace)
 
     try:
+        previous = json.loads(row["result"]) if row["result"] else {}
+        saved = previous if previous.get("status") == "provider_unavailable" else None
+        if saved is not None:
+            # Retain saved targeting even if owner revalidation is temporarily unavailable.
+            result = dict(saved)
+            old_trace = saved.get("model_trace")
+            if isinstance(old_trace, dict):
+                trace.update({k: old_trace[k] for k in ("source", "model", "outcome", "chain", "elapsed_seconds")
+                              if k in old_trace})
         # Never execute queued work for an account whose owner privilege was revoked.
         allowed = await _plan_owner_allowed(row["user_id"])
         trace["stage"] = "owner_permission"
         if not allowed:
             state = "access_revoked"
+            result = {}
+            trace = {"stage": "owner_permission"}
         else:
             trace["stage"] = "stored_plan_validation"
             data = AutoSearchPlanInput.model_validate_json(row["payload"])
-            previous = json.loads(row["result"]) if row["result"] else {}
-            saved = previous if previous.get("status") == "provider_unavailable" else None
-            if saved is not None:
-                # Preserve earlier successful model diagnostics while rechecking providers.
-                old_trace = saved.get("model_trace")
-                if isinstance(old_trace, dict):
-                    trace.update({k: old_trace[k] for k in ("source", "model", "outcome", "chain", "elapsed_seconds")
-                                  if k in old_trace})
             result = await _auto_search_plan(data, generate=generate, trace=trace,
                                              capability_reader=lambda: _plan_provider_capabilities(row["user_id"]),
                                              saved=saved)
