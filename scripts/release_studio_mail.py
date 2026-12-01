@@ -300,9 +300,22 @@ def remote_rollout(configure_worker=None, configure_push=None):
                 raise RuntimeError(f"BookingBot OpenAPI unavailable (status={code})")
             time.sleep(3)
 
+    provider_path = "/owner-mail/api/company-search/internal/studio/providers"
+    had_provider_route = False
+
     def check_routes(phase):
+        nonlocal had_provider_route
         print("mail_api_check_phase=" + phase, flush=True)
         schema = wait_openapi()
+        if phase == "before":
+            had_provider_route = "get" in schema.get(provider_path, {})
+        # The new route may legitimately be absent on the pre-release version.
+        # Once installed it is mandatory; rollback restores the original contract.
+        if phase == "after" or had_provider_route:
+            if "get" not in schema.get(provider_path, {}):
+                raise RuntimeError(f"Mail route missing: {provider_path}")
+            if request(provider_path + "?user_id=0")[0] != 403:
+                raise RuntimeError("Search provider route did not reject anonymous access")
         for path, method in paths.items():
             required = (method,) if isinstance(method, str) else method
             if not all(item in schema.get(path, {}) for item in required):
@@ -327,6 +340,12 @@ def remote_rollout(configure_worker=None, configure_push=None):
             code, body = request("/owner-mail/api/campaigns/internal/studio/campaigns" + query, headers)
             if code != 200 or "campaigns" not in json.loads(body):
                 raise RuntimeError("Authenticated read-only Mail campaign check failed")
+            if phase == "after" or had_provider_route:
+                code, body = request(provider_path + "?user_id=" + owner_id, headers, timeout=30)
+                flags = json.loads(body) if code == 200 else {}
+                if code != 200 or any(type(flags.get(name)) is not bool for name in ("2gis", "exa", "yandex")):
+                    raise RuntimeError("Authenticated search provider capability check failed")
+                print("mail_provider_capabilities=verified exa_configured=" + str(flags["exa"]).lower(), flush=True)
             print("mail_owner_read_check=ok", flush=True)
         print("mail_api_health=200 mail_routes=verified studio_key=verified", flush=True)
 
