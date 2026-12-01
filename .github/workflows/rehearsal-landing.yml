@@ -25,7 +25,9 @@ jobs:
         run: |
           python - <<'PY'
           from jinja2 import Environment, FileSystemLoader, select_autoescape
-          from webapp.niches import get_niche, list_niches
+          import runpy
+          loader = runpy.run_path('webapp/niches/__init__.py')
+          get_niche, list_niches = loader['get_niche'], loader['list_niches']
           env = Environment(loader=FileSystemLoader('webapp/templates'), autoescape=select_autoescape())
           template = env.get_template('niche.html')
           for slug in list_niches():
