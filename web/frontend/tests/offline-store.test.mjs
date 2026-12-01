@@ -103,7 +103,7 @@ function harness() {
     crypto: webcrypto, TextEncoder, Uint8Array,
     URL, Date: FakeDate,
     window: { location: { origin: 'https://servgo.ru' }, dispatchEvent(event) { events.push(event) } },
-    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts.detail } },
+    CustomEvent: class { constructor(type, opts = {}) { this.type = type; this.detail = opts.detail } },
     console,
   })
   return { code: exports, db, localStorage, events, advance(ms) { now += ms } }
@@ -161,4 +161,53 @@ test('online weekly schedule becomes individually readable days while offline', 
   const sunday = await h.code.loadOfflineSnapshot('/admin/bookings?business_id=42&date=2026-11-01', 'admin-login')
   assert.equal(sunday.data[0].client_phone, '+70000000002')
   assert.equal(h.db.rows.size, 8, 'weekly snapshot and seven individual days')
+})
+
+test('403 revokes only the denied business, including day/week cache and old in-flight responses', async () => {
+  const h = harness()
+  h.localStorage.setItem('token', 'admin-login')
+  const week = '/admin/bookings?business_id=42&start_date=2026-10-26&end_date=2026-11-01'
+  const day = '/admin/bookings?business_id=42&date=2026-10-31'
+  const other = '/admin/bookings?business_id=43&date=2026-10-31'
+  const rows = [{ id: 1, date: '2026-10-31', notes: 'private' }]
+  await h.code.saveOfflineSnapshot(week, rows, 'admin-login')
+  await h.code.saveOfflineSnapshot(other, rows, 'admin-login')
+  const before = h.code.offlineAccessStamp(week)
+  await h.code.invalidateOfflineAccess(day, 403, 'admin-login', before)
+  assert.equal(await h.code.loadOfflineSnapshot(day, 'admin-login'), null)
+  assert.equal(await h.code.loadOfflineSnapshot(week, 'admin-login'), null)
+  assert.ok(await h.code.loadOfflineSnapshot(other, 'admin-login'))
+  await h.code.saveOfflineSnapshot(week, rows, 'admin-login', before)
+  assert.equal(await h.code.loadOfflineSnapshot(week, 'admin-login'), null)
+  assert.equal(h.db.rows.size, 1)
+  await h.code.saveOfflineSnapshot(day, rows, 'admin-login')
+  assert.ok(await h.code.loadOfflineSnapshot(day, 'admin-login'), 'fresh authorized response restores its own scope')
+})
+
+test('401 revokes every local snapshot without invalidating a newer login from a late response', async () => {
+  const h = harness()
+  const client = '/my/bookings'
+  const master = '/master/schedule?date_from=2026-10-31'
+  h.localStorage.setItem('token','A')
+  await h.code.saveOfflineSnapshot(client, [{id:1}], 'A')
+  await h.code.saveOfflineSnapshot(master, [{id:2}], 'A')
+  const stamp = h.code.offlineAccessStamp(client)
+  await h.code.invalidateOfflineAccess(client, 401, 'A', stamp)
+  assert.equal(h.db.rows.size, 0)
+  assert.equal(await h.code.loadOfflineSnapshot(master,'A'), null)
+  h.localStorage.setItem('token','B')
+  await h.code.saveOfflineSnapshot(client, [{id:3}], 'B')
+  await h.code.invalidateOfflineAccess(client, 401, 'A', stamp)
+  assert.equal((await h.code.loadOfflineSnapshot(client,'B')).data[0].id,3)
+})
+
+test('a different tab rotating an access marker blocks reads even before physical cleanup', async () => {
+  const h=harness()
+  const path='/admin/bookings?business_id=42&date=2026-10-31'
+  h.localStorage.setItem('token','A')
+  await h.code.saveOfflineSnapshot(path,[{id:1}],'A')
+  h.localStorage.setItem('servgoOfflineAccess:admin:42','other-tab')
+  assert.equal(await h.code.loadOfflineSnapshot(path,'A'),null)
+  await h.code.cleanupExpiredOfflineSnapshots()
+  assert.equal(h.db.rows.size,0)
 })

@@ -15,6 +15,7 @@ import { NotificationSetup } from '../../components/NotificationSetup'
 import { downloadBookingIcs } from '../../utils/calendar'
 import { useNavigate } from 'react-router-dom'
 import { useConnectivity } from '../../utils/useConnectivity'
+import { watchOfflineAccess } from '../../utils/offlineStore'
 
 // ── Status config ──
 
@@ -415,6 +416,12 @@ export function MyBookingsPage() {
 
   useEffect(() => {
     let active = true
+    const stopWatching = watchOfflineAccess('/my/bookings', () => {
+      setBookings([])
+      setCancelModalBooking(null)
+      setReschedulingId(null)
+      setLoadError('Доступ к записям больше не подтверждён сервером.')
+    })
     api.getMyBookings()
       .then(result => {
         if (active) {
@@ -425,6 +432,9 @@ export function MyBookingsPage() {
       .catch(error => {
         if (!active) return
         // Never present a failed request as an empty booking history.
+        setBookings([])
+        setCancelModalBooking(null)
+        setReschedulingId(null)
         const expired = error instanceof ApiError && error.status === 401
         setAuthExpired(expired)
         setLoadError(expired
@@ -433,7 +443,7 @@ export function MyBookingsPage() {
         if (expired) void clearLogin().catch(error => console.warn('Offline cleanup after expired login:', error))
       })
       .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+    return () => { active = false; stopWatching() }
   }, [reload])
 
   // Group bookings by date category

@@ -1,0 +1,5 @@
+# Offline schedule: confirmed access revocation
+
+This increment keeps the approved 7-day, read-only booking snapshot policy, including names, phones and comments. Only a confirmed server denial for a cacheable booking resource invalidates snapshots. HTTP 401 invalidates all local booking snapshots, HTTP 403 invalidates the relevant business or resource family, and transport failures retain previously authorized, unexpired snapshots. Cross-tab markers contain no token or customer data. Stale responses cannot repopulate invalidated snapshots; views clear old entries and modal data on matching denial. Valid new online responses restore snapshots.
+
+Scope: BookingBot schedule, master and client booking history only; no Mail/Growth private caching, no writes while offline and no SMENA changes. Offline access cannot discover remote revocation without connectivity; only observed denial is enforceable. Local storage/IndexedDB access is not equivalent to encrypted device storage. Browser/physical device E2E is still required.

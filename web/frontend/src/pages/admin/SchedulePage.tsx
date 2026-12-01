@@ -20,11 +20,12 @@ import {
   RotateCcw,
   AlertCircle,
 } from 'lucide-react'
-import { api, type AdminBooking, type Service, type Employee } from '../../api/client'
+import { api, ApiError, type AdminBooking, type Service, type Employee } from '../../api/client'
 import { useAdminBusiness } from '../../hooks/useAdminBusiness'
 import { clearLogin } from '../../authUtils'
 import { useTheme } from '../../hooks/useTheme'
 import { useConnectivity } from '../../utils/useConnectivity'
+import { watchOfflineAccess } from '../../utils/offlineStore'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { ScheduleVoiceButton } from './ScheduleVoiceButton'
@@ -723,6 +724,23 @@ export function SchedulePage() {
     return `business_id=${businessId}${period}`
   }, [businessId, viewMode, weekDates, dayDate])
 
+  useEffect(() => {
+    if (!scheduleQuery) return
+    return watchOfflineAccess('/admin/bookings?' + scheduleQuery, () => {
+      requestSequence.current += 1
+      abortDrag.current?.()
+      setBookings([])
+      setLoadedQuery('')
+      setSelectedBooking(null)
+      setGroupEntries(null)
+      setRescheduleBooking(null)
+      setManual(null)
+      setPendingMove(null)
+      setLoading(false)
+      setScheduleError('Доступ к расписанию больше не подтверждён сервером.')
+    })
+  }, [scheduleQuery])
+
   const fetchBookings = useCallback(async () => {
     if (!scheduleQuery) return
     const sequence = ++requestSequence.current
@@ -734,14 +752,18 @@ export function SchedulePage() {
       setLoadedQuery(scheduleQuery)
       setScheduleError('')
       return true
-    } catch {
+    } catch (error) {
       if (sequence !== requestSequence.current) return
-      // Never show a different date/business's cached list as this one.
-      if (loadedQuery !== scheduleQuery) {
-        setBookings([])
-        setLoadedQuery('')
-      }
-      setScheduleError('Не удалось загрузить записи за выбранный период. Если интернета нет, этот период ещё не сохранён.')
+      // The API already attempted a seven-day snapshot. No valid snapshot
+      // means old in-memory records must not outlive their authorization/TTL.
+      setBookings([])
+      setLoadedQuery('')
+      setSelectedBooking(null)
+      setGroupEntries(null)
+      setRescheduleBooking(null)
+      setScheduleError(error instanceof ApiError && [401, 403].includes(error.status)
+        ? 'Доступ к расписанию больше не подтверждён сервером.'
+        : 'Не удалось загрузить записи за выбранный период. Если интернета нет, этот период ещё не сохранён.')
     } finally {
       if (sequence === requestSequence.current) setLoading(false)
     }
