@@ -35,7 +35,24 @@ jobs:
               if i<2: time.sleep(10)
           print('published_landing_verified='+str(landing_ok))
           def normalize(s):
-              return re.sub(r'[^а-яa-z0-9]+',' ',unicodedata.normalize('NFKC',str(s)).casefold()).strip()
+              return re.sub(r'[^а-яёa-z0-9]+',' ',unicodedata.normalize('NFKC',str(s)).casefold()).strip()
+          def is_target_company(detail):
+              name=normalize(detail.get('name') or '')
+              return (
+                  type(detail.get('id')) is int
+                  and detail['id']==5
+                  and detail.get('business_type')=='venue_rental'
+                  and re.fullmatch(r'(?:(?:репетиционная (?:база|студия)|студия) )?город ?[аa](?: пример)?',name) is not None
+              )
+          # Regression cases based on the actual production response.
+          base={'id':5,'business_type':'venue_rental'}
+          for name in ('ГородА (ПРИМЕР)','Город А','ГородA (пример)','Студия Город А','Репетиционная база «Город А»'):
+              assert is_target_company({**base,'name':name}), 'expected name variant'
+          for name in ('Город Б','Город Аренда','Не Город А','Город А другой'):
+              assert not is_target_company({**base,'name':name}), 'unrelated name accepted'
+          for patch in ({'id':6},{'id':'5'},{'business_type':'salon'}):
+              assert not is_target_company({**base,'name':'ГородА (ПРИМЕР)',**patch}), 'wrong identity accepted'
+          print('identity_regression_cases_passed=12')
           bid=5
           print('qr_business_id='+str(bid))
           booking_ok=False
@@ -64,29 +81,24 @@ jobs:
               print('returned_business_id='+json.dumps(detail.get('id')))
               print('returned_public_name='+json.dumps(str(detail.get('name') or '')[:200],ensure_ascii=False))
               print('returned_business_type='+json.dumps(str(detail.get('business_type') or '')[:80]))
-              if detail.get('id')!=bid:
-                  raise ValueError('business ID mismatch')
-              # QR is explicitly supplied by the owner; allow descriptive suffixes
-              # and visually equivalent Latin/Cyrillic A, but not a different name.
-              name=normalize(str(detail.get('name') or '')).replace('город a','город а')
-              if not re.search(r'\bгород а\b',name):
-                  raise ValueError('business name mismatch')
+              if not is_target_company(detail):
+                  raise ValueError('business identity or type mismatch')
               rooms=detail.get('employees',[])
               services=detail.get('services',[])
               def safe(value, limit=1200):
-                  return str(value or '')[:limit]
+                  return ('' if value is None else str(value))[:limit]
               def show(label, value):
                   print(label+'='+json.dumps(value,ensure_ascii=False))
               show('public_company', {k:safe(detail.get(k)) for k in ('id','name','description','business_type','address','working_hours_start','working_hours_end','directions','booking_flow_order','cancellation_policy_text')})
               show('public_company_photos_present',bool(detail.get('photos') or detail.get('photo_url')))
               show('public_rooms',[{**{k:safe(x.get(k)) for k in ('id','name','description','specialization','capacity','area_sqm','min_booking_minutes','solo_price_per_hour')},'photos_present':bool(x.get('photos') or x.get('photo_url') or x.get('primary_photo')),'time_pricing':[{k:y.get(k) for k in ('time_from','time_to','price_per_hour','day_type')} for y in (x.get('time_pricing') or [])]} for x in rooms[:50]])
               show('public_services',[{k:x.get(k) for k in ('id','name','description','price','duration_minutes','is_active','is_additional','is_hourly_price')} for x in services[:100]])
-              company_ok=bool(rooms) and bool(services)
+              company_ok=is_target_company(detail) and bool(rooms) and bool(services)
               print('rental_type_value='+json.dumps(detail.get('business_type'),ensure_ascii=False))
           except HTTPError as exc:
               print('Company detail HTTP status:',exc.code)
           except ValueError as exc:
-              print('Company detail validation:',str(exc) if str(exc) in {'invalid JSON','invalid root type','business ID mismatch','business name mismatch','unexpected status','response exceeds limit'} else type(exc).__name__)
+              print('Company detail validation:',str(exc) if str(exc) in {'invalid JSON','invalid root type','business identity or type mismatch','unexpected status','response exceeds limit'} else type(exc).__name__)
           except Exception as exc:
               print('Company detail lookup:',type(exc).__name__)
           print('company_readiness_verified='+str(company_ok))
