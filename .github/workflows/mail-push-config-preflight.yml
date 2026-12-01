@@ -1,0 +1,36 @@
+name: Mail push configuration preflight (read only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/release_studio_mail.py'
+      - 'web/api/routes/mail_pwa_push.py'
+      - '.github/workflows/mail-push-config-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install 'paramiko==3.5.1'
+      - name: Validate only existing runtime settings and config paths
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import inspect
+          import os
+          import shlex
+          from scripts.deploy_business_creation_and_reminders import connect, run
+          from scripts.release_studio_mail import remote_push_worker_config
+          source = inspect.getsource(remote_push_worker_config) + "\nremote_push_worker_config('check')\n"
+          with connect(os.environ["SERVGO_PASSWORD"]) as client:
+              print(run(client, "python3 -c "+shlex.quote(source), 90))
+          PY

@@ -16,6 +16,7 @@ MAIL_PATHS = tuple(
         "mail_campaign_analytics", "mail_campaign_api", "mail_campaign_dispatch",
         "mail_campaign_research", "mail_campaign_review", "mail_campaign_store",
         "mail_campaign_unsubscribe", "mail_campaign_worker", "mail_company_search", "owner_mail",
+        "mail_pwa_push",
     )
 )
 WORKFLOW = ".github/workflows/servgo-studio-mail-release.yml"
@@ -124,7 +125,102 @@ def remote_worker_handoff(action, *, handoff_path="/opt/ai_growth_os/deploy/serv
         raise
 
 
-def remote_rollout(configure_worker=None):
+def remote_push_worker_config(action, *, config_path="/etc/servgo-mail-push.env",
+                              dropin_path="/etc/systemd/system/servgo-mail-worker.service.d/98-servgo-mail-push.conf"):
+    """Provision only missing explicit DB/gateway settings; no secret leaves the host."""
+    import os
+    import stat
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    config, dropin = Path(config_path), Path(dropin_path)
+    api, worker = "booking-web-api.service", "servgo-mail-worker.service"
+    def command(*args):
+        result = subprocess.run(args, timeout=60, capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError("Mail push configuration command failed: " + args[1])
+        return result.stdout.strip()
+    def env(unit):
+        pid = command("systemctl", "show", "-p", "MainPID", "--value", unit)
+        if not pid.isdecimal() or int(pid) < 2:
+            raise RuntimeError("Invalid service PID")
+        return dict(x.split(b"=", 1) for x in Path("/proc/"+pid+"/environ").read_bytes().split(b"\0") if b"=" in x)
+    def private_file(path, expected, mode):
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != mode or path.read_bytes() != expected:
+            raise RuntimeError("Unexpected existing Mail push configuration")
+        return True
+    def create(path, content, mode):
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".mail-push-", delete=False) as out:
+            staged=Path(out.name)
+            try:
+                out.write(content)
+                out.flush()
+                os.fchmod(out.fileno(), mode)
+                os.fsync(out.fileno())
+                os.link(staged,path)
+            finally:
+                staged.unlink(missing_ok=True)
+    if action not in ("check","apply","verify","rollback"):
+        raise ValueError("Invalid push config action")
+    if action == "rollback":
+        dropin.unlink()
+        config.unlink()
+        command("systemctl","daemon-reload")
+        return False,False
+    a,w=env(api),env(worker)
+    keys=(b"DATABASE_URL",b"SERVGO_MAIL_GATEWAY_ENABLED")
+    url=a.get(keys[0],b"")
+    flag=a.get(keys[1],b"")
+    # Use a deliberately narrow single-line systemd EnvironmentFile grammar.
+    # URL is not logged or returned. Reject unsupported escaping, not guess.
+    if not url.startswith((b"postgresql+asyncpg://",b"postgresql://")) or any(c<33 or c>126 for c in url) or any(c in url for c in (b'"',b"'",b"\\",b"`")) or flag.lower() not in (b"1",b"true",b"yes"):
+        raise RuntimeError("Unsupported API push configuration")
+    required=(b"VAPID_PUBLIC_KEY",b"VAPID_PRIVATE_KEY",b"VAPID_SUBJECT",b"SERVGO_MAIL_OWNER_USER_ID")
+    if any(not a.get(k) or a.get(k)!=w.get(k) for k in required):
+        raise RuntimeError("Mail worker VAPID/owner configuration mismatch")
+    if a.get(b"SERVGO_MAIL_OWNER_TELEGRAM_ID",b"")!=w.get(b"SERVGO_MAIL_OWNER_TELEGRAM_ID",b""):
+        raise RuntimeError("Mail worker alternate owner mismatch")
+    if action=="verify":
+        if any(a.get(k)!=w.get(k) for k in keys):
+            raise RuntimeError("Mail worker push settings not loaded")
+        print("mail_worker_push_config=verified",flush=True)
+        return False,False
+    content=b'DATABASE_URL="'+url+b'"\nSERVGO_MAIL_GATEWAY_ENABLED='+flag+b"\n"
+    unit=("[Service]\nEnvironmentFile="+str(config)+"\n").encode()
+    existing=private_file(config,content,0o600)
+    existing_unit=private_file(dropin,unit,0o644)
+    if existing!=existing_unit:
+        raise RuntimeError("Incomplete Mail push configuration")
+    if any(w.get(k) and w.get(k)!=a.get(k) for k in keys):
+        raise RuntimeError("Refusing to overwrite differing worker settings")
+    print("mail_worker_push_config="+("configured" if existing else "missing"),flush=True)
+    if action=="check":
+        return False,False
+    if existing:
+        return False,any(w.get(k)!=a.get(k) for k in keys)
+    created=[]
+    try:
+        create(config,content,0o600)
+        created.append(config)
+        dropin.parent.mkdir(parents=True,exist_ok=True)
+        create(dropin,unit,0o644)
+        created.append(dropin)
+        command("systemctl","daemon-reload")
+        return True,True
+    except BaseException:
+        for path in reversed(created):
+            path.unlink()
+        if created:
+            command("systemctl","daemon-reload")
+        raise
+
+
+def remote_rollout(configure_worker=None, configure_push=None):
     """Run on the pinned host. Only status, source hashes and counts leave it."""
     import base64
     import fcntl
@@ -257,8 +353,9 @@ def remote_rollout(configure_worker=None):
             try:
                 handle.write(data)
                 handle.flush()
-                os.fchown(handle.fileno(), old.st_uid, old.st_gid)
-                os.fchmod(handle.fileno(), stat.S_IMODE(old.st_mode))
+                if old is not None:
+                    os.fchown(handle.fileno(), old.st_uid, old.st_gid)
+                os.fchmod(handle.fileno(), stat.S_IMODE(old.st_mode) if old is not None else 0o644)
                 os.fsync(handle.fileno())
                 os.replace(staged, path)
             finally:
@@ -269,7 +366,15 @@ def remote_rollout(configure_worker=None):
         drift = []
         for rel, target in release["files"].items():
             path = root / rel
-            info = path.lstat()
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                if rel != "web/api/routes/mail_pwa_push.py":
+                    raise
+                intended = base64.b64decode(target["source"], validate=True)
+                compile(intended, rel, "exec")
+                todo[path] = (None, intended)
+                continue
             if not stat.S_ISREG(info.st_mode):
                 raise RuntimeError(f"Expected a regular Mail source file: {rel}")
             previous = path.read_bytes()
@@ -303,10 +408,12 @@ def remote_rollout(configure_worker=None):
         if any(path.name not in api_only for path in todo):
             units.add(worker)
         backup = Path(tempfile.mkdtemp(prefix=".studio-mail-backup-", dir=root)) if todo else None
-        for path in todo:
-            shutil.copy2(path, backup / path.name)
+        for path, (info, _) in todo.items():
+            if info is not None:
+                shutil.copy2(path, backup / path.name)
         changed = []
         handoff_created = False
+        push_created = False
         restart_attempted = False
         try:
             for path, (info, source) in todo.items():
@@ -318,6 +425,10 @@ def remote_rollout(configure_worker=None):
                 handoff_created, handoff_changed = configure_worker("apply")
                 if handoff_changed:
                     units.add(worker)
+            if configure_push is not None:
+                push_created, push_changed = configure_push("apply")
+                if push_changed:
+                    units.add(worker)
             if units:
                 restart_attempted = True
                 command("systemctl", "restart", *sorted(units))
@@ -328,12 +439,19 @@ def remote_rollout(configure_worker=None):
                 raise RuntimeError("Mail file verification failed after restart")
             if configure_worker is not None:
                 verify_worker()
+            if configure_push is not None:
+                configure_push("verify")
             print("mail_release_applied=" + release["revision"], flush=True)
         except BaseException:
             for path in changed:
                 for cached in (path.parent / "__pycache__").glob(path.stem + ".*.pyc"):
                     cached.unlink()
-                put(path, (backup / path.name).read_bytes(), todo[path][0])
+                if todo[path][0] is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    put(path, (backup / path.name).read_bytes(), todo[path][0])
+            if push_created:
+                configure_push("rollback")
             if handoff_created:
                 configure_worker("rollback")
             if restart_attempted:
@@ -349,6 +467,8 @@ def remote_rollout(configure_worker=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if configure_worker is not None:
             configure_worker("check")
+        if configure_push is not None:
+            configure_push("check")
         rollout()
     finally:
         os.close(lock)
@@ -372,9 +492,9 @@ def main():
         "apply": os.environ.get("APPLY") == "true",
         "files": release_files(revision),
     }
-    source = inspect.getsource(remote_worker_handoff) + "\n" + inspect.getsource(remote_rollout) + """
+    source = inspect.getsource(remote_worker_handoff) + "\n" + inspect.getsource(remote_push_worker_config) + "\n" + inspect.getsource(remote_rollout) + """
 try:
-    remote_rollout(remote_worker_handoff)
+    remote_rollout(remote_worker_handoff, remote_push_worker_config)
 except Exception as error:
     print(error if type(error) is RuntimeError else type(error).__name__, flush=True)
     raise SystemExit(1) from None

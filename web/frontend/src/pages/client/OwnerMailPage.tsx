@@ -19,7 +19,7 @@ export function OwnerMailPage() {
       headers: { Authorization: 'Bearer ' + token },
     })
       .then(async (response) => {
-        if (!active) return
+        if (!active || token !== localStorage.getItem('token')) return
         if (response.status === 401) { setState('login'); return }
         if (response.status === 403) { setState('denied'); return }
         if (!response.ok) { setState('error'); return }
@@ -30,6 +30,7 @@ export function OwnerMailPage() {
           || window.matchMedia('(display-mode: standalone)').matches
           || window.matchMedia('(display-mode: fullscreen)').matches
           || (navigator as Navigator & { standalone?: boolean }).standalone === true
+        if (!active || token !== localStorage.getItem('token')) return
         if (!data.url || !isTrustedMailTicketUrl(data.url, installed)) setState('error')
         else window.location.assign(data.url)
       })
@@ -45,8 +46,8 @@ export function OwnerMailPage() {
           {state === 'checking' && <p role="status">Открываем почту…</p>}
           {state === 'login' && (
             <>
-              <p>Войдите в ServGo своим логином и паролем, затем снова нажмите «Почта».</p>
-              <Link to="/login" className="ds-btn" style={{ display: 'inline-block', marginTop: 12 }}>Войти</Link>
+              <p>Войдите в ServGo, чтобы открыть почтовый кабинет.</p>
+              <Link to="/login?next=%2Fmail" className="ds-btn" style={{ display: 'inline-block', marginTop: 12 }}>Войти</Link>
             </>
           )}
           {state === 'denied' && <p>У этого аккаунта пока нет доступа к почте.</p>}

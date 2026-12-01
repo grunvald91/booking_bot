@@ -12,6 +12,7 @@ on:
       - 'web/api/routes/mail_campaign_store.py'
       - 'web/api/routes/mail_campaign_unsubscribe.py'
       - 'web/api/routes/mail_campaign_worker.py'
+      - 'web/api/routes/mail_pwa_push.py'
       - 'web/api/routes/mail_company_search.py'
       - 'web/api/routes/owner_mail.py'
       - 'scripts/release_studio_mail.py'
