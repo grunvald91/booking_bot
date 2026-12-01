@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.models import Booking, BusinessOwner, Employee, PushSubscription, User
 
 from bot.services.push_routes import staff_push_url
+from bot.services.push_binding import ACCOUNT_SCOPE, client_scopes, trusted_push_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,10 @@ async def send_webpush_to_subscriptions(
     sent = 0
 
     for subscription in subscriptions:
+        if not trusted_push_endpoint(subscription.endpoint):
+            subscription.is_active = False
+            logger.warning('Untrusted push endpoint disabled: subscription %s', subscription.id)
+            continue
         try:
             await webpush_async(
                 subscription_info={
@@ -72,16 +77,11 @@ async def send_webpush_to_subscriptions(
             subscription.updated_at = utc_now()
             if status in (404, 410):
                 subscription.is_active = False
-            logger.warning(
-                "Web Push failed for subscription %s status=%s: %s",
-                subscription.id,
-                status,
-                exc,
-            )
+            logger.warning("Web Push failed for subscription %s status=%s", subscription.id, status)
         except Exception as exc:
             subscription.failure_count = (subscription.failure_count or 0) + 1
             subscription.updated_at = utc_now()
-            logger.warning("Web Push failed for subscription %s: %s", subscription.id, exc)
+            logger.warning("Web Push failed for subscription %s: %s", subscription.id, type(exc).__name__)
 
     await session.flush()
     return sent
@@ -99,6 +99,7 @@ async def send_booking_webpush(
     result = await session.execute(
         select(PushSubscription).where(
             PushSubscription.user_id == first.client_id,
+            PushSubscription.binding_scope.in_(client_scopes(bookings)),
             PushSubscription.is_active == True,
         )
     )
@@ -143,6 +144,7 @@ async def send_booking_status_webpush(
     result = await session.execute(
         select(PushSubscription).where(
             PushSubscription.user_id == first.client_id,
+            PushSubscription.binding_scope.in_(client_scopes(bookings)),
             PushSubscription.is_active == True,
         )
     )
@@ -264,6 +266,7 @@ async def send_staff_booking_webpush(
     result = await session.execute(
         select(PushSubscription).where(
             PushSubscription.user_id.in_(user_ids),
+            PushSubscription.binding_scope == ACCOUNT_SCOPE,
             PushSubscription.is_active == True,
         )
     )
@@ -317,6 +320,7 @@ async def send_staff_event_webpush(
     result = await session.execute(
         select(PushSubscription).where(
             PushSubscription.user_id.in_(user_ids),
+            PushSubscription.binding_scope == ACCOUNT_SCOPE,
             PushSubscription.is_active == True,
         )
     )
@@ -382,6 +386,7 @@ async def send_client_event_webpush(
     result = await session.execute(
         select(PushSubscription).where(
             PushSubscription.user_id == first.client_id,
+            PushSubscription.binding_scope.in_(client_scopes(bookings)),
             PushSubscription.is_active == True,
         )
     )
