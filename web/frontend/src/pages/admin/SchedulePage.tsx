@@ -28,6 +28,7 @@ import { useConnectivity } from '../../utils/useConnectivity'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { ScheduleVoiceButton } from './ScheduleVoiceButton'
+import { readPushView, dateOffset } from '../../utils/pushView'
 import './schedule.css'
 
 // ── Constants ──
@@ -541,13 +542,15 @@ function ConfirmMoveDialog({ clientName, fromLabel, toLabel, submitting, onCance
 
 // ── Main ──
 export function SchedulePage() {
-  const { businesses, selectedId: businessId, selectBusiness } = useAdminBusiness()
+  const [pushView] = useState(() => readPushView(window.location.search, 'schedule'))
+  const pendingPush = useRef(pushView)
+  const { businesses, selectedId: businessId, selectBusiness } = useAdminBusiness(pushView?.businessId)
   const [theme, toggleTheme] = useTheme()
   const online = useConnectivity()
   const navigate = useNavigate()
   const [viewMode, setViewMode] = useState<'week' | 'day'>('day')
   const [weekOffset, setWeekOffset] = useState(0)
-  const [dayOffset, setDayOffset] = useState(0)
+  const [dayOffset, setDayOffset] = useState(() => pushView?.date ? dateOffset(pushView.date) : 0)
   const [bookings, setBookings] = useState<AdminBooking[]>([])
   const [loadedQuery, setLoadedQuery] = useState('')
   const [scheduleError, setScheduleError] = useState('')
@@ -774,6 +777,15 @@ export function SchedulePage() {
     const timer = setInterval(fetchBookings, 15000)
     return () => clearInterval(timer)
   }, [fetchBookings])
+
+  useEffect(() => {
+    const target = pendingPush.current
+    if (!target || !businessId || loading || !scheduleQuery || loadedQuery !== scheduleQuery) return
+    pendingPush.current = null
+    if (businessId !== target.businessId || viewMode !== 'day' || formatDateISO(dayDate) !== target.date) return
+    const booking = bookings.find(b => b.id === target.bookingId && b.date === target.date && isActive(b))
+    if (booking) setSelectedBooking(booking)
+  }, [businessId, loading, scheduleQuery, loadedQuery, bookings, viewMode, dayDate])
 
   const catalogueSequence = useRef(0)
   useEffect(() => {

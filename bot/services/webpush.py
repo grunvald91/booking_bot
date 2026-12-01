@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import Booking, BusinessOwner, Employee, PushSubscription, User
 
+from bot.services.push_routes import staff_push_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -225,6 +227,25 @@ async def _staff_user_ids(
     return user_ids
 
 
+
+async def _send_staff_routed(
+    subscriptions: list[PushSubscription], bookings: list[Booking], session: AsyncSession,
+    audience: str, user_ids: set[int], payload: dict, *, payment: bool = False,
+) -> int:
+    """Keep the original recipients; choose links according to ownership of THIS business."""
+    owner_ids = user_ids if audience == "owner" else await _staff_user_ids(bookings, session, "owner")
+    first = bookings[0]
+    sent = 0
+    for owner in (True, False):
+        group = [s for s in subscriptions if (s.user_id in owner_ids) == owner]
+        if not group:
+            continue
+        target = staff_push_url(business_id=first.business_id, booking_id=first.id,
+                                booking_date=first.booking_date, owner=owner, payment=payment)
+        sent += await send_webpush_to_subscriptions(group, {**payload, "url": target}, session)
+    return sent
+
+
 async def send_staff_booking_webpush(
     bookings: list[Booking],
     session: AsyncSession,
@@ -270,11 +291,10 @@ async def send_staff_booking_webpush(
     payload = {
         "title": title,
         "body": body,
-        "url": "/admin/schedule",
         "booking_id": first.id,
         "tag": f"servgo-{audience}-reminder-{first.id}-{reminder_kind}",
     }
-    sent = await send_webpush_to_subscriptions(subscriptions, payload, session)
+    sent = await _send_staff_routed(subscriptions, bookings, session, audience, user_ids, payload)
     return sent, len(subscriptions)
 
 
@@ -338,12 +358,12 @@ async def send_staff_event_webpush(
     payload = {
         "title": title,
         "body": body,
-        "url": "/admin/prepayments" if event_kind == "prepayment_submitted" else "/admin/schedule",
         "booking_id": first.id,
         "tag": f"servgo-staff-event-{event_kind}-{first.id}",
         "event_kind": event_kind,
     }
-    sent = await send_webpush_to_subscriptions(subscriptions, payload, session)
+    sent = await _send_staff_routed(subscriptions, bookings, session, audience, user_ids, payload,
+                                    payment=event_kind == "prepayment_submitted")
     return sent, len(subscriptions)
 
 

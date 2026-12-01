@@ -5,12 +5,15 @@ import { errorMessage } from '../../authUtils'
 import { AdminShell } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { useAdminBusiness } from '../../hooks/useAdminBusiness'
+import { readPushView } from '../../utils/pushView'
 
 type Details = Awaited<ReturnType<typeof api.getPaymentDetails>>
 const labels: Record<string, string> = { prepayment_sent: 'Оплата отправлена', pending_prepayment: 'Ждёт оплату', confirmed: 'Подтверждено', cancelled: 'Отменено', completed: 'Завершено' }
 
 export function PrepaymentsPage() {
-  const { businesses, selectedId, selectBusiness } = useAdminBusiness()
+  const [pushView] = useState(() => readPushView(window.location.search, 'payment'))
+  const pendingPush = useRef(pushView)
+  const { businesses, selectedId, selectBusiness } = useAdminBusiness(pushView?.businessId)
   const [filter, setFilter] = useState('prepayment_sent')
   const [items, setItems] = useState<AdminBooking[]>([])
   const [cursor, setCursor] = useState<number | null>(null)
@@ -41,6 +44,21 @@ export function PrepaymentsPage() {
     return () => clearInterval(timer)
   }, [load, selectedId, filter])
   useEffect(() => () => { if (proof) URL.revokeObjectURL(proof.url) }, [proof])
+  useEffect(() => {
+    const target = pendingPush.current
+    if (!target || !selectedId || loading || busy) return
+    pendingPush.current = null
+    if (selectedId !== target.businessId) return
+    const token = localStorage.getItem('token')
+    const key = activeKey.current
+    let active = true
+    const current = () => active && key === activeKey.current && token === localStorage.getItem('token')
+    // The server checks ownership even if a notification has been tampered with.
+    void api.getPaymentDetails(target.bookingId).then(result => {
+      if (current() && result.business_id === selectedId) setDetails(result)
+    }).catch(() => { if (current()) setError('Запись из уведомления недоступна.') })
+    return () => { active = false }
+  }, [selectedId, loading, busy])
 
   function toggle(id: number) {
     setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])

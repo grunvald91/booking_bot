@@ -791,7 +791,7 @@ export const api = {
   }),
   getPrepayments: (businessId: number, status: string, beforeId?: number) =>
     request<{ items: AdminBooking[]; next_before_id: number | null }>(`/admin/prepayments?business_id=${businessId}&status=${status}${beforeId ? `&before_id=${beforeId}` : ''}`),
-  getPaymentDetails: (bookingId: number) => request<{ booking: AdminBooking; visit: AdminBooking[]; prepayment_total: number;
+  getPaymentDetails: (bookingId: number) => request<{ booking: AdminBooking; business_id: number; visit: AdminBooking[]; prepayment_total: number;
     receipts: { id: number; mime_type: string; size: number; created_at: string }[];
     reviews: { decision: string; reviewer_id: number; reviewed_at: string }[] }>(`/admin/bookings/${bookingId}/payment-details`),
   reviewPrepayment: (bookingId: number, decision: 'confirm' | 'reject', expected_version: number) =>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../api/client';
 import type { Business } from '../api/client';
 
@@ -36,14 +36,16 @@ function savedBusinessId(): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function useAdminBusiness() {
+export function useAdminBusiness(requestedBusinessId: number | null = null) {
+  const requested = useRef(requestedBusinessId);
   const [accountVersion, setAccountVersion] = useState(0);
   const currentToken = localStorage.getItem('token');
   const [businesses, setBusinesses] = useState<Business[]>(
     cachedToken === currentToken && cachedBusinesses ? cachedBusinesses : [],
   );
   const [selectedId, setSelectedId] = useState<number | null>(() => (
-    cachedToken === currentToken && cachedBusinesses?.some(b => b.id === savedBusinessId())
+    cachedToken === currentToken && cachedBusinesses?.some(b => b.id === requestedBusinessId)
+      ? requestedBusinessId : cachedToken === currentToken && cachedBusinesses?.some(b => b.id === savedBusinessId())
       ? savedBusinessId() : null
   ));
   const [loading, setLoading] = useState(Boolean(currentToken && !cachedBusinesses));
@@ -52,6 +54,7 @@ export function useAdminBusiness() {
   // this, an admin screen mounted during an account switch can keep A's list.
   useEffect(() => {
     const changed = () => {
+      requested.current = null;
       setBusinesses([]);
       setSelectedId(null);
       setLoading(Boolean(localStorage.getItem('token')));
@@ -78,7 +81,9 @@ export function useAdminBusiness() {
     const applyList = (list: Business[]) => {
       if (!stillCurrent()) return;
       setBusinesses(list);
-      const preferred = savedBusinessId();
+      const target = requested.current;
+      requested.current = null;
+      const preferred = target && list.some(b => b.id === target) ? target : savedBusinessId();
       const selected = preferred && list.some(b => b.id === preferred) ? preferred : list[0]?.id ?? null;
       setSelectedId(selected);
       if (selected == null) localStorage.removeItem('adminBusinessId');
