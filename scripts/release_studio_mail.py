@@ -119,7 +119,7 @@ def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servg
         raise
 
 
-def remote_rollout():
+def remote_rollout(configure_worker=None):
     """Run on the pinned host. Only status, source hashes and counts leave it."""
     import base64
     import fcntl
@@ -252,6 +252,8 @@ def remote_rollout():
             return
         if not todo:
             check_routes()
+            if configure_worker is not None:
+                configure_worker(True)
             return
 
         # The Mail worker now imports the durable planning implementation.
@@ -274,6 +276,8 @@ def remote_rollout():
             check_routes()
             if any(path.read_bytes() != source for path, (_, source) in todo.items()):
                 raise RuntimeError("Mail file verification failed after restart")
+            if configure_worker is not None:
+                configure_worker(True)
             print("mail_release_applied=" + release["revision"], flush=True)
         except BaseException:
             for path in changed:
@@ -289,8 +293,9 @@ def remote_rollout():
     lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if configure_worker is not None:
+            configure_worker(False)
         rollout()
-        return release["apply"]
     finally:
         os.close(lock)
 
@@ -315,7 +320,7 @@ def main():
     }
     source = inspect.getsource(remote_worker_handoff) + "\n" + inspect.getsource(remote_rollout) + """
 try:
-    remote_worker_handoff(remote_rollout())
+    remote_rollout(remote_worker_handoff)
 except Exception as error:
     print(error if type(error) is RuntimeError else type(error).__name__, flush=True)
     raise SystemExit(1) from None
