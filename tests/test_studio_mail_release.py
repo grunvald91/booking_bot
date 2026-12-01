@@ -80,7 +80,8 @@ def response(data):
     return body
 
 
-def test_release_verifies_routes_key_and_source(server, monkeypatch):
+@pytest.mark.parametrize("initial_openapi_failures", [[], [0, 503, 504]])
+def test_release_verifies_routes_key_and_source(server, monkeypatch, initial_openapi_failures):
     root, _, candidate, calls = server
     methods = {
         "/owner-mail/internal/studio/status": "get",
@@ -91,11 +92,21 @@ def test_release_verifies_routes_key_and_source(server, monkeypatch):
         "/owner-mail/api/company-search/internal/studio/auto-plan": ("get", "post"),
     }
 
+    pending = list(initial_openapi_failures)
+    observed = []
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+
     def urlopen(req, **kwargs):
         parts = urlsplit(req.full_url)
         if parts.path == "/health":
             return response({"status": "ok"})
         if parts.path == "/openapi.json":
+            observed.append(kwargs["timeout"])
+            if pending:
+                code = pending.pop(0)
+                if code == 0:
+                    raise TimeoutError("simulated first schema generation timeout")
+                raise HTTPError(req.full_url, code, "temporary", {}, None)
             return response({"paths": {path: {item: {} for item in ((method,) if isinstance(method, str) else method)} for path, method in methods.items()}})
         if "X-studio-key" not in req.headers:
             raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
@@ -114,6 +125,30 @@ def test_release_verifies_routes_key_and_source(server, monkeypatch):
     release.remote_rollout()
     assert all((root / path).read_bytes() == candidate for path in release.MAIL_PATHS)
     assert sum("restart" in command for command in calls) == 1
+    assert observed == [20] * (len(initial_openapi_failures) + 1)
+
+
+@pytest.mark.parametrize("status,expected_attempts", [(503, 6), (500, 6), (404, 1), (403, 1)])
+def test_release_rolls_back_if_openapi_never_becomes_available(server, monkeypatch, status, expected_attempts):
+    root, original, candidate, calls = server
+    attempts = []
+    configure = []
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+
+    def urlopen(req, **kwargs):
+        if req.full_url.endswith("/openapi.json"):
+            assert (root / release.MAIL_PATHS[0]).read_bytes() == candidate
+            attempts.append(kwargs["timeout"])
+            raise HTTPError(req.full_url, status, "unavailable", {}, None)
+        return response({"status": "ok"})
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(RuntimeError, match=f"OpenAPI unavailable \\(status={status}\\)"):
+        release.remote_rollout(configure.append)
+    assert attempts == [20] * expected_attempts
+    assert configure == [False]
+    assert all((root / path).read_bytes() == original for path in release.MAIL_PATHS)
+    assert sum("restart" in command for command in calls) == 2
 
 
 @pytest.fixture
