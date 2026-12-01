@@ -63,19 +63,20 @@ def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servg
     def sources(unit):
         return command("systemctl", "show", "--property=EnvironmentFiles", "--value", unit).split()
 
-    command("systemctl", "is-active", api, worker)
+    command("systemctl", "is-active", api)
+    command("systemctl", "is-active", worker)
     info = handoff.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
         raise RuntimeError("Studio handoff must be a root-only regular file")
     if str(handoff) not in sources(api):
         raise RuntimeError("Booking API does not use the expected Studio handoff")
     # The worker needs the internal service key, not the SSO ticket-signing key.
-    desired = ("[Service]\\nEnvironmentFile=" + str(handoff) +
-               "\\nUnsetEnvironment=STUDIO_SSO_SECRET\\n").encode()
+    desired = ("[Service]\nEnvironmentFile=" + str(handoff) +
+               "\nUnsetEnvironment=STUDIO_SSO_SECRET\n").encode()
     existing = None
     if dropin.exists() or dropin.is_symlink():
         previous = dropin.lstat()
-        if not stat.S_ISREG(previous.st_mode) or previous.st_uid != 0:
+        if not stat.S_ISREG(previous.st_mode) or previous.st_uid != 0 or previous.st_mode & 0o022:
             raise RuntimeError("Unexpected worker drop-in file")
         existing = dropin.read_bytes()
         if existing != desired:
