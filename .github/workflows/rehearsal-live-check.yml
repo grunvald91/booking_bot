@@ -34,38 +34,40 @@ jobs:
           print('published_landing_verified='+str(landing_ok))
           def normalize(s):
               return re.sub(r'[^а-яa-z0-9]+',' ',unicodedata.normalize('NFKC',str(s)).casefold()).strip()
-          matches=[]
+          bid=5
+          print('qr_business_id='+str(bid))
+          booking_ok=False
           try:
-              payload=json.loads(fetch('https://servgo.ru/api/client/businesses'))
-              rows=payload['businesses']
-              if not isinstance(rows,list): raise ValueError('invalid catalog')
-              matches=[row for row in rows if isinstance(row,dict) and normalize(row.get('name','')) in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}]
+              html=fetch('https://servgo.ru/book/5')
+              booking_ok=bool(html.strip())
+              print('booking_page_has_body='+str(booking_ok))
+          except HTTPError as exc:
+              print('Booking page HTTP status:',exc.code)
           except Exception as exc:
-              print('Public catalog lookup:',type(exc).__name__)
-          print('exact_company_matches='+str(len(matches)))
+              print('Booking page lookup:',type(exc).__name__)
           company_ok=False
-          if len(matches)==1:
-              item=matches[0]
-              bid=item.get('id')
-              if isinstance(bid,int) and not isinstance(bid,bool) and bid>0:
-                  print('public_business_id='+str(bid))
-                  try:
-                      detail=json.loads(fetch('https://servgo.ru/api/client/business/'+str(bid)))
-                      b=detail['business']
-                      if b.get('id')!=bid or normalize(b.get('name'))!=normalize(item.get('name')): raise ValueError('identity mismatch')
-                      rooms=detail.get('employees',[])
-                      services=detail.get('services',[])
-                      extras=detail.get('additional_services',[])
-                      print('rental_type='+str(b.get('business_type')=='venue_rental'))
-                      print('active_resources='+str(len(rooms)))
-                      print('main_services='+str(len(services)))
-                      print('additional_services='+str(len(extras)))
-                      print('resources_with_descriptions='+str(sum(bool(x.get('description')) for x in rooms)))
-                      print('resources_with_photos='+str(sum(bool(x.get('photo_ids')) for x in rooms)))
-                      print('resources_with_hourly_pricing='+str(sum(bool(x.get('has_time_pricing') or x.get('solo_price_per_hour')) for x in rooms)))
-                      company_ok=b.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
-                  except Exception as exc:
-                      print('Company detail lookup:',type(exc).__name__)
+          for origin in ('https://servgo.ru','https://promo.servgo.ru'):
+              try:
+                  detail=json.loads(fetch(origin+'/api/client/business/'+str(bid)))
+                  b=detail['business']
+                  if b.get('id')!=bid or normalize(b.get('name')) not in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}: raise ValueError('identity mismatch')
+                  rooms=detail.get('employees',[])
+                  services=detail.get('services',[])
+                  extras=detail.get('additional_services',[])
+                  print('verified_api_origin='+origin)
+                  print('rental_type='+str(b.get('business_type')=='venue_rental'))
+                  print('active_resources='+str(len(rooms)))
+                  print('main_services='+str(len(services)))
+                  print('additional_services='+str(len(extras)))
+                  print('resources_with_descriptions='+str(sum(bool(x.get('description')) for x in rooms)))
+                  print('resources_with_photos='+str(sum(bool(x.get('photo_ids')) for x in rooms)))
+                  print('resources_with_hourly_pricing='+str(sum(bool(x.get('has_time_pricing') or x.get('solo_price_per_hour')) for x in rooms)))
+                  company_ok=b.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
+                  if company_ok: break
+              except HTTPError as exc:
+                  print('Company detail HTTP status:',origin,exc.code)
+              except Exception as exc:
+                  print('Company detail lookup:',origin,type(exc).__name__)
           print('company_readiness_verified='+str(company_ok))
-          if not (landing_ok and company_ok): raise SystemExit(1)
+          if not (landing_ok and booking_ok and company_ok): raise SystemExit(1)
           PY
