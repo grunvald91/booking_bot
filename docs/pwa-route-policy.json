@@ -962,6 +962,14 @@
     },
     {
       "source": "web/api/routes/mail_company_search.py",
+      "path": "/internal/studio/providers",
+      "category": "data-api",
+      "access": "review-internal-service-and-owner",
+      "origin": "verify-rewrite",
+      "offline": "network-only"
+    },
+    {
+      "source": "web/api/routes/mail_company_search.py",
       "path": "/internal/studio/progress",
       "category": "data-api",
       "access": "review-internal-service-and-owner",

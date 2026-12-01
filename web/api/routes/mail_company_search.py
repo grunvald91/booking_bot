@@ -894,9 +894,13 @@ def _grounded_plan_city(city: str, brief: dict) -> bool:
                for entry in entries)
 
 
-async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None, trace=None) -> dict:
+async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None, trace=None, capability_reader=None, saved=None) -> dict:
     """Prepare a bounded editable plan; no directory requests, jobs or sending."""
     trace = trace if trace is not None else {}
+    if saved is not None:
+        # Resume the already validated targeting, not the paid model request.
+        result = _restore_provider_plan(data, saved)
+        return await _assemble_provider_plan(data, result, trace, capability_reader)
     trace["stage"] = "company_profile"
     brief = await company_brief(data.company_id)
     trace["stage"] = "prepare_model_prompt"
@@ -924,9 +928,41 @@ async def _auto_search_plan(data: AutoSearchPlanInput, *, generate=None, trace=N
         result["needs"].append("niche")
     if result["needs"]:
         return result
+    return await _assemble_provider_plan(data, result, trace, capability_reader)
+
+
+def _restore_provider_plan(data, saved):
+    # Only server-produced, fully specified targeting from a failed provider check.
+    if (not isinstance(saved, dict) or saved.get("status") != "provider_unavailable"
+            or saved.get("starts_search") is not False or saved.get("steps") != []
+            or saved.get("needs") != [] or saved.get("want") != data.want):
+        raise ValueError("Invalid saved provider plan")
+    city = saved.get("city")
+    queries = saved.get("queries")
+    if (not isinstance(city, str) or not 2 <= len(city) <= 60
+            or (data.city and city != data.city)
+            or not isinstance(queries, list) or not 1 <= len(queries) <= 12
+            or any(not isinstance(q, dict) or not isinstance(q.get("query"), str)
+                   or not 2 <= len(q["query"]) <= 100 or not isinstance(q.get("why"), str)
+                   or len(q["why"]) > 200 for q in queries)
+            or (data.niche and [q["query"] for q in queries] != [data.niche])):
+        raise ValueError("Invalid saved targeting")
+    return {k: saved[k] for k in ("company", "city", "want", "city_source",
+                                   "queries", "steps", "needs", "status", "starts_search")}
+
+
+async def _assemble_provider_plan(data, result, trace, capability_reader):
     trace["stage"] = "search_provider_capabilities"
-    capabilities = await providers(None)
+    try:
+        capabilities = await (capability_reader() if capability_reader else providers(None))
+    except (httpx.HTTPError, HTTPException, ValueError, TimeoutError, ConnectionError):
+        # Keep paid targeting when the configuration endpoint is temporarily unavailable.
+        trace["provider_check"] = "unavailable"
+        result["status"] = "provider_unavailable"
+        return result
     trace["stage"] = "assemble_plan"
+    trace["provider_check"] = "confirmed"
+    city, queries = result["city"], result["queries"]
     eligible = [name for name in ("yandex", "exa", "2gis") if capabilities.get(name) is True]
     try:
         city_slug(city)
@@ -1001,6 +1037,12 @@ def enqueue_plan(data, user_id: int, request_id: str | None = None):
             if old:
                 if old["payload"] != payload:
                     raise HTTPException(409, "Ключ плана уже использован")
+                if old["status"] == "provider_unavailable":
+                    # Exact owner/request/payload only. Reuse its saved targeting and ID.
+                    db.execute("UPDATE search_plan SET status='queued',next_attempt=?,reason='',updated_at=? "
+                               "WHERE id=? AND status='provider_unavailable'",
+                               (time.time(), utcnow(), old["id"]))
+                    old = db.execute("SELECT * FROM search_plan WHERE id=?", (old["id"],)).fetchone()
                 return _plan_response(db, old, request_id)
             if db.execute("SELECT 1 FROM search_plan WHERE id=? UNION ALL "
                           "SELECT 1 FROM search_plan_receipt WHERE request_id=?", (request_id,request_id)).fetchone():
@@ -1133,27 +1175,37 @@ async def _plan_generate(prompt, *, clock=None, trace=None):
     return await attempt(models)
 
 
-async def _plan_owner_allowed(user_id: int) -> bool:
-    """Revalidate through the existing Booking API, which owns the user database.
-
-    The standalone Mail worker needs no PostgreSQL connection or credentials.
-    Only an authenticated, well-formed response from the local API can authorize
-    work; unavailability is retried rather than mistaken for revocation.
-    """
+async def _plan_api_get(user_id: int, path: str) -> dict:
+    """Read authenticated configuration from the fixed local Booking API."""
     from .studio_sso import _secret
 
     key = _secret("STUDIO_INTERNAL_KEY").decode()
     async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
         response = await client.get(
-            "http://127.0.0.1:8000/owner-mail/internal/studio/status",
+            "http://127.0.0.1:8000" + path,
             params={"user_id": user_id},
             headers={"X-Studio-Key": key},
         )
         response.raise_for_status()
         data = response.json()
-    if not isinstance(data, dict) or type(data.get("allowed")) is not bool:
+    if not isinstance(data, dict):
+        raise ValueError("Invalid internal API result")
+    return data
+
+
+async def _plan_owner_allowed(user_id: int) -> bool:
+    data = await _plan_api_get(user_id, "/owner-mail/internal/studio/status")
+    if type(data.get("allowed")) is not bool:
         raise ValueError("Invalid owner authorization result")
     return data["allowed"]
+
+
+async def _plan_provider_capabilities(user_id: int) -> dict:
+    data = await _plan_api_get(user_id, "/owner-mail/api/company-search/internal/studio/providers")
+    names = ("2gis", "exa", "yandex")
+    if any(type(data.get(name)) is not bool for name in names):
+        raise ValueError("Invalid search provider capabilities")
+    return {name: data[name] for name in names}
 
 
 async def run_plan_one():
@@ -1173,14 +1225,28 @@ async def run_plan_one():
         return await _plan_generate(prompt, trace=trace)
 
     try:
+        previous = json.loads(row["result"]) if row["result"] else {}
+        saved = previous if previous.get("status") == "provider_unavailable" else None
+        if saved is not None:
+            # Retain saved targeting even if owner revalidation is temporarily unavailable.
+            result = dict(saved)
+            old_trace = saved.get("model_trace")
+            if isinstance(old_trace, dict):
+                trace.update({k: old_trace[k] for k in ("source", "model", "outcome", "chain", "elapsed_seconds")
+                              if k in old_trace})
         # Never execute queued work for an account whose owner privilege was revoked.
         allowed = await _plan_owner_allowed(row["user_id"])
         trace["stage"] = "owner_permission"
         if not allowed:
             state = "access_revoked"
+            result = {}
+            trace = {"stage": "owner_permission"}
         else:
             trace["stage"] = "stored_plan_validation"
-            result = await _auto_search_plan(AutoSearchPlanInput.model_validate_json(row["payload"]), generate=generate, trace=trace)
+            data = AutoSearchPlanInput.model_validate_json(row["payload"])
+            result = await _auto_search_plan(data, generate=generate, trace=trace,
+                                             capability_reader=lambda: _plan_provider_capabilities(row["user_id"]),
+                                             saved=saved)
             state = result["status"]
             if state == "model_unavailable":
                 state, reason, due = "waiting_model", "model_unavailable", time.time() + 300
@@ -1238,6 +1304,14 @@ async def _studio_plan_owner(user_id, x_studio_key, db):
     user = await db.get(User, user_id) if user_id > 0 else None
     if user is None or not owner(user):
         raise HTTPException(403, "Нет доступа к Mail")
+
+
+@router.get("/internal/studio/providers")
+async def studio_search_providers(user_id: int, x_studio_key: str = Header(default=""),
+                                  db: AsyncSession = Depends(get_db)):
+    """Owner-scoped flags from the process that actually starts directory searches."""
+    await _studio_plan_owner(user_id, x_studio_key, db)
+    return await providers(None)
 
 
 @router.post("/internal/studio/auto-plan")

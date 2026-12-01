@@ -996,3 +996,123 @@ def test_worker_owner_configuration_error_is_distinct_from_api_503(env, monkeypa
     assert plan["model_trace"]["dependency_error"] == ("worker_key_unconfigured" if local_failure else "http_503")
     assert "PRIVATE" not in json.dumps(plan["model_trace"])
     assert plan["next_attempt"] > search.time.time()
+
+
+def test_provider_blocked_plan_reuses_saved_targeting_on_exact_retry(env, monkeypatch):
+    identifier = "3" * 32
+    data = search.AutoSearchPlanInput(city="Сочи", provider="exa", want=1)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    calls = []
+    flags = {"2gis": True, "exa": False, "yandex": True}
+
+    async def allowed(uid):
+        return uid == 7
+
+    async def capabilities(uid):
+        assert uid == 7
+        return dict(flags)
+
+    async def profile(company_id):
+        return {"name": "ServGo"}
+
+    async def generate(prompt, **kwargs):
+        calls.append(prompt)
+        kwargs["trace"].update(model="deepseek-test", outcome="valid_json")
+        return {"city": "", "queries": [{"query": "салоны красоты", "why": "онлайн-запись"}]}
+
+    monkeypatch.setattr(search, "_plan_owner_allowed", allowed)
+    monkeypatch.setattr(search, "_plan_provider_capabilities", capabilities)
+    monkeypatch.setattr(search, "company_brief", profile)
+    monkeypatch.setattr(search, "_plan_generate", generate)
+
+    search.enqueue_plan(data, 7, identifier)
+    assert asyncio.run(search.run_plan_one())
+    saved = search.get_plan(identifier, 7)
+    assert saved["status"] == "provider_unavailable"
+    assert saved["queries"] and len(calls) == 1
+    # Reading is side-effect free. Another user cannot retry the owner\'s plan.
+    assert search.get_plan(identifier, 7) == saved
+    with pytest.raises(search.HTTPException):
+        search.enqueue_plan(data, 8, identifier)
+    assert search.get_plan(identifier, 7)["status"] == "provider_unavailable"
+
+    flags["exa"] = True
+    assert search.enqueue_plan(data, 7, identifier)["status"] == "queued"
+
+    async def temporarily_unavailable(uid):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(search, "_plan_owner_allowed", temporarily_unavailable)
+    assert asyncio.run(search.run_plan_one())
+    waiting = search.get_plan(identifier, 7)
+    assert waiting["status"] == "waiting_model" and waiting["queries"] == saved["queries"]
+    assert len(calls) == 1
+    with owner_mail.db_open() as db:
+        db.execute("UPDATE search_plan SET next_attempt=0 WHERE id=?", (identifier,))
+    monkeypatch.setattr(search, "_plan_owner_allowed", allowed)
+    assert asyncio.run(search.run_plan_one())
+    ready = search.get_plan(identifier, 7)
+    assert ready["status"] == "ready" and ready["plan_id"] == identifier
+    assert ready["queries"] == saved["queries"]
+    assert ready["model_trace"]["model"] == "deepseek-test"
+    assert ready["steps"] == [{"niche": "салоны красоты", "city": "Сочи", "provider": "exa",
+                               "want": 1, "why": "онлайн-запись"}]
+    assert len(calls) == 1
+    assert search.enqueue_plan(data, 7, identifier)["status"] == "ready"
+    with owner_mail.db_open() as db:
+        assert db.execute("SELECT COUNT(*) FROM search_plan").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM search_job").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("payload,status,ok", [
+    ({"exa": True, "2gis": True, "yandex": False}, 200, True),
+    ({"exa": "true", "2gis": True, "yandex": False}, 200, False),
+    ({"exa": True}, 200, False),
+    ({}, 403, False),
+    ({}, 503, False),
+    ({}, 302, False),
+])
+def test_worker_provider_capabilities_are_strict_authenticated_api_flags(monkeypatch, payload, status, ok):
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    key = "test-key-" + "x" * 32
+    monkeypatch.setenv("STUDIO_INTERNAL_KEY", key)
+    real = httpx.AsyncClient
+
+    def respond(request):
+        assert request.url.host == "127.0.0.1" and request.url.port == 8000
+        assert request.url.path == "/owner-mail/api/company-search/internal/studio/providers"
+        assert request.url.params["user_id"] == "7"
+        assert request.headers["X-Studio-Key"] == key
+        return httpx.Response(status, json=payload)
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return real(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(search.httpx, "AsyncClient", client)
+    if ok:
+        assert asyncio.run(search._plan_provider_capabilities(7)) == payload
+    else:
+        with pytest.raises((ValueError, httpx.HTTPStatusError)):
+            asyncio.run(search._plan_provider_capabilities(7))
+
+
+def test_provider_route_revalidates_owner_and_only_returns_flags(env, monkeypatch):
+    from types import SimpleNamespace
+    key = "test-key-" + "x" * 32
+    monkeypatch.setenv("STUDIO_INTERNAL_KEY", key)
+    monkeypatch.setenv("EXA_API_KEY", "synthetic-exa-key")
+    studio(monkeypatch, {"/studio/internal/yandex-organizations/capabilities": {"enabled": False}})
+    monkeypatch.setattr(search, "owner", lambda user: user.id == 7)
+
+    class DB:
+        async def get(self, model, uid):
+            return SimpleNamespace(id=uid)
+
+    for uid, supplied in ((7, ""), (8, key), (0, key)):
+        with pytest.raises(search.HTTPException) as exc:
+            asyncio.run(search.studio_search_providers(uid, supplied, DB()))
+        assert exc.value.status_code == 403
+    result = asyncio.run(search.studio_search_providers(7, key, DB()))
+    assert result["exa"] is True and result["yandex"] is False
+    assert all(type(value) is bool for value in result.values())
