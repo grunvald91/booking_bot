@@ -46,28 +46,24 @@ jobs:
           except Exception as exc:
               print('Booking page lookup:',type(exc).__name__)
           company_ok=False
-          for origin in ('https://servgo.ru','https://promo.servgo.ru'):
-              try:
-                  detail=json.loads(fetch(origin+'/api/client/business/'+str(bid)))
-                  b=detail['business']
-                  if b.get('id')!=bid or normalize(b.get('name')) not in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}: raise ValueError('identity mismatch')
-                  rooms=detail.get('employees',[])
-                  services=detail.get('services',[])
-                  extras=detail.get('additional_services',[])
-                  print('verified_api_origin='+origin)
-                  print('rental_type='+str(b.get('business_type')=='venue_rental'))
-                  print('active_resources='+str(len(rooms)))
-                  print('main_services='+str(len(services)))
-                  print('additional_services='+str(len(extras)))
-                  print('resources_with_descriptions='+str(sum(bool(x.get('description')) for x in rooms)))
-                  print('resources_with_photos='+str(sum(bool(x.get('photo_ids')) for x in rooms)))
-                  print('resources_with_hourly_pricing='+str(sum(bool(x.get('has_time_pricing') or x.get('solo_price_per_hour')) for x in rooms)))
-                  company_ok=b.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
-                  if company_ok: break
-              except HTTPError as exc:
-                  print('Company detail HTTP status:',origin,exc.code)
-              except Exception as exc:
-                  print('Company detail lookup:',origin,type(exc).__name__)
+          try:
+              detail=json.loads(fetch('https://servgo.ru/api/businesses/'+str(bid)))
+              if detail.get('id')!=bid or normalize(detail.get('name')) not in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}: raise ValueError('identity mismatch')
+              rooms=detail.get('employees',[])
+              services=detail.get('services',[])
+              def safe(value, limit=1200):
+                  return str(value or '')[:limit]
+              def show(label, value):
+                  print(label+'='+json.dumps(value,ensure_ascii=False))
+              show('public_company', {k:safe(detail.get(k)) for k in ('id','name','description','business_type','address','working_hours_start','working_hours_end','directions','booking_flow_order','cancellation_policy_text')})
+              show('public_company_photos_present',bool(detail.get('photos') or detail.get('photo_url')))
+              show('public_rooms',[{**{k:safe(x.get(k)) for k in ('id','name','description','specialization','capacity','area_sqm','min_booking_minutes','solo_price_per_hour')},'photos_present':bool(x.get('photos') or x.get('photo_url') or x.get('primary_photo')),'time_pricing':[{k:y.get(k) for k in ('time_from','time_to','price_per_hour','day_type')} for y in (x.get('time_pricing') or [])]} for x in rooms[:50]])
+              show('public_services',[{k:x.get(k) for k in ('id','name','description','price','duration_minutes','is_active','is_additional','is_hourly_price')} for x in services[:100]])
+              company_ok=detail.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
+          except HTTPError as exc:
+              print('Company detail HTTP status:',exc.code)
+          except Exception as exc:
+              print('Company detail lookup:',type(exc).__name__)
           print('company_readiness_verified='+str(company_ok))
           if not (landing_ok and booking_ok and company_ok): raise SystemExit(1)
           PY
