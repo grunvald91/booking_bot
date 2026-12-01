@@ -212,6 +212,9 @@ jobs:
       - name: Check canonical onboarding mobile and desktop UI in isolated Chromium
         run: python scripts/check_servgo_onboarding_pwa_browser.py
 
+      - name: Check shared PWA install and update controls
+        run: python scripts/check_servgo_pwa_controls_browser.py
+
       - name: Check ServGo login in real mobile and desktop Chromium
         run: python scripts/check_servgo_login_viewports.py
 
