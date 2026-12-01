@@ -17,6 +17,8 @@ from playwright.sync_api import sync_playwright
 
 DIST = Path(__file__).resolve().parents[1] / "web" / "frontend" / "dist"
 SERVICE = "Тестовая услуга для офлайн-режима"
+PRIVATE_PATHS = ("/studio/products/pwa-fixture", "/api/owner-mail/workspace")
+PRIVATE_MARKER = "SYNTHETIC_PRIVATE_WORKSPACE_FIXTURE"
 BUSINESS_DETAIL = {
     "id": 1,
     "name": "Тестовая компания",
@@ -59,6 +61,20 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path in PRIVATE_PATHS:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "private, no-store")
+            self.end_headers()
+            self.wfile.write(f"<!doctype html><h1>{PRIVATE_MARKER}</h1>".encode())
+            return
+        if self.path.startswith("/api/my/bookings") and getattr(self.server, "deny_bookings", False):
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b'{"detail":"Fixture access revoked"}')
+            return
         if self.path.startswith("/api/admin/prepayments/attention"):
             self.send_response(503)
             self.send_header("Content-Type", "application/json")
@@ -329,6 +345,55 @@ def main():
                 "service_worker":"v4","mutations_disabled":True,
             }, ensure_ascii=False), flush=True)
             context.set_offline(False)
+
+            # Use two real pages sharing browser storage and service worker.
+            # Revocation must hide data on both, survive a cold offline reload,
+            # and permit a newly authorized response to restore the snapshot.
+            peer = context.new_page()
+            peer.goto(url + "/my", wait_until="domcontentloaded")
+            peer.get_by_text(SERVICE, exact=False).first.wait_for(timeout=15000)
+            server.deny_bookings = True
+            try:
+                peer.reload(wait_until="domcontentloaded")
+                peer.get_by_text("Записи временно недоступны", exact=True).wait_for(timeout=15000)
+                page.get_by_text("Записи временно недоступны", exact=True).wait_for(timeout=15000)
+                assert page.get_by_text(SERVICE, exact=False).count() == 0
+                assert peer.get_by_text(SERVICE, exact=False).count() == 0
+                context.set_offline(True)
+                peer.reload(wait_until="domcontentloaded")
+                peer.get_by_text("Записи временно недоступны", exact=True).wait_for(timeout=15000)
+                assert peer.get_by_text(SERVICE, exact=False).count() == 0
+            finally:
+                context.set_offline(False)
+                server.deny_bookings = False
+            peer.reload(wait_until="domcontentloaded")
+            peer.get_by_text(SERVICE, exact=False).first.wait_for(timeout=15000)
+            print("PWA_BROWSER_REVOKED_ACCESS_CROSS_TAB_AND_RECONNECT_OK", flush=True)
+
+            # The same active SW may show a public shell offline, but must
+            # never preserve authenticated Growth or Mail HTML. These two
+            # loopback responses are synthetic private documents, not live data.
+            for path in PRIVATE_PATHS:
+                peer.goto(url + path, wait_until="domcontentloaded")
+                peer.get_by_text(PRIVATE_MARKER, exact=True).wait_for(timeout=10000)
+                assert peer.evaluate("""async paths => {
+                    for (const name of await caches.keys()) {
+                        const cache = await caches.open(name);
+                        for (const req of await cache.keys()) {
+                            if (paths.includes(new URL(req.url).pathname)) return false;
+                        }
+                    }
+                    return true;
+                }""", list(PRIVATE_PATHS)), "Private workspace navigation entered CacheStorage"
+                context.set_offline(True)
+                try:
+                    peer.reload(wait_until="domcontentloaded")
+                    peer.get_by_role("heading", name="Нет соединения с ServGo").wait_for(timeout=10000)
+                    assert peer.get_by_text(PRIVATE_MARKER, exact=True).count() == 0
+                finally:
+                    context.set_offline(False)
+            context.close()
+            print("PWA_BROWSER_PRIVATE_WORKSPACES_NOT_CACHED_OK", flush=True)
 
             # Isolated owner: failed payment checking must not trap the schedule,
             # and signing out must invalidate the shared cookie and new-tab auth.
