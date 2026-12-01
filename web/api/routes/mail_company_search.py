@@ -260,6 +260,11 @@ def initialize(db) -> None:
             model TEXT PRIMARY KEY, first_failure REAL NOT NULL,
             last_failure REAL NOT NULL, next_attempt REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS search_accumulation (
+            job_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+            steps TEXT NOT NULL, next_step INTEGER NOT NULL DEFAULT 0,
+            outcomes TEXT NOT NULL DEFAULT '[]'
+        );
         CREATE TABLE IF NOT EXISTS search_resume_receipt (
             request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision TEXT NOT NULL
         );
@@ -420,7 +425,87 @@ async def judge(card: dict, brief: dict) -> tuple[int | None, str]:
     return (1 if fit is True else 0 if fit is False else None), reason
 
 
-async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: dict | None = None) -> None:
+# Opt-in accumulated jobs share one result set and the existing search engines.
+# Each stage has its own persistent page-cache namespace; ordinary jobs are unchanged.
+ACCUMULATION_MAX_STAGES = 6
+ACCUMULATION_PAGE_STRIDE = 1000
+
+
+@dataclass
+class SearchStage:
+    index: int
+    status: str = "interrupted"
+    message: str = ""
+
+    def page(self, page: int) -> int:
+        return (self.index + 1) * ACCUMULATION_PAGE_STRIDE + page
+
+    def finish(self, status: str, message: str = "") -> None:
+        self.status, self.message = status, message
+
+
+def _stage_host(website):
+    try:
+        host = urlsplit(website or "").hostname or ""
+    except ValueError:
+        return ""
+    host = host.casefold().rstrip(".").removeprefix("www.")
+    # Shared directory/social domains are not reliable company identities.
+    if host in {"t.me", "vk.com", "ok.ru", "2gis.ru", "yandex.ru", "taplink.cc",
+                "instagram.com", "facebook.com", "wa.me", "tilda.ws"}:
+        return ""
+    return host
+
+
+def _stage_ready(db, job_id):
+    return db.execute(
+        "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!='' "
+        "AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(search_hit.email)))",
+        (job_id,)).fetchone()[0]
+
+
+def _stage_accept(db, job_id, firm_id, card, fit, want, stage):
+    """Deduplicate at the same write transaction as insertion; never exceed target."""
+    if stage is None:
+        return True
+    email = str(card.get("email") or "").strip().lower()
+    host = _stage_host(card.get("website"))
+    eligible = bool(email and fit == 1)
+    if eligible and db.execute("SELECT 1 FROM campaign_exclusions WHERE email=?", (email,)).fetchone():
+        return False
+    if eligible and _stage_ready(db, job_id) >= want:
+        return False
+    matches = []
+    for row in db.execute("SELECT firm_id,email,website,fit,fit_reason,imported FROM search_hit WHERE job_id=?",
+                          (job_id,)):
+        if (row["firm_id"] == firm_id or (email and row["email"].strip().lower() == email)
+                or (host and _stage_host(row["website"]) == host)):
+            matches.append(row)
+    if not matches:
+        return True
+    # Prefer an improved, qualified contact over an incomplete duplicate; preserve
+    # manual decisions and imported contacts. No replacement of ready prospects.
+    if (not eligible or any(r["imported"] or r["fit_reason"] == "Проверено владельцем вручную"
+                            or (r["fit"] == 1 and r["email"]) for r in matches)):
+        return False
+    db.executemany("DELETE FROM search_hit WHERE job_id=? AND firm_id=?",
+                   [(job_id, r["firm_id"]) for r in matches])
+    return True
+
+
+def _engine_finish(job_id, stage, status, message=""):
+    if stage is None:
+        _finish(job_id, status, message)
+    else:
+        stage.finish(status, message)
+
+
+def _engine_page(stage, page):
+    return page if stage is None else stage.page(page)
+
+
+async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: dict | None = None,
+                  *, stage: SearchStage | None = None) -> None:
     pause = float(os.getenv("SERVGO_SEARCH_PAUSE_SECONDS", "5"))
     brief = brief or dict(SERVGO)
     try:
@@ -429,17 +514,22 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
             known_ids = {r["firm_id"] for r in db.execute("SELECT firm_id FROM search_hit WHERE job_id=?", (job_id,))}
             ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                                (job_id,)).fetchone()[0]
+        if stage is not None:
+            with db_open() as db:
+                ready = _stage_ready(db, job_id)
         if want and ready >= want:
-            _finish(job_id, "done", "Подходящих компаний с почтой уже достаточно")
+            _engine_finish(job_id, stage, "done", "Подходящих компаний с почтой уже достаточно")
             return
         max_pages = max(1, min(50, int(os.getenv("SERVGO_2GIS_MAX_PAGES", "10"))))
+        if stage is not None:
+            max_pages = min(max_pages, 2)
         async with httpx.AsyncClient(timeout=30, headers={"User-Agent": USER_AGENT, "Accept-Language": "ru-RU,ru"},
                                      follow_redirects=False) as client:
             page, seen = 1, set(known_ids)
             while True:
                 if not _is_running(job_id):
                     return
-                cached = _saved_page(job_id,page)
+                cached = _saved_page(job_id, _engine_page(stage, page))
                 if cached is None:
                     html = await fetch(client, search_url(city, niche, page))
                     if html is None:
@@ -448,15 +538,15 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                         break
                     found = parse_search_page(html, page)
                     cached = {"ids":list(found.ids),"pages":found.pages,"total":found.total}
-                    if not _save_page(job_id,page,cached):
+                    if not _save_page(job_id, _engine_page(stage, page),cached):
                         return
                 found = SearchPage(ids=cached["ids"],pages=cached["pages"],total=cached["total"])
                 with db_open() as db:
                     initialize(db)
-                    _touch(db, job_id, pages_total=found.pages, found_total=found.total)
+                    _touch(db, job_id, **({"pages_total": found.pages, "found_total": found.total} if stage is None else {}))
                 if not found.ids:
                     break
-                for firm_id in found.ids:
+                for firm_id in (found.ids if stage is None else found.ids[:25]):
                     if firm_id in seen:
                         continue
                     seen.add(firm_id)
@@ -487,6 +577,8 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                         db.execute("BEGIN IMMEDIATE")
                         if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
                             return
+                        if not _stage_accept(db, job_id, firm_id, card, fit, want, stage):
+                            continue
                         db.execute(
                             "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                             "email,email_source,website,telegram,whatsapp,fit,fit_reason) "
@@ -498,44 +590,51 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                     if card["email"] and fit == 1:
                         ready += 1
                         if want and ready >= want:
-                            _finish(job_id, "done", "Найдено запрошенное число подходящих компаний с почтой")
+                            _engine_finish(job_id, stage, "done", "Найдено запрошенное число подходящих компаний с почтой")
                             return
                 if page >= found.pages or page >= max_pages:
                     break
                 page += 1
                 await asyncio.sleep(pause)
-        _finish(job_id, "done", "Поиск завершён в пределах лимита страниц (максимум " + str(max_pages) + ")")
+        _engine_finish(job_id, stage, "done", "Поиск завершён в пределах лимита страниц (максимум " + str(max_pages) + ")")
     except Blocked as err:
-        _finish(job_id, "blocked", f"{err}. Найденное сохранено; источник временно недоступен.")
+        _engine_finish(job_id, stage, "blocked", f"{err}. Найденное сохранено; источник временно недоступен.")
     except asyncio.CancelledError:
-        _finish(job_id, "interrupted", "Поиск остановлен")
+        _engine_finish(job_id, stage, "interrupted", "Поиск остановлен")
         raise
     except Exception as err:  # never leave a job «running» forever
-        _finish(job_id, "error", type(err).__name__)
+        _engine_finish(job_id, stage, "error", type(err).__name__)
     finally:
-        RUNNING.pop(job_id, None)
+        if stage is None:
+            RUNNING.pop(job_id, None)
 
 
 
 async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
-                      brief: dict | None = None) -> None:
+                      brief: dict | None = None, *, stage: SearchStage | None = None) -> None:
     """Exa discovery + bounded site enrichment; never mistake search results for verified leads."""
     key = os.getenv("EXA_API_KEY", "").strip()
     if not key:
-        _finish(job_id, "error", "Exa не настроен: добавьте EXA_API_KEY на сервер")
-        RUNNING.pop(job_id, None)
+        _engine_finish(job_id, stage, "error", "Exa не настроен: добавьте EXA_API_KEY на сервер")
+        if stage is None:
+            RUNNING.pop(job_id, None)
         return
     brief = brief or dict(SERVGO)
     try:
         with db_open() as db:
             initialize(db)
             ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",(job_id,)).fetchone()[0]
+        if stage is not None:
+            with db_open() as db:
+                ready = _stage_ready(db, job_id)
         if want and ready >= want:
-            _finish(job_id,"done","Подходящих компаний с почтой уже достаточно")
+            _engine_finish(job_id, stage,"done","Подходящих компаний с почтой уже достаточно")
             return
-        candidates = _saved_page(job_id,0)
+        candidates = _saved_page(job_id, _engine_page(stage, 0))
         if candidates is None:
             budget = max(10, min(50, int(os.getenv("SERVGO_EXA_MAX_RESULTS", "20"))))
+            if stage is not None:
+                budget = min(budget, 25)
             count = min(budget, max(10, (want or 10) * 2))
             query = f"{niche} компании {city} официальный сайт контакты email"
             async with httpx.AsyncClient(timeout=35) as client:
@@ -568,16 +667,20 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 excerpts = " ".join(str(x) for x in highlights if isinstance(x, str))[:700]
                 candidates.append({"id": "exa-" + hashlib.sha256(host.encode()).hexdigest()[:24],
                                    "name": title or host, "website": website, "evidence": excerpts})
-            if not _save_page(job_id,0,candidates):
+            if not _save_page(job_id, _engine_page(stage, 0),candidates):
                 return
         with db_open() as db:
             initialize(db)
-            _touch(db, job_id, pages_total=1, found_total=len(candidates))
+            _touch(db, job_id, **({"pages_total": 1, "found_total": len(candidates)} if stage is None else {}))
         with db_open() as db:
             initialize(db)
             known_ids = {r["firm_id"] for r in db.execute("SELECT firm_id FROM search_hit WHERE job_id=?", (job_id,))}
             ready = db.execute("SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                                (job_id,)).fetchone()[0]
+
+        if stage is not None:
+            with db_open() as db:
+                ready = _stage_ready(db, job_id)
 
         async def enrich(item: dict) -> bool:
             if not _is_running(job_id):
@@ -602,6 +705,8 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 db.execute("BEGIN IMMEDIATE")
                 if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
                     return False
+                if not _stage_accept(db, job_id, item["id"], card, fit, want, stage):
+                    return False
                 db.execute(
                     "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                     "email,email_source,website,telegram,whatsapp,fit,fit_reason,source) "
@@ -625,22 +730,23 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                     raise result
                 ready += result
             if want and ready >= want:
-                _finish(job_id, "done", "Найдено запрошенное число подходящих компаний с почтой")
+                _engine_finish(job_id, stage, "done", "Найдено запрошенное число подходящих компаний с почтой")
                 return
-        _finish(job_id, "done", "Выдача Exa проверена; результат ограничен размером выдачи")
+        _engine_finish(job_id, stage, "done", "Выдача Exa проверена; результат ограничен размером выдачи")
     except asyncio.CancelledError:
-        _finish(job_id, "interrupted", "Поиск прерван")
+        _engine_finish(job_id, stage, "interrupted", "Поиск прерван")
         raise
     except httpx.HTTPStatusError as err:
-        _finish(job_id, "error", f"Exa вернул HTTP {err.response.status_code}")
+        _engine_finish(job_id, stage, "error", f"Exa вернул HTTP {err.response.status_code}")
     except Exception as err:
-        _finish(job_id, "error", "Ошибка Exa: " + type(err).__name__)
+        _engine_finish(job_id, stage, "error", "Ошибка Exa: " + type(err).__name__)
     finally:
-        RUNNING.pop(job_id, None)
+        if stage is None:
+            RUNNING.pop(job_id, None)
 
 
 async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
-                         brief: dict | None = None) -> None:
+                         brief: dict | None = None, *, stage: SearchStage | None = None) -> None:
     """Search via Growth's single keyed Yandex gateway; never copy API keys to Mail.
 
     Each page uses one bounded request, with credentials kept on Growth.
@@ -649,7 +755,7 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
     try:
         cap = await studio_get("/studio/internal/yandex-organizations/capabilities")
         if not isinstance(cap, dict) or not cap.get("enabled"):
-            _finish(job_id, "error", "Яндекс API не подключён к работающему Growth")
+            _engine_finish(job_id, stage, "error", "Яндекс API не подключён к работающему Growth")
             return
         with db_open() as db:
             initialize(db)
@@ -658,10 +764,15 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
             ready = db.execute(
                 "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!=''",
                 (job_id,)).fetchone()[0]
+        if stage is not None:
+            with db_open() as db:
+                ready = _stage_ready(db, job_id)
         if want and ready >= want:
-            _finish(job_id,"done","Подходящих компаний с почтой уже достаточно")
+            _engine_finish(job_id, stage,"done","Подходящих компаний с почтой уже достаточно")
             return
         pages = max(1, min(41, int(os.getenv("SERVGO_YANDEX_MAIL_MAX_PAGES", "41"))))
+        if stage is not None:
+            pages = min(pages, 1)
         count = 0
         seen = set(known_ids)
         for page in range(pages):
@@ -669,22 +780,22 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                 return
             url = "/studio/internal/yandex-organizations/search?" + urlencode(
                 {"query": niche, "city": city, "skip": page * 25})
-            cards = _saved_page(job_id,page)
+            cards = _saved_page(job_id, _engine_page(stage, page))
             if cards is None:
                 data = await studio_get(url)
                 if not isinstance(data, dict) or not isinstance(data.get("organizations"), list):
-                    _finish(job_id, "error", "Яндекс API недоступен; проверьте соединение и ответ сервиса")
+                    _engine_finish(job_id, stage, "error", "Яндекс API недоступен; проверьте соединение и ответ сервиса")
                     return
                 cards = data["organizations"]
-                if not _save_page(job_id,page,cards):
+                if not _save_page(job_id, _engine_page(stage, page),cards):
                     return
             if not cards:
                 break
             count += len(cards)
             with db_open() as db:
                 initialize(db)
-                _touch(db, job_id, found_total=count, pages_total=page + 1)
-            for item in cards:
+                _touch(db, job_id, **({"found_total": count, "pages_total": page + 1} if stage is None else {}))
+            for item in (cards if stage is None else cards[:25]):
                 if not _is_running(job_id):
                     return
                 if not isinstance(item, dict):
@@ -719,6 +830,8 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                     db.execute("BEGIN IMMEDIATE")
                     if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'",(job_id,)).fetchone():
                         return
+                    if not _stage_accept(db, job_id, firm_id, card, fit, want, stage):
+                        continue
                     db.execute(
                         "INSERT OR IGNORE INTO search_hit (job_id,firm_id,name,address,rubrics,rating,phones,"
                         "email,email_source,website,telegram,whatsapp,fit,fit_reason,source)"
@@ -731,19 +844,20 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                 if card["email"] and fit == 1:
                     ready += 1
                     if want and ready >= want:
-                        _finish(job_id, "done", "Найдено заданное число подходящих компаний")
+                        _engine_finish(job_id, stage, "done", "Найдено заданное число подходящих компаний")
                         return
             if len(cards) < 25:
                 break
-        _finish(job_id, "done", "Поиск Яндекса завершён")
+        _engine_finish(job_id, stage, "done", "Поиск Яндекса завершён")
     except asyncio.CancelledError:
-        _finish(job_id, "interrupted", "Поиск прерван")
+        _engine_finish(job_id, stage, "interrupted", "Поиск прерван")
         raise
     except Exception as exc:
         # Never expose URLs/headers from the internal Growth gateway in errors.
-        _finish(job_id, "error", "Ошибка поиска Яндекса: " + type(exc).__name__)
+        _engine_finish(job_id, stage, "error", "Ошибка поиска Яндекса: " + type(exc).__name__)
     finally:
-        RUNNING.pop(job_id, None)
+        if stage is None:
+            RUNNING.pop(job_id, None)
 
 
 # --------------------------------------------------------------------------- API
