@@ -135,22 +135,26 @@ def test_remote_observer_lock_prevents_overlapping_smokes(monkeypatch, tmp_path,
 
     def root_stat(fd):
         info = original_fstat(fd)
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+        # Keep every stat field intact; pytest also uses fstat for capture.
+        fields = list(info)
+        fields[4] = 0  # st_uid
+        return os.stat_result(fields)
 
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        monkeypatch.setattr(os, "open", open_lock)
-        monkeypatch.setattr(os, "fstat", root_stat)
-        monkeypatch.setattr(smoke, "remote_smoke", lambda: calls.append("observe"))
-        with pytest.raises(SystemExit) as exc:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", open_lock)
+            patch.setattr(os, "fstat", root_stat)
+            patch.setattr(smoke, "remote_smoke", lambda: calls.append("observe"))
+            with pytest.raises(SystemExit) as exc:
+                smoke.remote_entry()
+            assert exc.value.code == 75
+            assert calls == []
+            fcntl.flock(fd, fcntl.LOCK_UN)
             smoke.remote_entry()
-        assert exc.value.code == 75
-        assert calls == []
+            smoke.remote_entry()
+            assert calls == ["observe", "observe"]
         assert capsys.readouterr().out == "smoke_observer=busy\n"
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        smoke.remote_entry()
-        smoke.remote_entry()
-        assert calls == ["observe", "observe"]
     finally:
         os.close(fd)
 
