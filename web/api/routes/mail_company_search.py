@@ -485,12 +485,34 @@ def _stage_accept(db, job_id, firm_id, card, fit, want, stage):
         return True
     # Prefer an improved, qualified contact over an incomplete duplicate; preserve
     # manual decisions and imported contacts. No replacement of ready prospects.
-    if (not eligible or any(r["imported"] or r["fit_reason"] == "Проверено владельцем вручную"
-                            or (r["fit"] == 1 and r["email"]) for r in matches)):
+    if (not eligible or len(matches) != 1
+            or any(r["imported"] or r["fit"] == 0 or r["fit_reason"] == "Проверено владельцем вручную"
+                   or (r["fit"] == 1 and r["email"]) for r in matches)):
         return False
     db.executemany("DELETE FROM search_hit WHERE job_id=? AND firm_id=?",
                    [(job_id, r["firm_id"]) for r in matches])
     return True
+
+
+def _stage_known(db, job_id, website, email=""):
+    host = _stage_host(website)
+    email = (email or "").strip().lower()
+    if not host and not email:
+        return False
+    for row in db.execute("SELECT email,website,fit,fit_reason,imported FROM search_hit WHERE job_id=?",
+                          (job_id,)):
+        if ((host and host == _stage_host(row["website"])) or (email and email == row["email"].strip().lower())):
+            if (row["imported"] or row["fit"] == 0 or row["fit_reason"] == "Проверено владельцем вручную"
+                    or (row["fit"] == 1 and row["email"])):
+                return True
+    return False
+
+
+def _skip_stage_contact(job_id, stage, website, email=""):
+    if stage is None:
+        return False
+    with db_open() as db:
+        return _stage_known(db, job_id, website, email)
 
 
 def _engine_finish(job_id, stage, status, message=""):
@@ -561,6 +583,8 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                     card = parse_firm_page(page_html, firm_id) if page_html else None
                     if card is None or not card["name"]:
                         continue
+                    if _skip_stage_contact(job_id, stage, card["website"], card["email"]):
+                        continue
                     source = "2ГИС" if card["email"] else ""
                     if not card["email"] and card["website"]:
                         site = await asyncio.to_thread(research_public_site, card["website"], 3_000_000, True)
@@ -587,11 +611,14 @@ async def run_job(job_id: str, niche: str, city: str, want: int | None, brief: d
                              card["rating"], "; ".join(card["phones"]), card["email"], source, card["website"],
                              card["telegram"], card["whatsapp"], fit, reason))
                         _touch(db, job_id)
-                    if card["email"] and fit == 1:
+                    if stage is not None:
+                        with db_open() as db:
+                            ready = _stage_ready(db, job_id)
+                    elif card["email"] and fit == 1:
                         ready += 1
-                        if want and ready >= want:
-                            _engine_finish(job_id, stage, "done", "Найдено запрошенное число подходящих компаний с почтой")
-                            return
+                    if want and ready >= want:
+                        _engine_finish(job_id, stage, "done", "Найдено запрошенное число подходящих компаний с почтой")
+                        return
                 if page >= found.pages or page >= max_pages:
                     break
                 page += 1
@@ -686,7 +713,7 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 ready = _stage_ready(db, job_id)
 
         async def enrich(item: dict) -> bool:
-            if not _is_running(job_id):
+            if not _is_running(job_id) or _skip_stage_contact(job_id, stage, item["website"]):
                 return False
             site = {}
             try:
@@ -732,6 +759,9 @@ async def run_exa_job(job_id: str, niche: str, city: str, want: int | None,
                 if isinstance(result, BaseException):
                     raise result
                 ready += result
+            if stage is not None:
+                with db_open() as db:
+                    ready = _stage_ready(db, job_id)
             if want and ready >= want:
                 _engine_finish(job_id, stage, "done", "Найдено запрошенное число подходящих компаний с почтой")
                 return
@@ -814,7 +844,7 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                         "rubrics": [str(s)[:100] for s in (item.get("categories") or []) if isinstance(s, str)],
                         "phones": [str(s)[:80] for s in (item.get("phones") or []) if isinstance(s, str)],
                         "rating": None, "website": website, "email": ""}
-                if not card["name"]:
+                if not card["name"] or _skip_stage_contact(job_id, stage, website):
                     continue
                 if website:
                     try:
@@ -844,11 +874,14 @@ async def run_yandex_job(job_id: str, niche: str, city: str, want: int | None,
                          "официальный сайт" if card["email"] else "", website,
                          "", "", fit, reason, "Яндекс Карты"))
                     _touch(db, job_id)
-                if card["email"] and fit == 1:
+                if stage is not None:
+                    with db_open() as db:
+                        ready = _stage_ready(db, job_id)
+                elif card["email"] and fit == 1:
                     ready += 1
-                    if want and ready >= want:
-                        _engine_finish(job_id, stage, "done", "Найдено заданное число подходящих компаний")
-                        return
+                if want and ready >= want:
+                    _engine_finish(job_id, stage, "done", "Найдено заданное число подходящих компаний")
+                    return
             if len(cards) < 25:
                 break
         _engine_finish(job_id, stage, "done", "Поиск Яндекса завершён")
@@ -1911,6 +1944,14 @@ def cancel(job_id: str, _=Depends(mail_owner)):
 def review_hit(job_id: str, firm_id: str, data: HitReview, _=Depends(mail_owner)):
     with db_open() as db:
         initialize(db)
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT provider,want,status FROM search_job WHERE id=?", (job_id,)).fetchone()
+        if job is not None and job["provider"] == "multi" and data.fit:
+            row = db.execute("SELECT fit,email FROM search_hit WHERE job_id=? AND firm_id=?",
+                             (job_id, firm_id)).fetchone()
+            if row is not None and row["fit"] != 1 and row["email"]:
+                if _stage_ready(db, job_id) >= job["want"]:
+                    raise HTTPException(409, "Цель накопительного поиска уже достигнута; сначала исключите другой контакт")
         changed = db.execute(
             "UPDATE search_hit SET fit=?,fit_reason='Проверено владельцем вручную' "
             "WHERE job_id=? AND firm_id=?",
@@ -2061,7 +2102,7 @@ def to_campaign(job_id: str, data: ToCampaign, _=Depends(mail_owner)):
         initialize(db)
         init_campaigns(db)
         db.execute("BEGIN IMMEDIATE")
-        job = db.execute("SELECT company_id,company_name,company_brief FROM search_job WHERE id=?",
+        job = db.execute("SELECT company_id,company_name,company_brief,provider,status,want FROM search_job WHERE id=?",
                          (job_id,)).fetchone()
         if job is None:
             raise HTTPException(404, "Поиск не найден")
@@ -2079,8 +2120,12 @@ def to_campaign(job_id: str, data: ToCampaign, _=Depends(mail_owner)):
             # Its earlier addressees were added for ServGo; their letters must not start speaking for another company.
             raise HTTPException(409, "В кампании уже есть адресаты ServGo. Создайте отдельную кампанию для «"
                                 + job["company_name"] + "».")
+        if job["provider"] == "multi" and job["status"] != "done":
+            raise HTTPException(409, "Дождитесь завершения накопительного поиска")
         filters = "SELECT * FROM search_hit WHERE job_id=? AND email!='' AND imported=0"
         args: list = [job_id]
+        if job["provider"] == "multi":
+            filters += " AND fit=1 AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(search_hit.email)))"
         if data.only_fit:
             filters += " AND fit=1"
         if data.firm_ids is not None:
