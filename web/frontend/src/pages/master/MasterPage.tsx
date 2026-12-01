@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Phone, ChevronLeft, ChevronRight, CalendarOff } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useConnectivity } from '../../utils/useConnectivity'
+import { watchOfflineAccess } from '../../utils/offlineStore'
 import { api, ApiError, type MasterBooking, type MasterSchedule } from '../../api/client'
 import { ClientShell } from '../../components/ClientShell'
 import { readPushView } from '../../utils/pushView'
@@ -76,6 +77,17 @@ export function MasterPage() {
   const [busyId, setBusyId] = useState<number | null>(null)
   const [actionError, setActionError] = useState('')
 
+  useEffect(() => watchOfflineAccess('/master/schedule', () => {
+    latestRequest.current += 1
+    lastLoadedFrom.current = ''
+    setRawData(null)
+    setLoadedFrom('')
+    setChangingId(null)
+    setNewServiceId('')
+    setLoading(false)
+    setError('Доступ к расписанию больше не подтверждён сервером.')
+  }), [])
+
   const load = useCallback(async (start: string) => {
     const sequence = ++latestRequest.current
     setLoading(true)
@@ -90,7 +102,9 @@ export function MasterPage() {
       if (sequence !== latestRequest.current) return
       if (e instanceof ApiError && e.status === 401) { navigate('/login', { replace: true }); return }
       if (e instanceof ApiError && e.status === 403) { navigate('/my', { replace: true }); return }
-      if (lastLoadedFrom.current !== start) { setRawData(null); setLoadedFrom('') }
+      lastLoadedFrom.current = ''
+      setRawData(null)
+      setLoadedFrom('')
       setError('Записи за этот период не сохранены для офлайн-просмотра. Подключитесь к интернету и повторите.')
     } finally {
       if (sequence === latestRequest.current) setLoading(false)

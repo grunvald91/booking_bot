@@ -644,7 +644,7 @@ export interface AuthResponse {
 
 // === API Client ===
 
-import { canSaveOffline, loadOfflineSnapshot, publishOfflineSnapshotUsed, saveOfflineSnapshot } from '../utils/offlineStore'
+import { canSaveOffline, loadOfflineSnapshot, publishOfflineSnapshotUsed, saveOfflineSnapshot, offlineAccessStamp, invalidateOfflineAccess } from '../utils/offlineStore'
 
 const API = '/api';
 
@@ -672,6 +672,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const tgInitData = window.Telegram?.WebApp?.initData || '';
   const method = (options?.method || 'GET').toUpperCase();
   const offlineReadable = method === 'GET' && !!token && canSaveOffline(path);
+  const accessStamp = offlineReadable ? offlineAccessStamp(path) : '';
+  const sameOfflineAccess = () => !offlineReadable || (localStorage.getItem('token') === token && offlineAccessStamp(path) === accessStamp);
 
   // Offline writes are never queued or applied optimistically as server state.
   if (method !== 'GET' && !navigator.onLine) {
@@ -682,6 +684,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   try {
     res = await fetch(`${API}${path}`, {
       ...options,
+      ...(offlineReadable ? { cache: 'no-store' as const } : {}),
       headers: {
         ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -695,8 +698,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     // Only a transport failure can fall back to saved data: never HTTP 401/403.
     if (offlineReadable && token) {
       try {
-        const snapshot = await loadOfflineSnapshot<T>(path, token);
-        if (snapshot) {
+        const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp);
+        if (snapshot && sameOfflineAccess()) {
           publishOfflineSnapshotUsed(snapshot.savedAt, path);
           return snapshot.data;
         }
@@ -709,8 +712,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   // Gateway outage: keep cached schedules readable, but never mask 401/403.
   if ([502, 503, 504].includes(res.status) && offlineReadable && token) {
     try {
-      const snapshot = await loadOfflineSnapshot<T>(path, token)
-      if (snapshot) {
+      const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp)
+      if (snapshot && sameOfflineAccess()) {
         window.dispatchEvent(new Event('servgo-api-offline'))
         publishOfflineSnapshotUsed(snapshot.savedAt, path)
         return snapshot.data
@@ -721,15 +724,20 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
   window.dispatchEvent(new Event('servgo-api-online'))
   if (!res.ok) {
+    if (offlineReadable && token && (res.status === 401 || res.status === 403)) {
+      void invalidateOfflineAccess(path, res.status, token, accessStamp).catch(error => console.warn('Offline access cleanup failed:', error))
+    }
     const text = await res.text();
     throw new ApiError(res.status, text || `HTTP ${res.status}`);
   }
   const data = await res.json() as T;
+  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
   if (offlineReadable && token) {
     // Storage failures must not prevent the ordinary online booking workflow.
-    try { await saveOfflineSnapshot(path, data, token) }
+    try { await saveOfflineSnapshot(path, data, token, accessStamp) }
     catch (error) { console.warn('ServGo offline snapshot not saved:', error) }
   }
+  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
   return data;
 }
 
