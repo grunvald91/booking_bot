@@ -891,6 +891,8 @@ def _view(db, job_id: str) -> dict:
                               datetime.fromisoformat(job["created_at"])).total_seconds()))
     except (ValueError, TypeError):
         elapsed = 0
+    if job["provider"] == "multi":
+        job["accumulation"] = _accumulation_summary(db, job_id)
     return {"job": job, "hits": hits, "progress": {"processed": len(hits), "elapsed_seconds": elapsed},
             "counts": {"found": len(hits), "with_email": sum(1 for h in hits if h["email"]),
                        "fit": sum(1 for h in hits if h["fit"] == 1),
@@ -1098,6 +1100,20 @@ async def _assemble_provider_plan(data, result, trace, capability_reader):
         for index, item in enumerate(selected)
     ]
     result["status"] = "ready"
+    # Keep the existing first-step contract for old clients and the live smoke.
+    # An explicitly confirmed accumulated launch can instead use the entire
+    # bounded schedule, including fallback combinations if the target is short.
+    if data.want > 1:
+        primary = [{k: step[k] for k in ("niche", "city", "provider")} for step in result["steps"]]
+        candidates = primary[:]
+        for offset in range(1, len(eligible) + 1):
+            for index, item in enumerate(selected):
+                step = {"niche": item["query"], "city": city,
+                        "provider": eligible[(index + offset) % len(eligible)]}
+                if step not in candidates:
+                    candidates.append(step)
+        result["accumulation"] = {"target": data.want, "steps": candidates[:ACCUMULATION_MAX_STAGES],
+                                  "max_stages": ACCUMULATION_MAX_STAGES}
     return result
 
 
@@ -1459,6 +1475,7 @@ class StudioSearchInput(BaseModel):
     want: int = Field(ge=1, le=25)
     provider: Literal["2gis", "exa", "yandex"]
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    accumulate: bool = False
 
 
 def _check_plan_launch(data: StudioSearchInput, user_id: int):
@@ -1470,6 +1487,8 @@ def _check_plan_launch(data: StudioSearchInput, user_id: int):
             # Aliases are receipts, not independent search identities.
             if db.execute("SELECT 1 FROM search_plan_receipt WHERE request_id=?", (data.request_id,)).fetchone():
                 raise HTTPException(409, "Используйте идентификатор сохранённого плана")
+            if data.accumulate:
+                raise HTTPException(409, "Накопительный поиск требует сохранённого плана")
             return
         if row["user_id"] != user_id or json.loads(row["payload"]).get("company_id", ""):
             raise HTTPException(403, "Нет доступа к плану")
@@ -1477,9 +1496,28 @@ def _check_plan_launch(data: StudioSearchInput, user_id: int):
             raise HTTPException(409, "План ещё не готов")
         result = json.loads(row["result"])
         steps = result.get("steps") or []
-        if not steps or any(steps[0].get(k) != getattr(data, k)
-                            for k in ("niche", "city", "provider", "want")):
+        fields = ("niche", "city", "provider") if data.accumulate else ("niche", "city", "provider", "want")
+        if not steps or any(steps[0].get(k) != getattr(data, k) for k in fields):
             raise HTTPException(409, "Параметры не совпадают с первым шагом плана")
+        if data.accumulate:
+            schedule = result.get("accumulation")
+            if (not isinstance(schedule, dict) or schedule.get("target") != data.want
+                    or result.get("want") != data.want or not 2 <= data.want <= 25
+                    or not isinstance(schedule.get("steps"), list)
+                    or not 1 <= len(schedule["steps"]) <= ACCUMULATION_MAX_STAGES):
+                raise HTTPException(409, "Требуется новый накопительный план")
+            candidates = schedule["steps"]
+            original = json.loads(row["payload"])
+            if (any(not isinstance(step, dict) or set(step) != {"niche", "city", "provider"}
+                    or not isinstance(step["niche"], str) or not 2 <= len(step["niche"]) <= 100
+                    or step["city"] != data.city or step["provider"] not in ("exa", "yandex", "2gis")
+                    or (original.get("provider") and step["provider"] != original["provider"])
+                    or (original.get("niche") and step["niche"] != original["niche"])
+                    for step in candidates)
+                    or candidates[0] != {k: getattr(data, k) for k in fields}
+                    or len({(x["niche"].casefold(), x["city"].casefold(), x["provider"]) for x in candidates}) != len(candidates)):
+                raise HTTPException(409, "Неверные этапы накопительного плана")
+            return candidates
 
 
 @router.post("/internal/studio/start")
@@ -1494,7 +1532,9 @@ async def studio_start_search(data: StudioSearchInput, user_id: int,
     user = await db.get(User, user_id) if user_id > 0 else None
     if user is None or not owner(user):
         raise HTTPException(403, "Нет доступа к Mail")
-    _check_plan_launch(data, user_id)
+    schedule = _check_plan_launch(data, user_id)
+    if data.accumulate:
+        return await _start_accumulated_search(data, user_id, schedule)
     return await _start_search(SearchInput(company_id="", niche=data.niche, city=data.city,
         want=data.want, provider=data.provider), request_id=data.request_id)
 
@@ -1526,8 +1566,14 @@ def _studio_search_progress(job_id: str | None):
                        COALESCE(SUM(email!='' AND fit=1 AND imported=0),0)
                 FROM search_hit WHERE job_id=?
             """, (row["id"],)).fetchone()
-            return {"available": True, "job": {**dict(row), "found": counts[0],
-                "with_email": counts[1], "fit": counts[2], "ready": counts[3]}}
+            job = {**dict(row), "found": counts[0], "with_email": counts[1], "fit": counts[2], "ready": counts[3]}
+            if row["provider"] == "multi":
+                job["accumulation"] = _accumulation_summary(db, row["id"])
+                job["ready"] = db.execute(
+                    "SELECT count(*) FROM search_hit WHERE job_id=? AND fit=1 AND email!='' AND imported=0 "
+                    "AND NOT EXISTS (SELECT 1 FROM campaign_exclusions x WHERE x.email=LOWER(TRIM(search_hit.email)))",
+                    (row["id"],)).fetchone()[0]
+            return {"available": True, "job": job}
     except (OSError, sqlite3.Error):
         return {"available": False}
 
@@ -1598,6 +1644,108 @@ async def _start_search(data: SearchInput, *, request_id: str | None = None):
     engine = {"exa": run_exa_job, "yandex": run_yandex_job}.get(data.provider, run_job)
     RUNNING[job_id] = asyncio.create_task(engine(job_id, data.niche.strip(), city, data.want, brief))
     return {"id": job_id}
+
+
+def _accumulation_summary(db, job_id):
+    row = db.execute("SELECT steps,next_step,outcomes FROM search_accumulation WHERE job_id=?",
+                     (job_id,)).fetchone()
+    if row is None:
+        raise ValueError("Missing accumulated search state")
+    steps = json.loads(row["steps"])
+    return {"stages_total": len(steps), "stages_completed": row["next_step"],
+            "outcomes": json.loads(row["outcomes"]),
+            "current_provider": steps[row["next_step"]]["provider"] if row["next_step"] < len(steps) else None}
+
+
+async def _start_accumulated_search(data, user_id, schedule):
+    job_id = data.request_id
+    encoded = json.dumps(schedule, ensure_ascii=False, sort_keys=True)
+
+    def existing(db):
+        row = db.execute("SELECT * FROM search_job WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            return False
+        progress = db.execute("SELECT user_id,steps FROM search_accumulation WHERE job_id=?", (job_id,)).fetchone()
+        if (row["provider"] != "multi" or row["company_id"] != "" or row["want"] != data.want
+                or row["niche"] != data.niche or row["city"] != data.city
+                or progress is None or progress["user_id"] != user_id or progress["steps"] != encoded):
+            raise HTTPException(409, "Ключ уже использован для другого поиска")
+        return True
+
+    with db_open() as db:
+        initialize(db)
+        if existing(db):
+            return {"id": job_id}
+    if any(not task.done() for task in RUNNING.values()):
+        raise HTTPException(409, "Другой поиск ещё идёт")
+    brief = await company_brief("")
+    with db_open() as db:
+        initialize(db)
+        init_campaigns(db)
+        db.execute("BEGIN IMMEDIATE")
+        if existing(db):
+            return {"id": job_id}
+        if any(not task.done() for task in RUNNING.values()):
+            raise HTTPException(409, "Другой поиск ещё идёт")
+        db.execute("INSERT INTO search_job (id,niche,city,want,company_id,company_name,company_brief,provider,status,"
+                   "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   (job_id, data.niche, data.city, data.want, "", brief.get("name", ""),
+                    json.dumps(brief, ensure_ascii=False), "multi", "running", utcnow(), utcnow()))
+        db.execute("INSERT INTO search_accumulation (job_id,user_id,steps) VALUES (?,?,?)",
+                   (job_id, user_id, encoded))
+    RUNNING[job_id] = asyncio.create_task(run_accumulated_job(job_id, data.niche, data.city, data.want, brief))
+    return {"id": job_id}
+
+
+async def run_accumulated_job(job_id, niche, city, want, brief):
+    """Continue the saved schedule; one task and result set, no automatic sending."""
+    try:
+        while _is_running(job_id):
+            with db_open() as db:
+                initialize(db)
+                init_campaigns(db)
+                state = db.execute("SELECT * FROM search_accumulation WHERE job_id=?", (job_id,)).fetchone()
+                steps = json.loads(state["steps"])
+                index = state["next_step"]
+                outcomes = json.loads(state["outcomes"])
+                ready = _stage_ready(db, job_id)
+            if ready >= want or index >= len(steps):
+                detail = (f"Накопительный поиск: {ready} из {want}; "
+                          + ("цель достигнута" if ready >= want else "лимит этапов исчерпан"))
+                # Partial results are importable; an exhausted plan is not a promise of the target.
+                _finish(job_id, "done", detail)
+                return
+            item = steps[index]
+            stage = SearchStage(index)
+            provider = item["provider"]
+            engine = {"exa": run_exa_job, "yandex": run_yandex_job, "2gis": run_job}[provider]
+            await engine(job_id, item["niche"], city_slug(item["city"]) if provider == "2gis" else item["city"],
+                         want, brief, stage=stage)
+            if not _is_running(job_id):
+                return
+            if stage.status == "interrupted":
+                _finish(job_id, "interrupted", "Этап прерван; результаты и кеш сохранены")
+                return
+            if stage.status not in ("done", "blocked", "error"):
+                raise RuntimeError("Unknown search stage outcome")
+            with db_open() as db:
+                initialize(db)
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM search_job WHERE id=? AND status='running'", (job_id,)).fetchone():
+                    return
+                outcomes.append({"provider": provider, "status": stage.status,
+                                 "ready_total": _stage_ready(db, job_id)})
+                db.execute("UPDATE search_accumulation SET next_step=?,outcomes=? WHERE job_id=? AND next_step=?",
+                           (index + 1, json.dumps(outcomes), job_id, index))
+                _touch(db, job_id, pages_total=index + 1,
+                       found_total=db.execute("SELECT count(*) FROM search_hit WHERE job_id=?", (job_id,)).fetchone()[0])
+    except asyncio.CancelledError:
+        _finish(job_id, "interrupted", "Поиск прерван; накопленные результаты сохранены")
+        raise
+    except Exception as error:
+        _finish(job_id, "error", "Ошибка накопительного поиска: " + type(error).__name__)
+    finally:
+        RUNNING.pop(job_id, None)
 
 
 @router.get("")
@@ -1701,7 +1849,7 @@ async def _resume_search(job_id, *, data=None):
                 return previous
         _validate_resume(row, snapshot, data)
         params = (job_id,row["niche"],row["city"],row["want"],json.loads(row["company_brief"] or "{}"))
-        engine = {"exa":run_exa_job,"yandex":run_yandex_job}.get(row["provider"],run_job)
+        engine = {"exa":run_exa_job,"yandex":run_yandex_job,"multi":run_accumulated_job}.get(row["provider"],run_job)
         db.execute("UPDATE search_job SET status='running',message='',updated_at=? WHERE id=?",(utcnow(),job_id))
         if studio:
             db.execute("INSERT INTO search_resume_receipt VALUES (?,?,?)",(data.request_id,job_id,data.revision))
