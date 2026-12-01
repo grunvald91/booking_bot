@@ -321,3 +321,110 @@ def test_worker_handoff_rolls_back_on_reload_failure(worker_handoff):
     assert not dropin.exists()
     assert not state["worker_has_source"]
     assert sum(args[1] == "daemon-reload" for args in commands) == 2
+
+
+def test_new_push_module_installs_and_rolls_back(server):
+    path = server.root / "web/api/routes/mail_pwa_push.py"
+    path.unlink()
+    server.state["after"] = ["missing"]
+    with pytest.raises(RuntimeError, match="Mail route missing"):
+        release.remote_rollout(server.configure)
+    assert not path.exists()
+    assert len(restarts(server)) == 2
+
+
+def test_new_push_module_installs(server):
+    path = server.root / "web/api/routes/mail_pwa_push.py"
+    path.unlink()
+    release.remote_rollout(server.configure)
+    assert path.read_bytes() == server.candidate
+
+
+@pytest.fixture
+def push_config(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    config=tmp_path/"push.env"
+    dropin=tmp_path/"worker.service.d"/"98-servgo-mail-push.conf"
+    common={b"VAPID_PUBLIC_KEY":b"pub",b"VAPID_PRIVATE_KEY":b"priv",
+            b"VAPID_SUBJECT":b"subject",b"SERVGO_MAIL_OWNER_USER_ID":b"7"}
+    api={**common,b"DATABASE_URL":b"postgresql+asyncpg://test:fake@localhost/db",
+         b"SERVGO_MAIL_GATEWAY_ENABLED":b"true"}
+    worker=dict(common)
+    calls=[]
+    read_bytes=Path.read_bytes
+    lstat=Path.lstat
+    def read(path):
+        values=api if path==Path("/proc/42/environ") else worker if path==Path("/proc/43/environ") else None
+        if values is not None:
+            return b"\0".join(k+b"="+v for k,v in values.items())
+        return read_bytes(path)
+    def root_lstat(path):
+        info=lstat(path)
+        if path in (config,dropin):
+            return SimpleNamespace(st_uid=0,st_mode=info.st_mode)
+        return info
+    def systemctl(args,**kwargs):
+        calls.append(args)
+        result="42" if args[-1]=="booking-web-api.service" else "43" if args[-1]=="servgo-mail-worker.service" else ""
+        return subprocess.CompletedProcess(args,0,stdout=result)
+    monkeypatch.setattr(Path,"read_bytes",read)
+    monkeypatch.setattr(Path,"lstat",root_lstat)
+    monkeypatch.setattr(subprocess,"run",systemctl)
+    def invoke(action):
+        return release.remote_push_worker_config(action,config_path=str(config),dropin_path=str(dropin))
+    return SimpleNamespace(config=config,dropin=dropin,api=api,worker=worker,calls=calls,invoke=invoke)
+
+
+def test_push_config_preflight_and_apply_verify_rollback(push_config,capsys):
+    p=push_config
+    assert p.invoke("check")== (False,False)
+    assert not p.config.exists() and not p.dropin.exists()
+    assert p.invoke("apply")== (True,True)
+    assert p.config.stat().st_mode & 0o777==0o600
+    assert p.dropin.read_text()=="[Service]\nEnvironmentFile="+str(p.config)+"\n"
+    with pytest.raises(RuntimeError,match="not loaded"):
+        p.invoke("verify")
+    p.worker.update(p.api)
+    assert p.invoke("verify")== (False,False)
+    assert p.invoke("apply")== (False,False)
+    assert b"fake" not in capsys.readouterr().out.encode()
+    p.invoke("rollback")
+    assert not p.config.exists() and not p.dropin.exists()
+
+
+def test_push_config_refuses_mismatched_runtime(push_config):
+    p=push_config
+    p.worker[b"DATABASE_URL"]=b"postgresql://different"
+    with pytest.raises(RuntimeError,match="differing worker settings"):
+        p.invoke("apply")
+    assert not p.config.exists()
+
+
+def test_push_config_refuses_unreviewed_files(push_config):
+    p=push_config
+    p.config.write_bytes(b"unexpected")
+    p.config.chmod(0o600)
+    with pytest.raises(RuntimeError,match="Unexpected existing"):
+        p.invoke("apply")
+    assert p.config.read_bytes()==b"unexpected"
+
+
+def test_push_config_refuses_unsafe_url(push_config):
+    p=push_config
+    p.api[b"DATABASE_URL"]=b"postgresql://test\nUNEXPECTED=yes"
+    with pytest.raises(RuntimeError,match="Unsupported"):
+        p.invoke("apply")
+    assert not p.config.exists()
+
+
+def test_release_rolls_back_push_config_when_worker_not_ready(server):
+    actions=[]
+    def config(action):
+        actions.append(action)
+        if action=="verify":
+            raise RuntimeError("push not ready")
+        return (True,True) if action=="apply" else (False,False)
+    with pytest.raises(RuntimeError,match="push not ready"):
+        release.remote_rollout(server.configure,config)
+    assert actions==["check","apply","verify","rollback"]
+    assert all((server.root/path).read_bytes()==server.original for path in release.MAIL_PATHS)
