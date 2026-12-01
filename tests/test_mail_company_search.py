@@ -1172,8 +1172,12 @@ def test_accumulation_uses_real_engines_fills_remaining_target_and_stops(env, mo
     emails = {"www.mint-studio.ru": "one@mint-studio.ru", "mint-studio.ru": "one@mint-studio.ru",
               "second.example": "two@second.example", "third.example": "three@third.example",
               "fourth.example": "four@fourth.example"}
-    monkeypatch.setattr(search, "research_public_site",
-                        lambda url, *args: {"mailto": [emails[search.urlsplit(url).hostname]], "excerpt": ""})
+    researched = []
+    def research_site(url, *args):
+        host = search.urlsplit(url).hostname
+        researched.append(host)
+        return {"mailto": [emails[host]], "excerpt": ""}
+    monkeypatch.setattr(search, "research_public_site", research_site)
     identifier = accumulated_job([step("салоны", "yandex"), step("студии", "exa"), step("отели", "2gis")])
     asyncio.run(search.run_accumulated_job(identifier, "салоны", "Сочи", 3, dict(search.SERVGO)))
     with owner_mail.db_open() as db:
@@ -1191,6 +1195,7 @@ def test_accumulation_uses_real_engines_fills_remaining_target_and_stops(env, mo
         rows, _ = search._studio_import_snapshot(db, identifier, "Тест кампании", "Только черновики")
         assert len(rows) == 3
     assert len(requests) == 1 and requests[0]["numResults"] == 10
+    assert "mint-studio.ru" not in researched and researched.count("www.mint-studio.ru") == 1
     assert not env.asked
     assert search._studio_search_progress(identifier)["job"]["ready"] == 3
 
@@ -1327,3 +1332,46 @@ def test_accumulation_duplicate_contact_upgrade_and_exclusions(env):
                    (identifier, "new", "Мята", improved["email"], improved["website"]))
         assert not search._stage_accept(db, identifier, "duplicate",
                                         {"email": "NEW@mint-studio.ru", "website": "https://other.example"}, 1, 2, stage)
+
+
+def test_accumulation_preserves_rejected_and_ambiguous_identity(env):
+    identifier = accumulated_job([step("салоны", "exa")], want=4)
+    stage = search.SearchStage(0)
+    with owner_mail.db_open() as db:
+        db.execute("INSERT INTO search_hit(job_id,firm_id,name,website,email,fit) VALUES (?,?,?,?,?,?)",
+                   (identifier, "rejected", "Не подходит", "https://rejected.example", "old@rejected.example", 0))
+        assert not search._stage_accept(db, identifier, "new",
+                {"email": "new@rejected.example", "website": "https://rejected.example"}, 1, 4, stage)
+        assert search._stage_known(db, identifier, "https://www.rejected.example")
+        db.executemany("INSERT INTO search_hit(job_id,firm_id,name,website,email) VALUES (?,?,?,?,?)", [
+            (identifier, "a", "A", "https://a.example", ""),
+            (identifier, "b", "B", "", "other@b.example"),
+        ])
+        assert not search._stage_accept(db, identifier, "bridge",
+                {"email": "other@b.example", "website": "https://a.example"}, 1, 4, stage)
+        assert db.execute("SELECT count(*) FROM search_hit WHERE job_id=?", (identifier,)).fetchone()[0] == 3
+
+
+def test_accumulation_manual_review_and_import_cannot_exceed_target(env):
+    identifier = accumulated_job([step("салоны", "exa")], want=2)
+    with owner_mail.db_open() as db:
+        db.executemany("INSERT INTO search_hit(job_id,firm_id,name,email,fit) VALUES (?,?,?,?,?)", [
+            (identifier, "a", "A", "a@example.org", 1),
+            (identifier, "b", "B", "b@example.org", 1),
+            (identifier, "c", "C", "c@example.org", None),
+        ])
+    campaign_id = create_campaign(CampaignInput(name="Тест"), None)["id"]
+    with pytest.raises(search.HTTPException) as error:
+        search.review_hit(identifier, "c", search.HitReview(fit=True), None)
+    assert error.value.status_code == 409
+    with pytest.raises(search.HTTPException) as error:
+        search.to_campaign(identifier, search.ToCampaign(campaign_id=campaign_id, only_fit=False), None)
+    assert error.value.status_code == 409
+    search.review_hit(identifier, "a", search.HitReview(fit=False), None)
+    search.review_hit(identifier, "c", search.HitReview(fit=True), None)
+    search._finish(identifier, "done")
+    result = search.to_campaign(identifier, search.ToCampaign(campaign_id=campaign_id, only_fit=False), None)
+    assert result["added"] == 2
+    with owner_mail.db_open() as db:
+        assert {r[0] for r in db.execute("SELECT email FROM campaign_recipient WHERE campaign_id=?", (campaign_id,))} == {
+            "b@example.org", "c@example.org"}
