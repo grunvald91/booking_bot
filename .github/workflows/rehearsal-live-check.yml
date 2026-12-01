@@ -1,0 +1,71 @@
+name: Rehearsal public readiness diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rehearsal-live-check.yml'
+permissions:
+  contents: read
+jobs:
+  public-read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify published landing and identify existing rental company
+        run: |
+          python - <<'PY'
+          import json, re, time, urllib.request, unicodedata
+          from urllib.error import HTTPError, URLError
+          def fetch(url, limit=4000000):
+              req=urllib.request.Request(url,headers={'User-Agent':'ServGo-readiness-check/1.0','Accept':'application/json,text/html'})
+              with urllib.request.urlopen(req,timeout=12) as res:
+                  if res.status != 200: raise ValueError('unexpected status')
+                  data=res.read(limit+1)
+                  if len(data)>limit: raise ValueError('response exceeds limit')
+                  return data.decode('utf-8')
+          landing_ok=False
+          for i in range(3):
+              try:
+                  html=fetch('https://promo.servgo.ru/rehearsal')
+                  landing_ok=all(x in html for x in ('Больше репетиций. Меньше переписки.', 'data-rehearsal-calc', 'name="consent"'))
+                  if landing_ok: break
+              except Exception as exc:
+                  print('Landing attempt:',type(exc).__name__)
+              if i<2: time.sleep(10)
+          print('published_landing_verified='+str(landing_ok))
+          def normalize(s):
+              return re.sub(r'[^а-яa-z0-9]+',' ',unicodedata.normalize('NFKC',str(s)).casefold()).strip()
+          matches=[]
+          try:
+              payload=json.loads(fetch('https://servgo.ru/api/client/businesses'))
+              rows=payload['businesses']
+              if not isinstance(rows,list): raise ValueError('invalid catalog')
+              matches=[row for row in rows if isinstance(row,dict) and normalize(row.get('name','')) in {'город а','студия город а','репетиционная база город а','репетиционная студия город а'}]
+          except Exception as exc:
+              print('Public catalog lookup:',type(exc).__name__)
+          print('exact_company_matches='+str(len(matches)))
+          company_ok=False
+          if len(matches)==1:
+              item=matches[0]
+              bid=item.get('id')
+              if isinstance(bid,int) and not isinstance(bid,bool) and bid>0:
+                  print('public_business_id='+str(bid))
+                  try:
+                      detail=json.loads(fetch('https://servgo.ru/api/client/business/'+str(bid)))
+                      b=detail['business']
+                      if b.get('id')!=bid or normalize(b.get('name'))!=normalize(item.get('name')): raise ValueError('identity mismatch')
+                      rooms=detail.get('employees',[])
+                      services=detail.get('services',[])
+                      extras=detail.get('additional_services',[])
+                      print('rental_type='+str(b.get('business_type')=='venue_rental'))
+                      print('active_resources='+str(len(rooms)))
+                      print('main_services='+str(len(services)))
+                      print('additional_services='+str(len(extras)))
+                      print('resources_with_descriptions='+str(sum(bool(x.get('description')) for x in rooms)))
+                      print('resources_with_photos='+str(sum(bool(x.get('photo_ids')) for x in rooms)))
+                      print('resources_with_hourly_pricing='+str(sum(bool(x.get('has_time_pricing') or x.get('solo_price_per_hour')) for x in rooms)))
+                      company_ok=b.get('business_type')=='venue_rental' and bool(rooms) and bool(services)
+                  except Exception as exc:
+                      print('Company detail lookup:',type(exc).__name__)
+          print('company_readiness_verified='+str(company_ok))
+          if not (landing_ok and company_ok): raise SystemExit(1)
+          PY
