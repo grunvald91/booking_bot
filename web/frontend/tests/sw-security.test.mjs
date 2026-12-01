@@ -324,3 +324,18 @@ test('mail notifications use only the authenticated canonical entry, never mailb
     assert.deepEqual(h.opened,[ORIGIN+expected])
   }
 })
+
+test('Studio notification uses only the canonical authenticated workspace', async () => {
+  for (const [url, expected] of [
+    ['/workspace/growth','/workspace/growth'],
+    ['/workspace/growth?product_id=private','/my'],
+    ['/workspace/growth#private','/my'],
+    ['/studio/sso?t=secret','/my'],
+    ['/studio/products/private','/my'],
+    ['https://growth.servgo.ru/','/my'],
+  ]) {
+    const h=createHarness()
+    await h.dispatch('notificationclick',{notification:{data:{url},close(){}}}).done
+    assert.deepEqual(h.opened,[ORIGIN+expected])
+  }
+})

@@ -95,6 +95,44 @@ class StudioSsoTest(unittest.IsolatedAsyncioTestCase):
         return self.client.get('/internal/studio/access', headers={'X-Studio-Key': key},
                                params={'user_id': self.u[who], 'business_id': business_id or self.business_id})
 
+    async def test_studio_push_selects_exact_account_and_no_private_payload(self):
+        from database.models import PushSubscription
+        from bot.services.push_binding import ACCOUNT_SCOPE
+        from bot.services import webpush
+        async with self.sessions() as db:
+            for i, (name, scope, active) in enumerate([
+                ("owner", ACCOUNT_SCOPE, True), ("owner", "legacy", True),
+                ("owner", "booking:1", True), ("owner", ACCOUNT_SCOPE, False),
+                ("co", ACCOUNT_SCOPE, True),
+            ]):
+                db.add(PushSubscription(user_id=self.u[name], endpoint="https://fcm.googleapis.com/fcm/send/"+str(i),
+                                        binding_scope=scope, p256dh="test", auth="test", is_active=active))
+            await db.commit()
+        data={"user_id":self.u["owner"],"business_id":self.business_id,
+              "task_id":"00000000-0000-0000-0000-000000000001","event_kind":"content_ready"}
+        def post(data=data,key=KEY):
+            return self.client.post("/internal/studio/pwa-notice",json=data,headers={"X-Studio-Key":key})
+        with mock.patch.object(webpush,"webpush_configured",return_value=True), mock.patch.object(
+                webpush,"send_webpush_to_subscriptions",new_callable=mock.AsyncMock,return_value=1) as send:
+            self.assertEqual(post(key="wrong").status_code,403)
+            self.assertEqual(post({**data,"user_id":self.u["stranger"]}).status_code,403)
+            self.assertEqual(post({**data,"business_id":987654}).status_code,403)
+            self.assertEqual(post({**data,"event_kind":"unreviewed"}).status_code,422)
+            self.assertEqual(post({**data,"url":"https://evil.example"}).status_code,422)
+            self.assertEqual(post({**data,"task_id":"unsafe"}).status_code,422)
+            send.assert_not_awaited()
+            self.assertEqual(post().json(),{"sent":1})
+            subs,payload,db=send.await_args.args
+            self.assertEqual(len(subs),1)
+            self.assertEqual(subs[0].user_id,self.u["owner"])
+            self.assertEqual(payload["url"],"/workspace/growth")
+            self.assertEqual(set(payload),{"title","body","url","tag","event_kind"})
+            self.assertNotIn("Салон",payload["body"])
+            send.reset_mock()
+            self.assertEqual(post({**data,"business_id":0}).json(),{"sent":1})
+            send.assert_awaited_once()
+            self.assertEqual(post({**data,"business_id":0,"user_id":987654}).status_code,403)
+
     async def test_mail_status_requires_platform_owner_and_internal_key(self):
         def get_status(user_id, key=KEY):
             return self.client.get('/owner-mail/internal/studio/status',

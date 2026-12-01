@@ -181,6 +181,68 @@ async def studio_ticket(data: TicketIn, request: Request, response: Response,
     return TicketOut(url=f"{studio_public_url()}/studio/sso?t={ticket}")
 
 
+class StudioPushNoticeIn(BaseModel):
+    # The trusted Studio service supplies an authenticated initiating account.
+    # No title, body, URL, product name or arbitrary recipient list is accepted.
+    model_config = {"extra": "forbid", "strict": True}
+    user_id: int
+    business_id: int = 0
+    task_id: str
+    event_kind: str
+
+
+@router.post("/internal/studio/pwa-notice")
+async def studio_pwa_notice(data: StudioPushNoticeIn, x_studio_key: str = Header(default=""),
+                            db: AsyncSession = Depends(get_db)):
+    """Receive only a terminal content event from the trusted Studio backend.
+
+    A linked business must still grant access in BookingBot. For a Studio-only
+    workspace (business_id=0), Growth must verify the explicit account-product
+    association before sending; BookingBot checks the central account exists.
+    No delivery is initiated from a browser or from a caller-supplied URL.
+    """
+    from uuid import UUID
+    from database.models import PushSubscription
+    from bot.services.push_binding import ACCOUNT_SCOPE
+    from bot.services.webpush import send_webpush_to_subscriptions, webpush_configured
+
+    if not hmac.compare_digest(x_studio_key.encode(), _secret("STUDIO_INTERNAL_KEY")):
+        raise HTTPException(403, "Forbidden")
+    messages = {
+        "content_ready": "Материал готов. Откройте студию ServGo.",
+        "content_failed": "Создание материала не завершилось. Проверьте студию ServGo.",
+    }
+    if data.event_kind not in messages or not (0 < data.user_id < 2**31) or not (0 <= data.business_id < 2**31):
+        raise HTTPException(422, "Invalid Studio event")
+    try:
+        if len(data.task_id) != 36 or str(UUID(data.task_id)) != data.task_id:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Invalid Studio event") from None
+    if await db.get(User, data.user_id) is None:
+        raise HTTPException(403, "Forbidden")
+    if data.business_id and await studio_role(db, data.user_id, data.business_id) is None:
+        raise HTTPException(403, "Forbidden")
+    if not webpush_configured():
+        return {"sent": 0}
+    subscriptions = list((await db.scalars(select(PushSubscription).where(
+        PushSubscription.user_id == data.user_id,
+        PushSubscription.binding_scope == ACCOUNT_SCOPE,
+        PushSubscription.is_active.is_(True),
+    ))).all())
+    if not subscriptions:
+        return {"sent": 0}
+    sent = await send_webpush_to_subscriptions(subscriptions, {
+        "title": "Студия ServGo",
+        "body": messages[data.event_kind],
+        "url": "/workspace/growth",
+        "tag": "servgo-studio-" + data.task_id,
+        "event_kind": data.event_kind,
+    }, db, ttl=3600)
+    await db.commit()
+    return {"sent": sent}
+
+
 class AccessOut(BaseModel):
     allowed: bool
     role: Optional[str] = None
