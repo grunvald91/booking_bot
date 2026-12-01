@@ -70,7 +70,10 @@ async function retire(reg: ServiceWorkerRegistration, sub: PushSubscription): Pr
   const local = bounded(sub.unsubscribe()).then(Boolean, () => false)
   const close = bounded(reg.getNotifications()).then(items => items.forEach(item => item.close()), () => {})
   const [revoked, removed] = await Promise.all([remote, local, close])
-  return revoked || removed
+  // Revoke intentionally returns an indistinguishable success for unknown or
+  // mismatched keys; only verified local removal confirms device shutdown.
+  const remaining = await bounded(reg.pushManager.getSubscription()).catch(() => sub)
+  return !remaining && (removed || revoked)
 }
 export function invalidateServGoPush(): Promise<boolean> {
   generation += 1

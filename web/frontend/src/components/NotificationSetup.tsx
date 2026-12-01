@@ -10,10 +10,11 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
 
   const sequence = useRef(0)
   const action = useRef(false)
+  const refreshAfterAction = useRef<(() => void) | null>(null)
   useEffect(() => {
     let active = true
     const refresh = () => {
-      if (action.current) return
+      if (action.current) { refreshAfterAction.current = refresh; return }
       const seq = ++sequence.current
       if (!supportsWebPush()) { setState('unsupported'); return }
       if (Notification.permission === 'denied') { setState('denied'); return }
@@ -33,6 +34,7 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
     window.addEventListener('servgo-logout', changed)
     return () => {
       active = false; sequence.current++
+      refreshAfterAction.current = null
       window.removeEventListener('focus', refresh)
       window.removeEventListener('servgo-account-changed', changed)
       window.removeEventListener('servgo-logout', changed)
@@ -54,7 +56,12 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
         setMessage(text)
         setState(Notification.permission === 'denied' ? 'denied' : 'error')
       }
-    } finally { action.current = false }
+    } finally {
+      action.current = false
+      const pending = refreshAfterAction.current
+      refreshAfterAction.current = null
+      pending?.()
+    }
   }
 
   const disable = async () => {
@@ -68,7 +75,12 @@ export function NotificationSetup({ notifyToken, staff = false }: { notifyToken?
         setState(ok ? 'idle' : 'error')
         if (!ok) setMessage('Не удалось подтвердить отключение. Повторите или запретите уведомления в настройках устройства.')
       }
-    } finally { action.current = false }
+    } finally {
+      action.current = false
+      const pending = refreshAfterAction.current
+      refreshAfterAction.current = null
+      pending?.()
+    }
   }
 
   if (state === 'unsupported') {

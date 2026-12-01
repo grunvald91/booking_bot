@@ -5,10 +5,10 @@ import ts from 'typescript'
 import vm from 'node:vm'
 const src=readFileSync(new URL('../src/utils/pwa.ts',import.meta.url),'utf8')
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace(/^export /gm,'')
-function harness({enabled=false,offline=false,locks=false}={}){
+function harness({enabled=false,offline=false,locks=false,refuseRemoval=false}={}){
  const calls=[],storage=new Map([['token','account-A']]),lockRequests=[]
  let sub,closed=0,prompted=0
- function makeSub(endpoint){return {toJSON:()=>({endpoint,keys:{p256dh:'key',auth:'secret'}}),unsubscribe:async()=>{sub=null;return true}}}
+ function makeSub(endpoint){return {toJSON:()=>({endpoint,keys:{p256dh:'key',auth:'secret'}}),unsubscribe:async()=>{if(refuseRemoval)return false;sub=null;return true}}}
  sub=makeSub('https://push.example/old')
  const reg={active:{},pushManager:{getSubscription:async()=>sub,subscribe:async()=>{sub=makeSub('https://push.example/new');return sub}},getNotifications:async()=>[{close(){closed++}}]}
  const env={window:{PushManager:{},Notification:{},setTimeout,clearTimeout,atob},navigator:{serviceWorker:{getRegistration:async()=>reg,ready:Promise.resolve(reg)}},Notification:{permission:'granted',requestPermission:async()=>{prompted++;return 'granted'}},localStorage:{getItem:k=>storage.get(k)||null},AbortController,Uint8Array,fetch:async(url,options)=>{
@@ -57,4 +57,10 @@ test('logout queues cross-tab lock before changing the published login',async()=
  assert.deepEqual(h.lockRequests,['servgo-push-lifecycle'])
  h.storage.set('token','account-B')
  assert.equal(await cleanup,true)
+})
+
+test('opaque server revocation acknowledgement does not prove browser unsubscribe',async()=>{
+ const h=harness({refuseRemoval:true})
+ assert.equal(await h.invalidateServGoPush(),false)
+ assert.notEqual(h.sub,null)
 })

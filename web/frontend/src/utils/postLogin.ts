@@ -11,7 +11,7 @@ export function validatedLoginDestination(raw: string | null): string | null {
       /[\\#\s]/.test(raw)) return null
   const [path, search, extra] = raw.split('?')
   if (extra !== undefined) return null
-  if ([STUDIO_ENTRY,'/my','/master','/admin/schedule','/admin/prepayments'].includes(path) && search === undefined) return path
+  if ([STUDIO_ENTRY,'/my','/mail','/master','/admin/schedule','/admin/prepayments'].includes(path) && search === undefined) return path
   const view = path === '/master' ? 'master' : path === '/admin/schedule' ? 'schedule' : path === '/admin/prepayments' ? 'payment' : null
   if (!view || !search) return null
   const data = readPushView(search,view)

@@ -241,6 +241,8 @@ class PushSubscription(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    # Old rows cannot distinguish guest credentials from authenticated enrollment.
+    binding_scope: Mapped[str] = mapped_column(String(64), nullable=False, default='legacy', server_default='legacy')
     p256dh: Mapped[str] = mapped_column(Text)
     auth: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)

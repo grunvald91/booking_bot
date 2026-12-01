@@ -34,3 +34,10 @@ test('untrusted destinations, duplicates, wrong role, stale session are rejected
  h.storage.set('servgoLoginNext',JSON.stringify({path:'/logout',until:Date.now()+1000}))
  assert.equal(h.pendingLoginDestination(),null)
 })
+
+test('mail entry returns through normal login without accepting tickets',async()=>{
+ const h=harness()
+ h.rememberLoginDestination('/mail')
+ assert.equal(await h.postLoginPath('client'),'/mail')
+ assert.equal(h.validatedLoginDestination('/mail?ticket=secret'),null)
+})

@@ -57,6 +57,9 @@ export function LoginPage() {
   const [method, setMethod] = useState<'email' | 'telegram' | 'phone' | null>(joinTelegram ? 'telegram' : 'email')
 
   useEffect(() => {
+    // Only an explicit next on this login page may trigger automatic resume.
+    // OAuth callbacks consume the saved destination via postLoginPath.
+    if (!studioNext) return
     rememberLoginDestination(studioNext)
     let active = true
     const resume = () => {

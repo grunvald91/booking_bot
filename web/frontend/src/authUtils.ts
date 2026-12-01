@@ -56,11 +56,11 @@ export function saveLogin(res: AuthResponse) {
     void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push subscription revocation not confirmed') })
   }
   localStorage.setItem('servgoUserId', String(res.user.id))
-  localStorage.setItem('token', res.token)
-  if (previousToken !== res.token) window.dispatchEvent(new Event('servgo-account-changed'))
   localStorage.setItem('userRole', res.role)
   localStorage.setItem('userName', res.user.full_name)
-  window.dispatchEvent(new Event('servgo-login-saved'))
   sessionStorage.removeItem('servgoExplicitLogout')
   localStorage.removeItem('servgoExplicitLogout')
+  localStorage.setItem('token', res.token)
+  if (previousToken !== res.token || previousUser !== String(res.user.id)) window.dispatchEvent(new Event('servgo-account-changed'))
+  window.dispatchEvent(new Event('servgo-login-saved'))
 }

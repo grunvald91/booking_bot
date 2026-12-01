@@ -12,6 +12,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from bot.services.push_binding import ACCOUNT_SCOPE, LEGACY_SCOPE, booking_scope, trusted_push_endpoint
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -36,10 +38,10 @@ async def _resolve_subscription_user(
     body: PushSubscriptionIn,
     user: Optional[User],
     db: AsyncSession,
-) -> User:
+) -> tuple[User, str]:
     if not body.notify_token:
         if user:
-            return user
+            return user, ACCOUNT_SCOPE
         raise HTTPException(status_code=401, detail="Authentication or booking notify token required")
 
     booking_result = await db.execute(
@@ -52,13 +54,13 @@ async def _resolve_subscription_user(
     if user:
         if booking.client_id != user.id:
             raise HTTPException(status_code=403, detail="Booking belongs to another account")
-        return user
+        return user, ACCOUNT_SCOPE
 
     user_result = await db.execute(select(User).where(User.id == booking.client_id))
     booking_user = user_result.scalar_one_or_none()
     if not booking_user:
         raise HTTPException(status_code=404, detail="Booking client not found")
-    return booking_user
+    return booking_user, booking_scope(booking.id)
 
 
 def _same_keys(subscription: PushSubscription, body: PushSubscriptionIn) -> bool:
@@ -75,10 +77,10 @@ async def subscription_status(
     db: AsyncSession = Depends(get_db),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    owner = await _resolve_subscription_user(body, user, db)
+    owner, scope = await _resolve_subscription_user(body, user, db)
     sub = await db.scalar(select(PushSubscription).where(
         PushSubscription.endpoint == body.endpoint, PushSubscription.user_id == owner.id,
-        PushSubscription.is_active.is_(True),
+        PushSubscription.is_active.is_(True), PushSubscription.binding_scope == scope,
     ))
     return {"enabled": bool(sub and _same_keys(sub, body))}
 
@@ -120,8 +122,10 @@ async def subscribe(
     user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    owner = await _resolve_subscription_user(body, user, db)
+    owner, scope = await _resolve_subscription_user(body, user, db)
 
+    if not trusted_push_endpoint(body.endpoint):
+        raise HTTPException(422, 'Unsupported browser push provider')
     result = await db.execute(
         select(PushSubscription).where(PushSubscription.endpoint == body.endpoint).with_for_update()
     )
@@ -129,9 +133,12 @@ async def subscribe(
 
     newly_bound = not subscription or not subscription.is_active
     if subscription:
-        if not _same_keys(subscription, body) or (subscription.is_active and subscription.user_id != owner.id):
+        if not _same_keys(subscription, body) or (subscription.is_active and (
+            subscription.user_id != owner.id or subscription.binding_scope != scope
+        )):
             raise HTTPException(status_code=409, detail="Reset the previous browser subscription first")
         subscription.user_id = owner.id
+        subscription.binding_scope = scope
         subscription.p256dh = body.keys.p256dh
         subscription.auth = body.keys.auth
         subscription.is_active = True
@@ -140,6 +147,7 @@ async def subscribe(
     else:
         subscription = PushSubscription(
             user_id=owner.id,
+            binding_scope=scope,
             endpoint=body.endpoint,
             p256dh=body.keys.p256dh,
             auth=body.keys.auth,
@@ -147,13 +155,17 @@ async def subscribe(
         )
         db.add(subscription)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, 'Subscription changed concurrently; retry') from None
 
     # Guest PWA subscriptions are created only after the booking response gives
     # the browser a notify_token. Deliver the already-created booking event now
     # so guest clients get the same immediate PWA confirmation as authenticated
     # clients. Prepayment-gated bookings wait for owner confirmation.
-    if body.notify_token and newly_bound:
+    if body.notify_token and newly_bound and scope != ACCOUNT_SCOPE:
         try:
             booking_result = await db.execute(
                 select(Booking)
@@ -167,13 +179,19 @@ async def subscribe(
             )
             booking = booking_result.scalar_one_or_none()
             if booking and booking.client_id == owner.id and booking.status in ("pending", "confirmed", "prepayment_confirmed"):
-                from bot.services.webpush import send_client_event_webpush
+                from bot.services.webpush import send_webpush_to_subscriptions
                 event_kind = (
                     "rental_request_created"
                     if getattr(booking, "duration_minutes", None) is not None
                     else "booking_created"
                 )
-                await send_client_event_webpush([booking], db, event_kind)
+                # Bootstrap only the just-enrolled device, not every subscription
+                # belonging to the account or another booking.
+                await send_webpush_to_subscriptions([subscription], {
+                    'title': 'ServGo', 'body': 'Запись создана. Откройте её для подробностей.',
+                    'url': f'/b/{booking.notify_token}',
+                    'tag': f'servgo-client-event-{event_kind}-{booking.id}',
+                }, db)
                 await db.commit()
         except Exception:
             # Subscription itself succeeded; notification bootstrap must never
@@ -189,12 +207,13 @@ async def unsubscribe(
     user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    owner = await _resolve_subscription_user(body, user, db)
+    owner, scope = await _resolve_subscription_user(body, user, db)
     result = await db.execute(
         select(PushSubscription).where(
             PushSubscription.endpoint == body.endpoint,
             PushSubscription.user_id == owner.id,
-        )
+            PushSubscription.binding_scope == scope,
+        ).with_for_update()
     )
     subscription = result.scalar_one_or_none()
     if subscription and _same_keys(subscription, body):
