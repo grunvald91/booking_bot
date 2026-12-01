@@ -1,0 +1,37 @@
+name: PWA backend guarded release
+on:
+  pull_request:
+    paths:
+      - 'scripts/deploy_pwa_backend_guarded.py'
+      - 'tests/test_pwa_backend_guarded.py'
+      - '.github/workflows/pwa-backend-guarded.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/deploy_pwa_backend_guarded.py'
+      - 'tests/test_pwa_backend_guarded.py'
+      - '.github/workflows/pwa-backend-guarded.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install pytest 'paramiko==3.5.1'
+      - run: python -m pytest -q tests/test_pwa_backend_guarded.py
+  server:
+    needs: verify
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    env:
+      SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+      APPLY: ${{ github.event_name == 'push' && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'paramiko==3.5.1'
+      - run: python -m scripts.deploy_pwa_backend_guarded
