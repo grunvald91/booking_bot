@@ -20,6 +20,9 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
                 "Больше репетиций. Меньше переписки.",
                 'href="#rehearsal-demo"',
                 'id="rehearsal-demo"',
+                'data-rehearsal-calc',
+                'data-monthly-price="2990"',
+                'name="consent" value="yes" required',
                 "не реальная доступность или бронь",
                 'name="niche" value="rehearsal"',
                 'https://promo.servgo.ru/rehearsal',
@@ -32,6 +35,8 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             other = await (await client.get("/beauty")).text()
             self.assertNotIn('id="rehearsal-demo"', other)
             self.assertIn("Другие ниши ServGo", other)
+            self.assertNotIn('data-rehearsal-calc', other)
+            self.assertIn('name="consent" value="yes" required', other)
 
     def test_existing_lead_contract(self):
         self.assertIn("rehearsal", list_niches())
