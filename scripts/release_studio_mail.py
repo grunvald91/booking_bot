@@ -40,7 +40,7 @@ def release_files(revision):
     return files
 
 
-def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servgo_sso.env",
+def remote_worker_handoff(action, *, handoff_path="/opt/ai_growth_os/deploy/servgo_sso.env",
                           dropin_path="/etc/systemd/system/servgo-mail-worker.service.d/99-servgo-studio-internal.conf"):
     """Use the existing systemd handoff without reading, copying or logging secret values."""
     import os
@@ -63,6 +63,14 @@ def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servg
     def sources(unit):
         return command("systemctl", "show", "--property=EnvironmentFiles", "--value", unit).split()
 
+    if action not in ("check", "apply", "rollback"):
+        raise ValueError("Invalid worker handoff action")
+    if action == "rollback":
+        # Called only if this release created the drop-in.
+        dropin.unlink()
+        command("systemctl", "daemon-reload")
+        print("mail_worker_handoff_rolled_back=yes", flush=True)
+        return False, False
     command("systemctl", "is-active", api)
     command("systemctl", "is-active", worker)
     info = handoff.lstat()
@@ -82,11 +90,10 @@ def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servg
         if existing != desired:
             raise RuntimeError("Worker handoff drop-in differs from reviewed configuration")
     print("mail_worker_handoff=" + ("configured" if existing is not None else "missing_dropin"), flush=True)
-    if not apply:
-        return
+    if action == "check":
+        return False, False
     if existing is not None and str(handoff) in sources(worker):
-        print("mail_worker_handoff_loaded=yes", flush=True)
-        return
+        return False, False
     created = False
     try:
         if existing is None:
@@ -106,15 +113,13 @@ def remote_worker_handoff(apply, *, handoff_path="/opt/ai_growth_os/deploy/servg
         command("systemctl", "daemon-reload")
         if str(handoff) not in sources(worker):
             raise RuntimeError("Worker handoff not loaded by systemd")
-        command("systemctl", "restart", worker)
-        command("systemctl", "is-active", worker)
-        print("mail_worker_handoff_loaded=yes", flush=True)
+        # The release restarts the required units once, after staging all changes.
+        print("mail_worker_handoff_staged=yes", flush=True)
+        return created, True
     except BaseException:
         if created:
             dropin.unlink()
             command("systemctl", "daemon-reload")
-            command("systemctl", "restart", worker)
-            command("systemctl", "is-active", worker)
             print("mail_worker_handoff_rolled_back=yes", flush=True)
         raise
 
@@ -126,6 +131,7 @@ def remote_rollout(configure_worker=None):
     import hashlib
     import json
     import os
+    import re
     import shutil
     import stat
     import subprocess
@@ -134,6 +140,7 @@ def remote_rollout(configure_worker=None):
     import time
     import urllib.error
     import urllib.request
+    import http.client
     from pathlib import Path
 
     release = json.load(sys.stdin)
@@ -156,15 +163,25 @@ def remote_rollout(configure_worker=None):
             raise RuntimeError(f"Server command failed: {Path(args[0]).name} {args[1]}")
         return result.stdout.strip()
 
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
     def request(path, headers=None, *, timeout=5):
         req = urllib.request.Request(base + path, headers=headers or {})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with opener.open(req, timeout=timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             return error.code, b""
-        except OSError:
+        except (OSError, http.client.HTTPException):
             return 0, b""
+
+    def active_units():
+        command("systemctl", "is-active", api)
+        command("systemctl", "is-active", worker)
 
     def wait_health():
         for _ in range(30):
@@ -187,7 +204,8 @@ def remote_rollout(configure_worker=None):
                 raise RuntimeError(f"BookingBot OpenAPI unavailable (status={code})")
             time.sleep(3)
 
-    def check_routes():
+    def check_routes(phase):
+        print("mail_api_check_phase=" + phase, flush=True)
         schema = wait_openapi()
         for path, method in paths.items():
             required = (method,) if isinstance(method, str) else method
@@ -215,6 +233,23 @@ def remote_rollout(configure_worker=None):
                 raise RuntimeError("Authenticated read-only Mail campaign check failed")
             print("mail_owner_read_check=ok", flush=True)
         print("mail_api_health=200 mail_routes=verified studio_key=verified", flush=True)
+
+    def verify_worker():
+        """Require an actual successful request by the running worker, not a loaded file."""
+        for _ in range(20):
+            active_units()
+            invocation = command("systemctl", "show", "-p", "InvocationID", "--value", worker)
+            if not re.fullmatch(r"[a-f0-9]{32}", invocation) or invocation == "0" * 32:
+                raise RuntimeError("Mail worker invocation unavailable")
+            marker = command("journalctl", "--quiet", "--no-pager", "-o", "cat",
+                             "_SYSTEMD_UNIT=" + worker, "_SYSTEMD_INVOCATION_ID=" + invocation,
+                             "MESSAGE=mail_worker_owner_api=verified")
+            if ("mail_worker_owner_api=verified" in marker.splitlines()
+                    and command("systemctl", "show", "-p", "InvocationID", "--value", worker) == invocation):
+                print("mail_worker_owner_api=verified", flush=True)
+                return
+            time.sleep(3)
+        raise RuntimeError("Mail worker owner API verification unavailable")
 
     def put(path, data, old):
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".studio-mail-", delete=False) as handle:
@@ -253,52 +288,59 @@ def remote_rollout(configure_worker=None):
         return todo
 
     def rollout():
-        command("systemctl", "is-active", api, worker)
+        active_units()
         if request("/health")[0] != 200:
             raise RuntimeError("BookingBot is unhealthy before the Mail release")
         todo = files_to_change()
         print("mail_files_to_change=" + str(len(todo)), flush=True)
+        check_routes("before")
         if not release["apply"]:
             print("mail_preflight=ok", flush=True)
             return
-        if not todo:
-            check_routes()
-            if configure_worker is not None:
-                configure_worker(True)
-            print("mail_release_applied=" + release["revision"], flush=True)
-            return
 
-        # The Mail worker now imports the durable planning implementation.
         api_only = {"mail_campaign_review.py"}
-        units = (api,) if all(path.name in api_only for path in todo) else (api, worker)
-        backup = Path(tempfile.mkdtemp(prefix=".studio-mail-backup-", dir=root))
+        units = {api} if todo else set()
+        if any(path.name not in api_only for path in todo):
+            units.add(worker)
+        backup = Path(tempfile.mkdtemp(prefix=".studio-mail-backup-", dir=root)) if todo else None
         for path in todo:
             shutil.copy2(path, backup / path.name)
         changed = []
+        handoff_created = False
+        restart_attempted = False
         try:
             for path, (info, source) in todo.items():
                 changed.append(path)
-                # Remove timestamp-based bytecode, including same-size rapid releases.
                 for cached in (path.parent / "__pycache__").glob(path.stem + ".*.pyc"):
                     cached.unlink()
                 put(path, source, info)
-            command("systemctl", "restart", *units)
-            wait_health()
-            command("systemctl", "is-active", api, worker)
-            check_routes()
+            if configure_worker is not None:
+                handoff_created, handoff_changed = configure_worker("apply")
+                if handoff_changed:
+                    units.add(worker)
+            if units:
+                restart_attempted = True
+                command("systemctl", "restart", *sorted(units))
+                wait_health()
+            active_units()
+            check_routes("after")
             if any(path.read_bytes() != source for path, (_, source) in todo.items()):
                 raise RuntimeError("Mail file verification failed after restart")
             if configure_worker is not None:
-                configure_worker(True)
+                verify_worker()
             print("mail_release_applied=" + release["revision"], flush=True)
         except BaseException:
             for path in changed:
                 for cached in (path.parent / "__pycache__").glob(path.stem + ".*.pyc"):
                     cached.unlink()
                 put(path, (backup / path.name).read_bytes(), todo[path][0])
-            command("systemctl", "restart", *units)
-            wait_health()
-            command("systemctl", "is-active", api, worker)
+            if handoff_created:
+                configure_worker("rollback")
+            if restart_attempted:
+                command("systemctl", "restart", *sorted(units))
+                wait_health()
+            active_units()
+            check_routes("rollback")
             print("mail_release_rolled_back=yes", flush=True)
             raise
 
@@ -306,7 +348,7 @@ def remote_rollout(configure_worker=None):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if configure_worker is not None:
-            configure_worker(False)
+            configure_worker("check")
         rollout()
     finally:
         os.close(lock)
