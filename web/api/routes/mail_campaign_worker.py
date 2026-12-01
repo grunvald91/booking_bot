@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .mail_campaign_analytics import scan_replies
+from .mail_pwa_push import notify_mail_replies
 from .mail_campaign_dispatch import dispatch_one
 from .mail_campaign_research import prepare_one
 from .mail_campaign_store import (
@@ -70,6 +72,18 @@ async def plan_loop() -> None:
             await asyncio.sleep(8)
 
 
+async def check_replies() -> int:
+    # scan_replies counts newly committed correlations only, not the current
+    # inbox size. A later scan will not resend the same reply notification.
+    matched = await asyncio.to_thread(scan_replies)
+    if matched > 0:
+        try:
+            await notify_mail_replies(matched)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Mail reply push failed: %s", type(exc).__name__)
+    return matched
+
+
 async def loop() -> None:
     root = Path(os.getenv("SERVGO_MAIL_DATA_DIR", "/var/lib/servgo-owner-mail"))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -98,7 +112,7 @@ async def loop() -> None:
                 if instant - last_check >= 600:
                     last_check = instant
                     try:
-                        await asyncio.to_thread(scan_replies)
+                        await check_replies()
                     except Exception:
                         pass
                 if not did_work:

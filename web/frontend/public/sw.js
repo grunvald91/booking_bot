@@ -167,7 +167,7 @@ function notificationTarget(raw) {
       return url.search ? fallback : url.href
     }
     const schemas = {
-      '/my': [], '/master': ['date', 'booking_id'],
+      '/my': [], '/mail': [], '/master': ['date', 'booking_id'],
       '/admin/schedule': ['business_id', 'date', 'booking_id'],
       '/admin/prepayments': ['business_id', 'booking_id'],
     }

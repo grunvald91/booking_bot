@@ -309,3 +309,18 @@ test('null payload is safe and prepayment wake-up carries no booking data', asyn
   assert.deepEqual(Object.keys(messages[0]),['type'])
   assert.equal(h.notifications[1][1].requireInteraction,true)
 })
+
+
+test('mail notifications use only the authenticated canonical entry, never mailbox APIs or tickets', async () => {
+  for (const [url, expected] of [
+    ['/mail','/mail'],
+    ['/mail?ticket=secret','/my'],
+    ['/api/owner-mail/workspace/mailbox','/my'],
+    ['/api/owner-mail/claim?ticket=secret','/my'],
+    ['https://mail.servgo.ru/','/my'],
+  ]) {
+    const h=createHarness()
+    await h.dispatch('notificationclick',{notification:{data:{url},close(){}}}).done
+    assert.deepEqual(h.opened,[ORIGIN+expected])
+  }
+})

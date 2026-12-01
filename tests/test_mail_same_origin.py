@@ -791,5 +791,80 @@ class StudioMailSearchCampaignTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(denied.exception.status_code,403)
 
 
+
+class MailReplyPushTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+        from sqlalchemy.pool import StaticPool
+        from database.models import Base, User, PushSubscription
+        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with self.sessions() as db:
+            a = User(telegram_id=101, full_name="Owner")
+            b = User(telegram_id=102, full_name="Other")
+            db.add_all([a,b])
+            await db.flush()
+            self.owner_id, self.other_id = a.id, b.id
+            db.add_all([
+                PushSubscription(user_id=a.id, endpoint="https://push.example/owner", p256dh="a", auth="b", is_active=True),
+                PushSubscription(user_id=a.id, endpoint="https://push.example/disabled", p256dh="a", auth="b", is_active=False),
+                PushSubscription(user_id=b.id, endpoint="https://push.example/other", p256dh="a", auth="b", is_active=True),
+            ])
+            await db.commit()
+
+    async def asyncTearDown(self):
+        await self.engine.dispose()
+
+    async def test_only_live_owner_subscriptions_receive_fixed_private_notice(self):
+        from unittest.mock import AsyncMock
+        from web.api.routes.mail_pwa_push import send_mail_reply_notice
+        with patch.dict(os.environ, {"SERVGO_MAIL_OWNER_USER_ID":str(self.owner_id), "SERVGO_MAIL_OWNER_TELEGRAM_ID":""}), \
+                patch("bot.services.webpush.send_webpush_to_subscriptions", new=AsyncMock(return_value=1)) as send:
+            async with self.sessions() as db:
+                self.assertEqual(await send_mail_reply_notice(db, 3),1)
+                self.assertEqual(await send_mail_reply_notice(db, 0),0)
+            send.assert_awaited_once()
+            subscriptions, payload, _ = send.await_args.args
+            self.assertEqual([s.endpoint for s in subscriptions],["https://push.example/owner"])
+            self.assertEqual(payload["url"],"/mail")
+            self.assertEqual(payload["event_kind"],"mail_replies_detected")
+            self.assertNotIn("booking_id",payload)
+            self.assertNotIn("email",payload)
+            self.assertEqual(send.await_args.kwargs["ttl"],3600)
+
+    async def test_ambiguous_or_missing_owner_never_sends(self):
+        from unittest.mock import AsyncMock
+        from web.api.routes.mail_pwa_push import send_mail_reply_notice
+        with patch("bot.services.webpush.send_webpush_to_subscriptions", new=AsyncMock()) as send:
+            async with self.sessions() as db:
+                for config in [
+                    {"SERVGO_MAIL_OWNER_USER_ID":str(self.owner_id),"SERVGO_MAIL_OWNER_TELEGRAM_ID":"102"},
+                    {"SERVGO_MAIL_OWNER_USER_ID":"","SERVGO_MAIL_OWNER_TELEGRAM_ID":""},
+                    {"SERVGO_MAIL_OWNER_USER_ID":"not-an-id","SERVGO_MAIL_OWNER_TELEGRAM_ID":""},
+                ]:
+                    with patch.dict(os.environ,config):
+                        self.assertEqual(await send_mail_reply_notice(db,1),0)
+            send.assert_not_awaited()
+
+    async def test_worker_uses_new_correlation_count_only_and_notification_failure_isolated(self):
+        from unittest.mock import AsyncMock
+        from web.api.routes import mail_campaign_worker
+        with patch.object(mail_campaign_worker,"scan_replies",side_effect=[2,0,1]), \
+                patch.object(mail_campaign_worker,"notify_mail_replies",new=AsyncMock(side_effect=[1,RuntimeError("test")])) as notify:
+            self.assertEqual(await mail_campaign_worker.check_replies(),2)
+            self.assertEqual(await mail_campaign_worker.check_replies(),0)
+            self.assertEqual(await mail_campaign_worker.check_replies(),1)
+            self.assertEqual([c.args for c in notify.await_args_list],[(2,),(1,)])
+
+    async def test_missing_gateway_or_database_does_not_attempt_delivery(self):
+        from web.api.routes.mail_pwa_push import notify_mail_replies
+        with patch.dict(os.environ,{"SERVGO_MAIL_GATEWAY_ENABLED":"false"}):
+            self.assertEqual(await notify_mail_replies(1),0)
+        with patch.dict(os.environ,{"SERVGO_MAIL_GATEWAY_ENABLED":"true","DATABASE_URL":""}):
+            self.assertEqual(await notify_mail_replies(1),0)
+
+
 if __name__ == "__main__":
     unittest.main()
