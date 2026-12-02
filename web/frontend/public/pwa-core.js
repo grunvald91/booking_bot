@@ -13,7 +13,8 @@
   // Capture early on mobile landing screens and explicit settings routes, before React mounts.
   const entryPath = location.pathname.replace(/\/$/, '') || '/'
   let captureInstallPrompt = ['/account', '/admin/settings'].includes(entryPath) ||
-    (['/', '/admin'].includes(entryPath) && !!window.matchMedia?.('(pointer: coarse)').matches)
+    (['/', '/admin'].includes(entryPath) && !!window.matchMedia?.('(pointer: coarse)').matches) ||
+    !!document.querySelector?.('[data-servgo-pwa-settings]')
   let installed = false
   let updated = false
   let sw = null
@@ -127,7 +128,10 @@
     const check = panel.querySelector('[data-pwa-check]')
     check.disabled = busy || !online || !sw
     const refresh = panel.querySelector('[data-pwa-refresh]')
-    refresh.hidden = !s.updateAvailable
+    // Growth and Mail may deploy server-rendered pages independently of SW.
+    // Always allow an explicit GET refresh, even if the worker has not changed.
+    refresh.hidden = false
+    refresh.textContent = s.updateAvailable ? 'Обновить приложение' : 'Обновить страницу'
     refresh.disabled = busy || !online
     panel.querySelector('[data-pwa-message]').textContent = (!online
       ? 'Нет соединения. Обновление будет доступно после подключения.'
@@ -193,7 +197,7 @@
       refresh.type = 'button'
       refresh.setAttribute('data-pwa-refresh', '')
       refresh.addEventListener('click', () => {
-        if (busy || !updated || navigator.onLine === false) return
+        if (busy || navigator.onLine === false) return
         if (!window.confirm('Завершите запись, диктовку и редактирование. Несохранённые данные могут быть потеряны. Обновить эту страницу?')) return
         // Studio may render a POST response. Navigate with an explicit GET,
         // never replay the previous form submission via location.reload().
@@ -216,6 +220,16 @@
     panel.querySelector('#sg-pwa-title').focus({ preventScroll: true })
     renderPanel()
     return true
+  }
+  // Only bind explicitly rendered settings links. Do not inject a button into
+  // every tab, and keep the real account href as a fallback on legacy origins.
+  function onSettingsLink(event) {
+    if (event.defaultPrevented || event.button !== 0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target?.closest?.('a[data-servgo-pwa-settings]')
+    if (!link || mode() === 'telegram') return
+    enableInstallPrompt()
+    if (openSettings(link)) event.preventDefault()
   }
   // Installation remains browser-native unless an explicit caller opts in.
   // Only react to an actual visual-viewport occlusion with an editable focused.
@@ -251,6 +265,7 @@
   }
   window.ServGoPWA = Object.freeze({ state, install, register, checkForUpdate, enableInstallPrompt, openSettings })
   if (eligible) {
+    document.addEventListener?.('click', onSettingsLink)
     window.addEventListener('beforeinstallprompt', event => {
       // Until an explicit UI opts in, preserve the browser's native offer.
       if (!captureInstallPrompt || mode() !== 'browser') return
