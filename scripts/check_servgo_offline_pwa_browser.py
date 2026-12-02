@@ -149,6 +149,8 @@ def check_admin_voice(p, url):
             errors = []
             uploads = []
             dispatches = []
+            voice_text = 'Запиши на массаж завтра'
+            dispatch_failure = False
             page.on("pageerror", lambda exc: errors.append(str(exc)))
 
             def api(route):
@@ -159,17 +161,20 @@ def check_admin_voice(p, url):
                 elif path == "admin/businesses/1/services":
                     route.fulfill(json=BUSINESS_DETAIL["services"])
                 elif path == "admin/businesses/1/employees":
-                    route.fulfill(json=BUSINESS_DETAIL["employees"])
+                    route.fulfill(json=BUSINESS_DETAIL["employees"] + [{"id": 22, "name": "Алексей", "role": "master", "is_active": True, "service_ids": [11, 12]}])
                 elif path == "admin/bookings" and request.method == "GET":
                     route.fulfill(json=[])
                 elif path == "admin/schedule/voice/capability":
                     route.fulfill(json={"configured": True, "max_duration_ms": 60000})
                 elif path == "admin/schedule/voice/dictate":
                     uploads.append((request.headers, request.post_data_buffer or b""))
-                    route.fulfill(json={"text": "Запиши на массаж завтра", "empty": False})
+                    route.fulfill(json={"text": voice_text, "empty": False})
                 elif path == "admin/schedule/dispatch/messages":
                     body = request.post_data_json
                     dispatches.append(("message", body))
+                    if dispatch_failure:
+                        route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
+                        return
                     route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
                         {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
                          "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
@@ -272,6 +277,25 @@ def check_admin_voice(p, url):
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
                 assert len(uploads) == 1, "Interrupted multi-touch sent audio"
                 print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
+            # Regression: a recognized name, master, time and private number
+            # must reach an editable draft even if dispatcher interpretation fails.
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 000 00 01."
+            dispatch_failure = True
+            hold()
+            page.mouse.up()
+            draft = page.get_by_role("dialog", name="Новая запись")
+            draft.wait_for(timeout=10000)
+            assert draft.locator('input[placeholder="Введите имя"]').input_value() == "Марина"
+            assert draft.locator('input[type="tel"]').input_value() == "+79000000001"
+            assert draft.locator('input[type="time"]').input_value() == "12:00"
+            assert draft.locator("select").nth(1).input_value() == "22"
+            assert draft.locator("select").nth(0).input_value() == ""
+            assert not draft.get_by_role("button", name="Записать", exact=True).is_enabled()
+            assert dispatches[-1][0] == "message" and "…0001" in dispatches[-1][1]["text"]
+            assert "8 900 000 00 01" not in dispatches[-1][1]["text"]
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            draft.get_by_role("button", name="Закрыть", exact=True).click()
+            assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
     finally:
