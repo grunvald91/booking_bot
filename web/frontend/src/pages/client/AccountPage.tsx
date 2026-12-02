@@ -40,7 +40,7 @@ export function AccountPage() {
       <VkAccountLink />
       <NotificationSetup staff={isAdmin || isMaster} />
       <div className="bf-account-actions">
-        {!isAdmin && <PwaSettingsButton className="bf-account-row" />}
+        <PwaSettingsButton className="bf-account-row" />
         <Link to="/workspace/studio-entry" className="bf-account-row"><Sparkles /><span>ServGo Studio</span></Link>
         {isMaster && <Link to="/master" className="bf-account-row"><CalendarDays /><span>Моё расписание мастера</span></Link>}
         {isAdmin && <Link to="/admin" className="bf-account-row"><LayoutDashboard /><span>Кабинет бизнеса</span></Link>}
