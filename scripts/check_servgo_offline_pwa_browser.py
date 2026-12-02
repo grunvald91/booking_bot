@@ -189,6 +189,7 @@ def check_admin_voice(p, url):
             page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
             plus = page.get_by_role("button", name="Записать клиента", exact=True)
             page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            assert page.locator(".sched-dock").evaluate("(el) => {const children=[...el.children].map(c=>c.getBoundingClientRect());return Math.max(...children.map(c=>c.top))-Math.min(...children.map(c=>c.top)) < 12 && el.scrollWidth <= el.clientWidth + 1}")
             plus.click()
             page.get_by_role("dialog", name="Новая запись").wait_for()
             page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
@@ -206,7 +207,8 @@ def check_admin_voice(p, url):
 
             x, y = hold()
             page.mouse.move(x - 45, y, steps=4)
-            assert page.locator('.sched-voice-held-icon').evaluate('(el) => new DOMMatrix(getComputedStyle(el).transform).m41') < -40
+            assert abs(float(page.locator('.sched-glow .vg__knob').evaluate('(el) => parseFloat(el.style.left)')) - (x - 45)) < 3
+            assert page.locator('.sched-glow canvas').evaluate('(el) => el.width >= 240')
             page.mouse.move(x - 100, y, steps=4)
             assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
             page.mouse.up()
