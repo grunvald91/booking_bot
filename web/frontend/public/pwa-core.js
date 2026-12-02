@@ -140,7 +140,7 @@
       panel = node('dialog', 'sg-pwa-panel')
       panel.setAttribute('aria-labelledby', 'sg-pwa-title')
       const head = node('div', 'sg-pwa-head')
-      const title = node('h2', '', 'Приложение ServGo')
+      const title = node('h2', '', 'Установка и обновления')
       title.id = 'sg-pwa-title'
       title.tabIndex = -1
       const close = node('button', 'sg-pwa-close', '×')
@@ -214,34 +214,7 @@
     renderPanel()
     return true
   }
-  function attachServerControls() {
-    if (!eligible || mode() === 'telegram' || !document.querySelectorAll) return
-    const path = location.pathname
-    let selectors = []
-    if (path === '/api/owner-mail/workspace' || path === '/api/owner-mail/workspace/mailbox') {
-      selectors = ['.mail-workspace-links']
-    } else if ((path === '/studio' || path.startsWith('/studio/') || path === '/intelligence') &&
-      !path.toLowerCase().split('/').some(part => ['sso','login','logout','oauth','callback','group-callback','api','assets','files','design-preview'].includes(part))) {
-      // Existing desktop and mobile menus; no new floating overlay.
-      selectors = ['.sidebar-foot', '.m-more-list', '.sidebar-bottom']
-      if (!selectors.some(selector => document.querySelector(selector))) selectors = ['header.topbar', 'header.dp-hello', 'header.sg-mobile-shell-head']
-    }
-    let attached = false
-    for (const selector of selectors) for (const target of document.querySelectorAll(selector)) {
-      if (target.querySelector('[data-servgo-pwa-entry]')) { attached = true; continue }
-      const button = node('button', 'sg-pwa-entry', 'Приложение ServGo')
-      button.type = 'button'
-      button.setAttribute('data-servgo-pwa-entry', '')
-      button.setAttribute('aria-haspopup', 'dialog')
-      button.addEventListener('click', () => openSettings(button))
-      target.append(button)
-      attached = true
-    }
-    if (attached) {
-      ensureStyles()
-      enableInstallPrompt()
-    }
-  }
+  // Installation remains browser-native unless an explicit caller opts in.
   // Only react to an actual visual-viewport occlusion with an editable focused.
   // Native resize already works through CSS; never treat pinch-zoom as a keyboard.
   let viewportFrame = 0
@@ -288,7 +261,6 @@
       publish()
     })
     sw?.addEventListener('controllerchange', onControllerChange)
-    if (document.body) attachServerControls()
     window.visualViewport?.addEventListener('resize', queueViewport)
     window.visualViewport?.addEventListener('scroll', queueViewport)
     window.addEventListener('resize', queueViewport)
@@ -299,7 +271,7 @@
     window.addEventListener('online', renderPanel)
     window.addEventListener('offline', renderPanel)
     if (document.readyState === 'complete') void register()
-    else window.addEventListener('load', () => { attachServerControls(); publish(); void register() }, { once: true })
+    else window.addEventListener('load', () => { publish(); void register() }, { once: true })
   }
   for (const media of [standalone, fullscreen]) {
     if (media.addEventListener) media.addEventListener('change', publish)
