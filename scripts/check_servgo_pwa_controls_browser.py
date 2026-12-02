@@ -81,6 +81,39 @@ def main():
                 assert not errors, errors
                 ctx.close()
                 print(f"PWA_CONTROLS={width}px PASS",flush=True)
+            # Real built React home: early prompt, single inline offer, no modal on arrival,
+            # dismissal survives a full reload; appinstall state hides the offer.
+            ctx = browser.new_context(viewport={"width":390,"height":780}, has_touch=True, is_mobile=True)
+            ctx.add_init_script("""(() => {
+              const target = new EventTarget();
+              target.controller = {};
+              target.register = async () => ({update:async()=>{}});
+              Object.defineProperty(navigator,'serviceWorker',{value:target});
+            })()""")
+            page = ctx.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.wait_for_function("!!window.ServGoPWA")
+            def dispatch_install():
+                page.evaluate("""() => {
+                  const e = new Event('beforeinstallprompt',{cancelable:true});
+                  e.prompt=async()=>{window.prompted=true};
+                  e.userChoice=Promise.resolve({outcome:'dismissed'});
+                  dispatchEvent(e);
+                  if(!e.defaultPrevented)throw Error('early prompt not captured');
+                }""")
+            dispatch_install()
+            offer = page.locator(".sg-pwa-notice")
+            expect(offer).to_be_visible(timeout=15000)
+            expect(page.locator("dialog.sg-pwa-panel")).to_have_count(0)
+            expect(offer.get_by_role("button", name="Установить приложение")).to_be_visible()
+            offer.get_by_role("button", name="Не сейчас").click()
+            expect(offer).to_have_count(0)
+            page.reload()
+            page.wait_for_function("!!window.ServGoPWA")
+            dispatch_install()
+            expect(page.get_by_role("heading", name="Онлайн-запись на услуги")).to_be_visible(timeout=15000)
+            expect(offer).to_have_count(0)
+            ctx.close()
             browser.close()
     finally:
         server.shutdown()

@@ -47,6 +47,7 @@ async function fetchQrBlob(url: string): Promise<string> {
 import { useAdminBusiness } from '../../hooks/useAdminBusiness'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { AdminShell } from '../../components/AdminShell'
+import { PwaSettingsButton } from '../../components/PwaSettingsButton'
 import { NotificationSetup } from '../../components/NotificationSetup'
 import { choosePhrase } from '../../utils/bookingLabels'
 
@@ -529,6 +530,7 @@ export function SettingsPage() {
         title="Настройки"
         headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
       >
+        <PwaSettingsButton className="sg-pwa-entry" />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
           <div className="skeleton" style={{ height: 32, width: 192, borderRadius: 8 }} />
           {[1, 2, 3].map((i) => (
@@ -544,6 +546,7 @@ export function SettingsPage() {
       title="Настройки"
       headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
     >
+      <PwaSettingsButton className="sg-pwa-entry" />
       <section className="ds-card" style={{ padding: 14, marginBottom: 12 }}><h2 className="ds-h3">Вход без Telegram</h2><p>Привяжите подтверждённую почту к своему аккаунту.</p><Link to="/account" className="ds-btn ds-btn--primary">Настроить вход по email</Link></section>
       {/* Success toast */}
       {toast && (

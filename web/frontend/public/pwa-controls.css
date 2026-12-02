@@ -148,3 +148,14 @@ html[data-pwa-mode="installed"] body[data-growth-design="v4"] .shell { min-heigh
 @media(prefers-reduced-motion:reduce) {
   html[data-pwa-mode="installed"] :is(.bf-root,.ds-screen) :is(.bf-screen,.ds-sheet,.bf-sheet) { animation:none!important; transition:none!important; }
 }
+
+/* Inline, dismissible landing-page notice; no overlay on an active form. */
+.sg-pwa-notice { box-sizing:border-box; display:grid; gap:10px; padding:14px; margin-block:8px; border:1px solid var(--s-border,#dce5ef); border-radius:14px; background:var(--s-surface-2,#f4f7fb); color:var(--s-text,#1b2d42); min-width:0; }
+.sg-pwa-notice-copy { display:flex; align-items:flex-start; gap:10px; }
+.sg-pwa-notice-copy > svg { flex:none; margin-top:2px; }
+.sg-pwa-notice-copy p { margin:3px 0 0; font-size:13px; line-height:1.45; color:inherit; }
+.sg-pwa-notice-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+.sg-pwa-notice-actions .sg-pwa-primary { background:#245faf; color:white; }
+.sg-pwa-notice button:disabled { opacity:.6; cursor:default; }
+:is(html[data-theme="dark"],body[data-theme="dark"]) .sg-pwa-notice { background:#172237; color:#f0f5fc; border-color:#34455e; }
+:is(html[data-theme="dark"],body[data-theme="dark"]) .sg-pwa-notice-actions .sg-pwa-primary { background:#245faf; color:white; }

@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ClipboardList, Home, LayoutDashboard, MessageCircle, Ticket, User } from 'lucide-react'
 import { Logo } from '../../components/Logo'
-import { PwaSettingsButton } from '../../components/PwaSettingsButton'
 import './booking-flow.css'
 
 // Общий каркас клиентских экранов ServGo Air (главная, страница бизнеса, запись):
@@ -84,8 +83,6 @@ export function AirFrame({
           )}
           <div className="bf-spacer" />
           {topExtra}
-          {pathname === '/account' && <PwaSettingsButton className="bf-user" iconOnly />}
-          {pathname === '/' && <PwaSettingsButton className="bf-user" iconOnly />}
           {isAdmin && (
             <Link to="/admin" className="bf-top-link"><LayoutDashboard />Кабинет</Link>
           )}

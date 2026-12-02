@@ -8,6 +8,7 @@ import { TelegramAccountLink } from '../../components/TelegramAccountLink'
 import { ClientShell } from '../../components/ClientShell'
 import { YandexAccountLink } from '../../components/YandexAccountLink'
 import { VkAccountLink } from '../../components/VkAccountLink'
+import { PwaSettingsButton } from '../../components/PwaSettingsButton'
 import { NotificationSetup } from '../../components/NotificationSetup'
 
 export function AccountPage() {
@@ -39,6 +40,7 @@ export function AccountPage() {
       <VkAccountLink />
       <NotificationSetup staff={isAdmin || isMaster} />
       <div className="bf-account-actions">
+        <PwaSettingsButton className="bf-account-row" />
         <Link to="/workspace/studio-entry" className="bf-account-row"><Sparkles /><span>ServGo Studio</span></Link>
         {isMaster && <Link to="/master" className="bf-account-row"><CalendarDays /><span>Моё расписание мастера</span></Link>}
         {isAdmin && <Link to="/admin" className="bf-account-row"><LayoutDashboard /><span>Кабинет бизнеса</span></Link>}
