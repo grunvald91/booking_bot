@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Briefcase, ChevronRight, Bell } from 'lucide-react'
 import { api, type Business } from '../../api/client'
+import { PwaNotice } from '../../components/PwaSettingsButton'
 import { NotificationSetup } from '../../components/NotificationSetup'
 import { AirFrame } from './AirFrame'
 import { parsePhotoList, photoThumbSrc } from './airPhotos'
@@ -62,6 +63,7 @@ export function HomePage() {
         <div className="bf-inner bf-page">
           <h1 className="bf-h2">Онлайн-запись<br /><span className="bf-accent">на услуги</span></h1>
           <p className="bf-intro">Выберите место и запишитесь на удобное время — без звонков.</p>
+          <PwaNotice />
 
           <div className="bf-kicker">{loading ? 'Загружаем…' : !loadFailed && businesses.length > 0 ? `Места для записи · ${businesses.length}` : 'Места для записи'}</div>
 
