@@ -8,6 +8,7 @@ import {
   MoreHorizontal, BarChart3, Repeat, Bot, Mail, Sparkles, X, ChevronRight, PlusCircle, ContactRound,
 } from 'lucide-react'
 import { CreateBusinessSheet } from './CreateBusinessSheet'
+import { PwaNotice } from './PwaSettingsButton'
 import { useTheme } from '../hooks/useTheme'
 
 // Нижняя панель: пять пунктов, которые нужны каждый день. Всё остальное —
@@ -52,6 +53,7 @@ export function AdminShell({
 }) {
   const [theme, toggleTheme] = useTheme()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   // Platform Mail belongs to the platform owner, not to tenant owners.
   // Check on the server; never infer authorization from localStorage.userRole.
   const [mailAllowed, setMailAllowed] = useState(false)
@@ -97,7 +99,7 @@ export function AdminShell({
 
       <div className="ds-shell-content" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '0 16px 16px' }}>
         {/* Мобильная раскладка «информация сверху — управление снизу» (см. .ds-page) */}
-        <div className={`ds-page${pageClassName ? ` ${pageClassName}` : ''}`}>{children}</div>
+        <div className={`ds-page${pageClassName ? ` ${pageClassName}` : ''}`}>{pathname === '/admin' && <PwaNotice />}{children}</div>
       </div>
 
       <AdminBottomNav theme={theme} toggleTheme={toggleTheme} onLogout={handleLogout} mailAllowed={mailAllowed} />
