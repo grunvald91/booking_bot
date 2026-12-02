@@ -62,7 +62,7 @@ export function PwaNotice() {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   const eligible = !!state?.eligible && state.mode !== 'telegram'
   useEffect(() => {
-    if (eligible && mobile) core()?.enableInstallPrompt()
+    if (eligible && mobile && !installSnoozed()) core()?.enableInstallPrompt()
   }, [eligible, mobile])
   useEffect(() => {
     const sync = () => redraw(n => n + 1)
