@@ -104,3 +104,12 @@ test('mobile landing and explicit settings capture early, other routes retain na
   h.events.get('beforeinstallprompt')({ preventDefault() { throw Error('native prompt suppressed') } })
   assert.equal(h.api.state().canInstall, false)
 })
+
+test('mobile install capture is not enabled for Telegram, framed or installed contexts', () => {
+  for (const opts of [{mobile:true, telegram:true}, {mobile:true, standalone:true}]) {
+    const h = harness(opts)
+    h.events.get('beforeinstallprompt')({ preventDefault() { throw Error('unexpected capture') } })
+    assert.equal(h.api.state().canInstall, false)
+  }
+  assert.equal(harness({mobile:true, framed:true}).events.has('beforeinstallprompt'), false)
+})
