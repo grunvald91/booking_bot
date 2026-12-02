@@ -380,3 +380,94 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
 .sched-voice-overlay.is-held, .sched-voice-overlay.is-held .sched-voice-sheet { transition: none; transform: none; }
 .sched-transcript-details { margin: 10px 0; }
 .sched-transcript-details summary { display: list-item; min-height: 44px; padding: 12px 0; color: var(--s-text-2); cursor: pointer; }
+
+/* VoiceGlow. Same 300px lower gradient and 44-bar positions as the supplied reference.
+   Decorative, portalled to body so Android does not clip it to the hero. */
+.sched-screen .sched-glow.vg{
+  position:fixed;left:0;right:0;top:auto;bottom:0;height:300px;z-index:90;
+  pointer-events:none;overflow:hidden;visibility:hidden;opacity:0;
+  color:#fff;background:transparent;transform:none;
+  transition:opacity .24s ease-out,visibility 0s linear .24s;
+}
+.sched-screen .sched-glow.vg::before,
+.sched-screen .sched-glow.vg::after{content:none;animation:none}
+.sched-screen .sched-glow.vg.is-active{
+  opacity:1;visibility:visible;transform:none;
+  transition:opacity .24s ease-out,visibility 0s;
+}
+.sched-screen .sched-glow.vg.is-exiting{
+  opacity:0;visibility:visible;transform:none;
+  transition:opacity .16s ease-out,visibility 0s linear .16s;
+}
+.sched-screen .sched-glow__glow{
+  position:absolute;inset:0;transform-origin:50% 100%;
+  background:radial-gradient(ellipse 100% 100% at 50% 100%,
+    rgb(24 109 241) 0%,rgb(40 108 208) 25%,rgb(45 102 192 / .95) 50%,
+    rgb(28 76 150 / .85) 67%,rgb(20 50 100 / .35) 83%,
+    rgb(15 31 53 / 0) 100%);
+  animation:sched-vg-breathe 4.6s ease-in-out infinite alternate;
+  transition:opacity .35s ease;
+}
+.sched-screen .sched-glow.rec .vg__glow{opacity:.68}
+@keyframes sched-vg-breathe{
+  from{transform:scale(1,.985);opacity:.96}
+  to{transform:scale(1.03,1.03);opacity:1}
+}
+.sched-screen .sched-glow__label{
+  position:absolute;left:12px;right:12px;bottom:146px;text-align:center;
+  font-size:14px;line-height:1.5;font-weight:400;color:#fff;opacity:.92;
+  text-shadow:0 0 12px rgb(0 20 80 / .35);
+}
+.sched-screen .sched-glow__bars{
+  position:absolute;left:50%;bottom:51px;width:240px;height:80px;
+  margin-left:-120px;max-width:none;pointer-events:none;
+}
+.sched-screen .sched-glow__knob{
+  position:absolute;bottom:62px;left:50%;width:18px;height:18px;
+  margin-left:-9px;border-radius:50%;background:rgb(190 208 250 / .9);
+  transition:opacity .2s ease;
+}
+.sched-screen .sched-glow.rec .vg__knob{opacity:0!important}
+@media(prefers-reduced-motion:reduce){
+  .sched-screen .sched-glow__glow{animation:none}
+  .sched-screen .sched-glow.vg,
+  .sched-screen .sched-glow__knob{transition-duration:0.01ms!important}
+}
+
+
+/* Studio VoiceGlow replaces the modal during microphone capture and recognition. */
+.sched-voice-overlay.is-transient { background: transparent; align-items: flex-end; padding: 0; transition: none; }
+.sched-voice-overlay.is-transient .sched-voice-sheet { position: relative; z-index: 91; min-height: 300px; height: 300px; max-width: none; padding: 18px max(16px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); background: transparent; box-shadow: none; color: white; border-radius: 0; display: flex; flex-direction: column; justify-content: space-between; transform: none; transition: none; pointer-events: none; }
+.sched-voice-overlay.is-transient .sched-voice-heading { justify-content: center; gap: 12px; }
+.sched-voice-overlay.is-transient .sched-voice-heading strong::before { display: none; }
+.sched-voice-overlay.is-transient :is(.sched-voice-heading > span,.sched-voice-actions > span:first-child,.ds-icon-btn,.sched-voice-sheet p) { color: white; }
+.sched-voice-overlay.is-transient .sched-voice-actions { margin: 0 auto; width: min(100%, 380px); }
+.sched-voice-overlay.is-transient .sched-voice-actions button, .sched-voice-overlay.is-transient .sched-voice-heading button { pointer-events: auto; }
+.sched-voice-overlay.is-transient .sched-voice-actions > button { background: rgb(20 49 108 / .7); color: white; min-height: 40px; }
+.sched-voice-overlay:not(.is-transient) .sched-voice-sheet { min-height: 0; padding: 12px max(16px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); border-radius: 20px 20px 0 0; }
+.sched-voice-overlay:not(.is-transient) .sched-voice-sheet::before { content: ''; display: block; width: 32px; height: 4px; border-radius: 8px; background: var(--s-grid); margin: 0 auto 6px; }
+.sched-voice-sheet p { margin: 8px 0; }
+.sched-voice-actions { margin-top: 10px; }
+.sched-dispatch-head { margin: 8px 0; }
+.sched-dispatch-field { min-height: 48px; padding: 8px 12px; }
+.sched-dispatch-field strong { font-size: 14px; }
+.sched-dispatch-confirm { margin-top: 10px; gap: 6px; }
+.sched-transcript-details { margin: 4px 0; }
+.sched-transcript-details summary { padding: 7px 0; min-height: 36px; font-size: 12px; }
+.sched-dispatch-followup { margin: 8px 0 4px; gap: 6px; }
+@media (min-width: 820px) { .sched-voice-overlay:not(.is-transient) .sched-voice-sheet { border-radius: 20px; } }
+/* Keep navigation, period and both icon buttons in one line. */
+@media (max-width: 819px) {
+  .sched-page { padding-inline: 8px; }
+  .sched-dock { flex-wrap: nowrap; gap: 2px; }
+  .sched-stepper { flex: 1 1 0; min-width: 0; gap: 0; }
+  .sched-stepper button { min-width: 28px; padding-inline: 0; }
+  .sched-stepper .label { flex: 1 1 0; min-width: 0; font-size: 12px; display: block; }
+  .sched-dock .ds-seg { flex: 0 0 auto; }
+  .sched-dock .ds-seg button { min-width: 42px; padding-inline: 6px; font-size: 12px; }
+  .sched-dock .sched-mini { width: 40px; min-width: 40px; }
+}
+@media (max-width: 350px) {
+  .sched-dock .sched-mini { width: 36px; min-width: 36px; }
+  .sched-dock .ds-seg button { min-width: 38px; padding-inline: 4px; }
+}
