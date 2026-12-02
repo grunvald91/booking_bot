@@ -11,7 +11,7 @@ function isConfirmation(block: ScheduleDispatchBlock): block is Confirm {
 
 // Render the existing dispatcher block contract in BookingBot's React layout.
 // No client-side slot matching, booking executor or model-generated HTML.
-export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh, onLock }: {
+export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh, onLock, onDraft }: {
   businessId: number
   date: string | null
   employeeId: number | null
@@ -21,6 +21,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   onVoice: () => void
   onRefresh: () => void
   onLock: (locked: boolean) => void
+  onDraft: (transcript: string) => boolean
 }) {
   const sessionId = useRef<string | null>(null)
   if (sessionId.current === null) sessionId.current = crypto.randomUUID()
@@ -54,6 +55,11 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       // authoritative reply. Do not revive older pending cards.
       const last = replies[replies.length - 1]
       const prev = replies[replies.length - 2]
+      // No write has been requested yet. When interpretation fails or needs a
+      // private new-contact form, preserve an explicit initial voice command.
+      const failed = last?.blocks.some(b => b.type === 'text' && b.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера'))
+      const newContact = last?.blocks.some(b => b.type === 'new_booking_contact')
+      if (operation === 'messages' && values.mode === 'voice' && !messages.length && (failed || newContact || !replies.length) && onDraft(String(values.text ?? ''))) return
       setMessages(operation === 'state' ? [prev, last].filter((m): m is ScheduleDispatchMessage => !!m) : replies)
       if (operation === 'confirm' || recover) {
         // A state read is not proof of an executed booking. Keep approval disabled
@@ -66,9 +72,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (!replies.length) setError('Диспетчер не вернул ответ. Уточните команду.')
     } catch {
       if (controller.signal.aborted) return
+      if (operation === 'messages' && values.mode === 'voice' && !messages.length && onDraft(String(values.text ?? ''))) return
       setError(operation === 'confirm' || recover
         ? 'Результат не подтверждён. Не повторяйте запись, сначала проверьте состояние и расписание.'
-        : 'Не удалось получить ответ диспетчера. Попробуйте уточнить команду.')
+        : 'Не получилось подготовить запись. Повторите команду или заполните карточку.')
       if (operation === 'confirm' || recover) {
         setUncertain(true)
         onLock(false)
@@ -128,7 +135,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     {uncertain && <button className="ds-btn ds-btn--ghost" disabled={busy}
       onClick={() => void send('state', {}, true)}>Проверить состояние записи</button>}
     {blocks.filter(b => b.type === 'text').map((block, index) =>
-      <p key={index}>{block.type === 'text' ? block.text : ''}</p>)}
+      <p key={index}>{block.type === 'text' ? (block.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера') ? 'Не получилось подготовить запись. Попробуйте ещё раз.' : block.text) : ''}</p>)}
     {currentCard && <div className="sched-dispatch-card" aria-label="Карточка записи">
       <div className="sched-dispatch-head">
         <h3>{currentCard.confirm_label === 'Записать клиента' ? 'Новая запись' : currentCard.title}</h3>
@@ -170,7 +177,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         <thead><tr>{block.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead>
         <tbody>{block.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
       </table></div>
-      if (block.type === 'new_booking_contact') return <p key={index}>Для нового клиента используйте штатную ручную форму записи. Телефон не передаётся в чат.</p>
+      if (block.type === 'new_booking_contact') return <p key={index}>Новый клиент. Заполните карточку записи.</p>
       return null
     })}
     {currentCard?.state === 'confirmed' && messages.length > 1 && messages[messages.length - 2].blocks
