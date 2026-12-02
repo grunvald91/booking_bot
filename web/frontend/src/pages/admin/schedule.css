@@ -399,7 +399,7 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
   opacity:0;visibility:visible;transform:none;
   transition:opacity .16s ease-out,visibility 0s linear .16s;
 }
-.sched-screen .sched-glow__glow{
+.sched-screen .sched-glow .vg__glow{
   position:absolute;inset:0;transform-origin:50% 100%;
   background:radial-gradient(ellipse 100% 100% at 50% 100%,
     rgb(24 109 241) 0%,rgb(40 108 208) 25%,rgb(45 102 192 / .95) 50%,
@@ -413,25 +413,25 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
   from{transform:scale(1,.985);opacity:.96}
   to{transform:scale(1.03,1.03);opacity:1}
 }
-.sched-screen .sched-glow__label{
+.sched-screen .sched-glow .vg__label{
   position:absolute;left:12px;right:12px;bottom:146px;text-align:center;
   font-size:14px;line-height:1.5;font-weight:400;color:#fff;opacity:.92;
   text-shadow:0 0 12px rgb(0 20 80 / .35);
 }
-.sched-screen .sched-glow__bars{
+.sched-screen .sched-glow .vg__bars{
   position:absolute;left:50%;bottom:51px;width:240px;height:80px;
   margin-left:-120px;max-width:none;pointer-events:none;
 }
-.sched-screen .sched-glow__knob{
+.sched-screen .sched-glow .vg__knob{
   position:absolute;bottom:62px;left:50%;width:18px;height:18px;
   margin-left:-9px;border-radius:50%;background:rgb(190 208 250 / .9);
   transition:opacity .2s ease;
 }
 .sched-screen .sched-glow.rec .vg__knob{opacity:0!important}
 @media(prefers-reduced-motion:reduce){
-  .sched-screen .sched-glow__glow{animation:none}
+  .sched-screen .sched-glow .vg__glow{animation:none}
   .sched-screen .sched-glow.vg,
-  .sched-screen .sched-glow__knob{transition-duration:0.01ms!important}
+  .sched-screen .sched-glow .vg__knob{transition-duration:0.01ms!important}
 }
 
 
@@ -471,3 +471,10 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
   .sched-dock .sched-mini { width: 36px; min-width: 36px; }
   .sched-dock .ds-seg button { min-width: 38px; padding-inline: 4px; }
 }
+
+/* One compact follow-up row; the input appears only when it is needed. */
+.sched-dispatch-followup { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.sched-dispatch-followup label { grid-column: 1 / -1; }
+.sched-dispatch-followup button { min-height: 44px; }
+.sched-voice-draft-hint { margin: 0 0 8px; color: var(--s-muted); font-size: 12px; }
+@media (min-width: 360px) and (max-width: 819px) { .sched-dock .sched-mini { width: 44px; min-width: 44px; } }
