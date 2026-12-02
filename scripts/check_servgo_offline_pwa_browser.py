@@ -214,6 +214,7 @@ def check_admin_voice(p, url):
             page.mouse.move(x - 45, y, steps=4)
             assert abs(float(page.locator('.sched-glow .vg__knob').evaluate('(el) => parseFloat(el.style.left)')) - (x - 45)) < 3
             assert page.locator('.sched-glow canvas').evaluate('(el) => el.width >= 240')
+            assert page.locator('.sched-glow .vg__glow').evaluate('(el) => getComputedStyle(el).backgroundImage.startsWith("radial-gradient")')
             page.mouse.move(x - 100, y, steps=4)
             assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
             page.mouse.up()
