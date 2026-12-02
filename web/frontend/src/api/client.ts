@@ -750,7 +750,7 @@ export type ScheduleDispatchBlock =
   | { type: 'confirm'; confirmation_id: string; revision: number; title: string; details: string[];
       confirm_label: string; state: 'pending' | 'confirmed' | 'declined'; paid: boolean }
   | { type: 'new_booking_contact' }
-export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; blocks: ScheduleDispatchBlock[] }
+export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; intent?: string | null; blocks: ScheduleDispatchBlock[] }
 export type ScheduleDispatchResponse = { messages: ScheduleDispatchMessage[]; replayed?: boolean }
 export type ScheduleDispatchSurface = { session_id: string; selected_date: string | null; employee_id: number | null }
 
