@@ -10,7 +10,10 @@
   let installEvent = null
   let registration = null
   let registrationPromise = null
-  let captureInstallPrompt = false
+  // Capture early on mobile landing screens and explicit settings routes, before React mounts.
+  const entryPath = location.pathname.replace(/\/$/, '') || '/'
+  let captureInstallPrompt = ['/account', '/admin/settings'].includes(entryPath) ||
+    (['/', '/admin'].includes(entryPath) && !!window.matchMedia?.('(pointer: coarse)').matches)
   let installed = false
   let updated = false
   let sw = null
@@ -126,11 +129,11 @@
     const refresh = panel.querySelector('[data-pwa-refresh]')
     refresh.hidden = !s.updateAvailable
     refresh.disabled = busy || !online
-    panel.querySelector('[data-pwa-message]').textContent = notice || (!online
+    panel.querySelector('[data-pwa-message]').textContent = (!online
       ? 'Нет соединения. Обновление будет доступно после подключения.'
       : s.updateAvailable
         ? 'Новая версия готова. Завершите текущую работу перед обновлением.'
-        : '')
+        : notice)
   }
   function openSettings(trigger) {
     if (!eligible || mode() === 'telegram' || !document.body || !document.createElement) return false
