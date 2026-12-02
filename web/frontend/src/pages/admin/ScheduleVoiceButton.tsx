@@ -41,14 +41,13 @@ function discard(capture: Capture) {
 
 // The parent keys this component by the selected company/date/master and
 // connectivity. No recording or late result can survive a context switch.
-export function ScheduleVoiceButton({ businessId, date, employeeId, online, onManual, onRefresh, onDraft }: {
+export function ScheduleVoiceButton({ businessId, date, employeeId, online, onManual, onRefresh }: {
   businessId: number
   date: string | null
   employeeId: number | null
   online: boolean
   onManual: () => void
   onRefresh: () => void
-  onDraft: (transcript: string) => boolean
 }) {
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
@@ -366,16 +365,13 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
           <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={3} maxLength={8000} />
         </details>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
-          transcript={text} epoch={epoch} visible={phase === 'result'} onDraft={transcript => {
-            if (!locked.current && onDraft(transcript)) { cancel(); return true }
-            return false
-          }} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
+          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
         {phase === 'error' && <p role="alert">{text}</p>}
         <div className="sched-voice-actions">
           {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span aria-hidden="true" /></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { const draft = phase === 'result' && onDraft(text); cancel(); if (!draft) onManual() } }}>Записать вручную</button>}
+              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
               {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>}
             </>}
         </div>
