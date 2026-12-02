@@ -11,7 +11,7 @@ HTML = """<!doctype html><html lang="ru" data-theme="dark"><head>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <script defer src="/pwa-core.js"></script></head><body>
 <nav class="mail-workspace-links"></nav><div class="sidebar-foot"></div>
-<div class="m-more-list"></div><input id="unsaved" value="draft">
+<div class="m-more-list"></div><input id="unsaved" value="draft"><button id="explicit-settings">Настройки</button>
 </body></html>"""
 
 
@@ -37,13 +37,23 @@ def main():
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(f"http://127.0.0.1:{server.server_port}"+path)
                 assert page.evaluate("document.characterSet") == "UTF-8"
-                entry = page.locator("[data-servgo-pwa-entry]").first
-                expect(entry).to_be_visible()
+                expect(page.locator("[data-servgo-pwa-entry]")).to_have_count(0)
+                expect(page.get_by_text("Приложение ServGo", exact=True)).to_have_count(0)
                 expect(page.locator("dialog.sg-pwa-panel")).to_have_count(0)
+                # The public API remains available for an explicit settings caller,
+                # but the shared script never inserts menu controls or captures install.
+                page.evaluate("""() => {
+                  const native = new Event('beforeinstallprompt',{cancelable:true});
+                  dispatchEvent(native);
+                  if(native.defaultPrevented)throw Error('native prompt suppressed');
+                  const button=document.getElementById('explicit-settings');
+                  button.addEventListener('click',()=>{ServGoPWA.enableInstallPrompt();ServGoPWA.openSettings(button)});
+                }""")
+                entry = page.locator("#explicit-settings")
                 entry.click()
                 dialog = page.locator("dialog.sg-pwa-panel")
                 expect(dialog).to_be_visible()
-                expect(dialog.locator("#sg-pwa-title")).to_have_text("Приложение ServGo")
+                expect(dialog.locator("#sg-pwa-title")).to_have_text("Установка и обновления")
                 expect(dialog.locator("[data-pwa-summary]")).to_have_text("ServGo в браузере")
                 expect(dialog.locator("[data-pwa-instructions]")).to_be_visible()
                 assert dialog.bounding_box()["width"] <= width
