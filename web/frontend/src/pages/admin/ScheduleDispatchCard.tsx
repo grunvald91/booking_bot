@@ -5,6 +5,11 @@ import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type Schedu
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
 
+// Keep the full contact number in the private booking form, not in model history.
+function maskPhone(text: string) {
+  return text.replace(/(?<!\d)(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9}(?!\d)/g, phone => '…' + phone.replace(/\D/g, '').slice(-4))
+}
+
 function isConfirmation(block: ScheduleDispatchBlock): block is Confirm {
   return block.type === 'confirm'
 }
@@ -47,7 +52,8 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     setError('')
     if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); onLock(true); setUncertain(true) }
     try {
-      const result = await api.adminScheduleDispatch(businessId, operation, surface, values, controller.signal)
+      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text) } : values
+      const result = await api.adminScheduleDispatch(businessId, operation, surface, payload, controller.signal)
       if (controller.signal.aborted) return
       if (!Array.isArray(result.messages)) throw new Error('Invalid dispatcher response')
       const replies = result.messages.filter(m => m.role === 'assistant' && Array.isArray(m.blocks))
@@ -57,7 +63,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const prev = replies[replies.length - 2]
       // No write has been requested yet. When interpretation fails or needs a
       // private new-contact form, preserve an explicit initial voice command.
-      const failed = last?.blocks.some(b => b.type === 'text' && b.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера'))
+      const failed = last?.intent === 'failed' || last?.blocks.some(b => b.type === 'text' && b.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера'))
       const newContact = last?.blocks.some(b => b.type === 'new_booking_contact')
       if (operation === 'messages' && values.mode === 'voice' && !messages.length && (failed || newContact || !replies.length) && onDraft(String(values.text ?? ''))) return
       setMessages(operation === 'state' ? [prev, last].filter((m): m is ScheduleDispatchMessage => !!m) : replies)
@@ -134,6 +140,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     {error && <p role="alert">{error}</p>}
     {uncertain && <button className="ds-btn ds-btn--ghost" disabled={busy}
       onClick={() => void send('state', {}, true)}>Проверить состояние записи</button>}
+    {latest?.intent === 'failed' && !busy && !uncertain && <button type="button" className="ds-btn ds-btn--ghost" onClick={() => sendText(transcript)}>Повторить команду</button>}
     {blocks.filter(b => b.type === 'text').map((block, index) =>
       <p key={index}>{block.type === 'text' ? (block.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера') ? 'Не получилось подготовить запись. Попробуйте ещё раз.' : block.text) : ''}</p>)}
     {currentCard && <div className="sched-dispatch-card" aria-label="Карточка записи">
