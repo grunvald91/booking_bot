@@ -29,6 +29,7 @@ import { watchOfflineAccess } from '../../utils/offlineStore'
 import { AdminBottomNav } from '../../components/AdminShell'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { ScheduleVoiceButton } from './ScheduleVoiceButton'
+import { parseVoiceBookingDraft, type VoiceBookingDraft } from './voiceBookingDraft'
 import { readPushView, dateOffset } from '../../utils/pushView'
 import './schedule.css'
 
@@ -410,7 +411,7 @@ function RescheduleSheet({ booking, employees, onClose, onSubmit, submitting, er
 
 // ── Новая запись (повтор по неделям) ──
 function ManualBookingSheet({
-  businessId, services, employees, selectedDate, selectedTime, selectedEmployeeId, onClose, onCreated,
+  businessId, services, employees, selectedDate, selectedTime, selectedEmployeeId, voiceDraft, onClose, onCreated,
 }: {
   businessId: number
   services: Service[]
@@ -418,6 +419,7 @@ function ManualBookingSheet({
   selectedDate: Date
   selectedTime?: string
   selectedEmployeeId?: number | null
+  voiceDraft?: VoiceBookingDraft
   onClose: () => void
   onCreated: (toastMessage?: string) => void
 }) {
@@ -425,8 +427,8 @@ function ManualBookingSheet({
   const [employeeId, setEmployeeId] = useState<number | null>(selectedEmployeeId ?? null)
   const [date, setDate] = useState(formatDateISO(selectedDate))
   const [time, setTime] = useState(selectedTime || '10:00')
-  const [clientName, setClientName] = useState('')
-  const [clientPhone, setClientPhone] = useState('')
+  const [clientName, setClientName] = useState(voiceDraft?.clientName ?? '')
+  const [clientPhone, setClientPhone] = useState(voiceDraft?.clientPhone ?? '')
   const [notes, setNotes] = useState('')
   const [repeatEnabled, setRepeatEnabled] = useState(false)
   const [repeatWeeks, setRepeatWeeks] = useState(4)
@@ -461,6 +463,7 @@ function ManualBookingSheet({
 
   return (
     <Sheet title="Новая запись" sub={dateLabel} onClose={onClose}>
+      {voiceDraft && <p className="sched-voice-draft-hint">Проверьте данные и выберите услугу.</p>}
       <div className="sched-entry-fields">
       <div className="ds-field">
         <label>Услуга</label>
@@ -564,7 +567,7 @@ export function SchedulePage() {
   const [rescheduleSubmitting, setRescheduleSubmitting] = useState(false)
   const [rescheduleError, setRescheduleError] = useState('')
   const [updating, setUpdating] = useState(false)
-  const [manual, setManual] = useState<null | { date: Date; time?: string; employeeId?: number | null }>(null)
+  const [manual, setManual] = useState<null | { date: Date; time?: string; employeeId?: number | null; voiceDraft?: VoiceBookingDraft }>(null)
   const [services, setServices] = useState<Service[]>([])
   const [allEmployees, setAllEmployees] = useState<Employee[]>([])
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | null>(null)
@@ -1354,7 +1357,12 @@ export function SchedulePage() {
             <ScheduleVoiceButton
               key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
               businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
-              employeeId={selectedEmployeeId} online={online} onRefresh={() => { void fetchBookings() }} onManual={() => {
+              employeeId={selectedEmployeeId} online={online} onRefresh={() => { void fetchBookings() }} onDraft={transcript => {
+                const draft = parseVoiceBookingDraft(transcript, employees)
+                if (!draft) return false
+                setManual({ date: dateFromISO(draft.date), time: draft.time, employeeId: draft.employeeId, voiceDraft: draft })
+                return true
+              }} onManual={() => {
                 const date = viewMode === 'week' ? new Date() : dayDate
                 const isToday = formatDateISO(date) === todayISO
                 const rounded = Math.ceil(nowMin / 5) * 5
@@ -1469,6 +1477,7 @@ export function SchedulePage() {
           selectedDate={manual.date}
           selectedTime={manual.time}
           selectedEmployeeId={manual.employeeId}
+          voiceDraft={manual.voiceDraft}
           onClose={() => setManual(null)}
           onCreated={(message) => {
             setManual(null)
