@@ -34,6 +34,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [followup, setFollowup] = useState('')
+  const [showFollowup, setShowFollowup] = useState(false)
   const followupInput = useRef<HTMLInputElement>(null)
   const [sentTranscript, setSentTranscript] = useState('')
   const blockedConfirm = useRef<string | null>(null)
@@ -75,6 +76,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         onRefresh()
       }
       setFollowup('')
+      setShowFollowup(false)
       if (!replies.length) setError('Диспетчер не вернул ответ. Уточните команду.')
     } catch {
       if (controller.signal.aborted) return
@@ -128,7 +130,8 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const edit = (field: string) => {
     setFollowup(field.includes('Дата') || field.includes('время') ? 'Измени дату и время на ' :
       field.includes('слугу') ? 'Измени услугу на ' : 'Измени мастера на ')
-    followupInput.current?.focus()
+    setShowFollowup(true)
+    requestAnimationFrame(() => followupInput.current?.focus())
   }
   const confirm = (accept: boolean) => {
     if (!currentCard || !pending || busy) return
@@ -191,12 +194,13 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       .filter(b => b.type === 'chips').map((block, index) => block.type === 'chips' && <div className="sched-dispatch-chips" key={index}>
         {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain} onClick={() => sendChip(chip)}>{chip.label}</button>)}
       </div>)}
-    <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
+    {pending && !showFollowup && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setShowFollowup(true); requestAnimationFrame(() => followupInput.current?.focus()) }}>Уточнить текстом</button>}
+    {(!pending || showFollowup) && <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
       <label htmlFor="schedule-dispatch-followup">Уточнить или изменить</label>
       <input ref={followupInput} id="schedule-dispatch-followup" className="ds-input" value={followup} maxLength={8000}
         disabled={busy || uncertain} onChange={event => setFollowup(event.target.value)} />
       <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || !followup.trim()}>Отправить</button>
-    </form>
+    </form>}
     {transcript.trim() !== sentTranscript && transcript.trim() && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain}
       onClick={() => { setSentTranscript(transcript.trim()); sendText(transcript) }}>Отправить исправленный текст</button>}
   </div>
