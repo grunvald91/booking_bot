@@ -99,7 +99,8 @@ export function AdminShell({
 
       <div className="ds-shell-content" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '0 16px 16px' }}>
         {/* Мобильная раскладка «информация сверху — управление снизу» (см. .ds-page) */}
-        <div className={`ds-page${pageClassName ? ` ${pageClassName}` : ''}`}>{pathname === '/admin' && <PwaNotice />}{children}</div>
+        {pathname === '/admin' && <PwaNotice />}
+        <div className={`ds-page${pageClassName ? ` ${pageClassName}` : ''}`}>{children}</div>
       </div>
 
       <AdminBottomNav theme={theme} toggleTheme={toggleTheme} onLogout={handleLogout} mailAllowed={mailAllowed} />
