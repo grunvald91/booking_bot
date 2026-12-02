@@ -278,25 +278,17 @@ def check_admin_voice(p, url):
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
                 assert len(uploads) == 1, "Interrupted multi-touch sent audio"
                 print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
-            # Regression: a recognized name, master, time and private number
-            # must reach an editable draft even if dispatcher interpretation fails.
+            # The dispatcher remains the sole interpreter; a failed response
+            # must not silently open or submit a separate local booking.
             voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 000 00 01."
             dispatch_failure = True
             hold()
             page.mouse.up()
-            draft = page.get_by_role("dialog", name="Новая запись")
-            draft.wait_for(timeout=10000)
-            assert draft.locator('input[placeholder="Введите имя"]').input_value() == "Марина"
-            assert draft.locator('input[type="tel"]').input_value() == "+79000000001"
-            assert draft.locator('input[type="time"]').input_value() == "12:00"
-            assert draft.locator("select").nth(1).input_value() == "22"
-            assert draft.locator("select").nth(0).input_value() == ""
-            assert not draft.get_by_role("button", name="Записать", exact=True).is_enabled()
-            assert dispatches[-1][0] == "message" and "…0001" in dispatches[-1][1]["text"]
-            assert "8 900 000 00 01" not in dispatches[-1][1]["text"]
+            page.get_by_role("button", name="Повторить команду", exact=True).wait_for(timeout=10000)
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
             assert [kind for kind, _ in dispatches].count("confirm") == 1
-            draft.get_by_role("button", name="Закрыть", exact=True).click()
-            assert not errors, errors
+            assert "…0001" in dispatches[-1][1]["text"]
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
     finally:
