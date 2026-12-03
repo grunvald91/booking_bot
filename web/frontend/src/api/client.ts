@@ -750,6 +750,7 @@ export type ScheduleDispatchBlock =
   | { type: 'confirm'; confirmation_id: string; revision: number; title: string; details: string[];
       confirm_label: string; state: 'pending' | 'confirmed' | 'declined'; paid: boolean }
   | { type: 'admin_booking_draft'; params: Record<string, string>; missing: string[];
+      availability?: 'incomplete' | 'available' | 'unavailable' | 'choose_time' | 'unknown'; suggested_times?: string[];
       contacts: { key: string; name: string; phone_hint: string | null }[];
       services: { id: number; name: string }[]; resources: { id: number; name: string }[] }
   | { type: 'new_booking_contact' }
