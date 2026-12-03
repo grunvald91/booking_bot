@@ -174,7 +174,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   }
 
   async function start(hold: boolean) {
-    if (!configured || capture.current) return
+    if (!configured || capture.current || locked.current) return
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
     setHeld(hold)
