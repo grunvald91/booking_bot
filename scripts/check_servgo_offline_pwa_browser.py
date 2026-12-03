@@ -151,6 +151,7 @@ def check_admin_voice(p, url):
             dispatches = []
             voice_text = 'Запиши на массаж завтра'
             dispatch_failure = False
+            draft_mode = False
             page.on("pageerror", lambda exc: errors.append(str(exc)))
 
             def api(route):
@@ -175,12 +176,25 @@ def check_admin_voice(p, url):
                     if dispatch_failure:
                         route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
                         return
+                    if draft_mode:
+                        chip = body.get("chip") or {}
+                        params = {"client_name":"Марина","phone_hint":"0001","resource_id":"22",
+                                  "resource_query":"Алексей","day":"2099-12-01","time":"12:00", **(chip.get("params") or {})}
+                        route.fulfill(json={"messages":[{"id":"draft-"+str(len(dispatches)), "seq":2,
+                            "role":"assistant","text":"Проверьте карточку", "blocks":[{"type":"admin_booking_draft",
+                            "params":params,"contacts":[{"key":"m:3","name":"Марина","phone_hint":"•••• 0001"}] if params.get("contact_key") else [],
+                            "services":[{"id":11,"name":"Диагностика 11"}],"resources":[{"id":22,"name":"Алексей"}],
+                            "missing":[k for k in ("contact_key","service_id") if not params.get(k)]}]}]})
+                        return
                     route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
                         {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
                          "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
                                      "Дата и время (Москва): 2099-12-01 18:00"],
                          "confirm_label": "Записать клиента", "state": "pending", "paid": False}
                     ]}]})
+                elif path == "admin/schedule/dispatch/contact":
+                    dispatches.append(("private_contact", request.post_data_json))
+                    route.fulfill(json={"business_id":1,"contact_key":"m:3","phone_hint":"•••• 0001"})
                 elif path == "admin/schedule/dispatch/confirm":
                     body = request.post_data_json
                     dispatches.append(("confirm", body))
@@ -289,6 +303,27 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             assert "…0001" in dispatches[-1][1]["text"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            dispatch_failure = False
+            draft_mode = True
+            hold()
+            page.mouse.up()
+            draft = page.get_by_label("Черновик записи")
+            draft.wait_for(timeout=10000)
+            assert draft.locator("#draft-resource").input_value() == "22"
+            assert draft.locator("#draft-time").input_value() == "12:00"
+            assert draft.locator("#draft-day").input_value() == "2099-12-01"
+            assert draft.locator("#draft-service").input_value() == ""
+            assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
+            assert draft.get_by_label("Телефон нового клиента").input_value() == "+79000000001"
+            assert dispatches[-1][0] == "message" and "8 900 000 00 01" not in dispatches[-1][1]["text"]
+            draft.locator("#draft-service").select_option("11")
+            draft.get_by_role("button", name="Добавить клиента", exact=True).click()
+            page.wait_for_function("() => document.querySelector('#draft-contact')?.value === 'm:3'")
+            assert dispatches[-2] == ("private_contact", {"name":"Марина","phone":"+79000000001"})
+            assert dispatches[-1][1]["chip"]["params"]["service_id"] == "11"
+            assert "phone" not in dispatches[-1][1]["chip"]["params"]
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
     finally:
