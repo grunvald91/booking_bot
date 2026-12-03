@@ -120,12 +120,13 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   // Every mutation of a booking still goes through a separate explicit
   // confirmation request. An ambiguous confirm response is never retried.
   async function send(operation: Operation, values: Record<string, unknown>, recover = false) {
-    if (request.current) return
+    if (request.current || (uncertain && operation === 'messages')) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
     setError('')
-    if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); onLock(true); setUncertain(true) }
+    onLock(true)
+    if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); setUncertain(true) }
     try {
       const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text, privateNumbers.current) } : values
       const result = await api.adminScheduleDispatch(businessId, operation, surface, payload, controller.signal)
@@ -136,6 +137,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       // authoritative reply. Do not revive older pending cards.
       const last = replies[replies.length - 1]
       const prev = replies[replies.length - 2]
+      if (!replies.length) throw new Error('Empty dispatcher response')
       setMessages(operation === 'state' ? [prev, last].filter((m): m is ScheduleDispatchMessage => !!m) : replies)
       if (operation === 'confirm' || recover) {
         // A state read is not proof of an executed booking. Keep approval disabled
@@ -147,7 +149,6 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       setDraftDirty(false)
       setFollowup('')
       setShowFollowup(false)
-      if (!replies.length) setError('Диспетчер не вернул ответ. Уточните команду.')
     } catch {
       if (controller.signal.aborted) return
       setError(operation === 'confirm' || recover
@@ -162,6 +163,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (request.current === controller) {
         request.current = null
         setBusy(false)
+        onLock(false)
       }
     }
   }
@@ -171,7 +173,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   }, [])
 
   useEffect(() => {
-    if (!transcript.trim() || epoch < 1) return
+    if (!transcript.trim() || epoch < 1 || uncertain) return
     if (voiceTurn.current?.epoch !== epoch) voiceTurn.current = { epoch, key: crypto.randomUUID() }
     // Same epoch and key on development StrictMode re-entry.
     setSentTranscript(transcript.trim())
@@ -215,7 +217,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       void send('messages', { chip: { label: 'Клиент выбран', capability: 'prepare_admin_booking_draft', params: next }, mode: 'text', client_key: crypto.randomUUID() })
     }
   }
-  const currentCard = [...messages].reverse().flatMap(m => m.blocks.filter(isConfirmation))[0]
+  const currentCard = latest?.blocks.find(isConfirmation) ?? (latest?.blocks.some(b => b.type === 'admin_booking_draft') ? undefined : [...messages].reverse().flatMap(m => m.blocks.filter(isConfirmation)).find(b => b.state !== 'pending'))
   // A state fetch after an unacknowledged commit must not permit clicking a
   // previously pending card. The server state is the source of truth.
   const blocks = latest?.blocks ?? []
@@ -272,7 +274,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (block.type === 'admin_booking_draft') {
         const numbers = privateNumbers.current.get(block.params.phone_hint ?? '')
         return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
-          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} onVoice={onVoice} onDirty={setDraftDirty} />
+          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
       }
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">
         {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || draftDirty}
