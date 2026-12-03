@@ -330,6 +330,17 @@ def check_admin_voice(p, url):
             assert draft.locator("#draft-time").input_value() == "12:30"
             assert dispatches[-1][1]["chip"]["params"]["contact_key"] == "m:3"
             assert dispatches[-1][1]["chip"]["params"]["time"] == "12:30"
+            # A failed follow-up recognition must not destroy the live draft.
+            previous_session = dispatches[-1][1]["session_id"]
+            voice_text = ''
+            draft.get_by_role('button', name='Уточнить голосом', exact=True).click()
+            page.get_by_text('Слушаю…', exact=True).wait_for(timeout=10000)
+            page.wait_for_timeout(600)
+            page.get_by_role('button', name='Завершить', exact=True).click()
+            page.get_by_text('Не удалось разобрать речь. Попробуйте ещё раз.', exact=True).wait_for(timeout=10000)
+            assert draft.locator('#draft-time').input_value() == '12:30'
+            assert draft.locator('#draft-contact').input_value() == 'm:3'
+            assert dispatches[-1][1]['session_id'] == previous_session
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             assert not errors, errors
             context.close()
