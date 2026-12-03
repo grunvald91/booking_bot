@@ -38,7 +38,7 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('data-rehearsal-calc', other)
             self.assertIn('name="consent" value="yes" required', other)
 
-    async def test_hall_rental_shows_flexible_rates_in_non_booking_demo(self):
+    async def test_hall_rental_separates_real_interface_from_non_booking_demo(self):
         async with TestClient(TestServer(create_webapp())) as client:
             response = await client.get("/hall-rental")
             self.assertEqual(response.status, 200)
@@ -59,13 +59,17 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             ):
                 self.assertIn(value, html)
             self.assertEqual(html.count('href="#hall-rental-demo"'), 2)
-            self.assertNotIn('https://servgo.ru/book/6', html)
+            self.assertIn('href="https://servgo.ru/book/6" aria-describedby="hero-demo-note"', html)
+            self.assertIn("Посмотреть форму записи в ServGo", html)
+            self.assertIn("Это пример, а не внедрение у студии", html)
+            self.assertIn("Открыть демо с примерами тарифов", html)
             self.assertNotIn('действующая страница записи', html)
             self.assertNotIn('href="https://servgo.ru/">Посмотреть запись', html)
             other = await (await client.get("/beauty")).text()
             self.assertIn("Показать для моего бизнеса", other)
             self.assertIn("Что сейчас больше всего мешает расти?", other)
             self.assertNotIn('hall-rental-demo', other)
+            self.assertNotIn('https://servgo.ru/book/6', other)
 
     def test_existing_lead_contract(self):
         self.assertIn("rehearsal", list_niches())
