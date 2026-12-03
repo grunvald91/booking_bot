@@ -52,6 +52,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
+  const [voiceError, setVoiceError] = useState('')
   const [epoch, setEpoch] = useState(0)
   const [elapsed, setElapsed] = useState(0)
   const [held, setHeld] = useState(false)
@@ -100,6 +101,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     setHeld(false)
     setPhase('idle')
     setText('')
+    setVoiceError('')
     setEpoch(0)
     setElapsed(0)
     glow.current?.hide()
@@ -173,10 +175,22 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     releaseAudio(current)
   }
 
+  function failCapture(message: string) {
+    if (capture.current) discard(capture.current)
+    capture.current = null
+    clearPointer()
+    setHeld(false)
+    glow.current?.hide()
+    setVoiceError(message)
+    // Keep the existing dispatcher component, session and private fields.
+    setPhase(epoch > 0 ? 'result' : 'error')
+  }
+
   async function start(hold: boolean) {
     if (!configured || capture.current || locked.current) return
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
+    setVoiceError('')
     setHeld(hold)
     setElapsed(0)
     glow.current?.connecting()
@@ -196,18 +210,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         if (capture.current !== current || !event.data.size) return
         current.bytes += event.data.size
         if (current.bytes > MAX_BYTES) {
-          cancel()
-          setText('Аудиозапись слишком большая. Попробуйте короткую команду.')
-          setPhase('error')
+          failCapture('Аудиозапись слишком большая. Попробуйте короткую команду.')
           return
         }
         current.chunks.push(event.data)
       }
       recorder.onerror = () => {
         if (capture.current !== current) return
-        cancel()
-        setText('Не удалось записать звук. Проверьте микрофон.')
-        setPhase('error')
+        failCapture('Не удалось записать звук. Проверьте микрофон.')
       }
       recorder.onstop = async () => {
         releaseAudio(current)
@@ -217,17 +227,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         const audio = new Blob(current.chunks, { type: recorder.mimeType || current.chunks[0]?.type || 'audio/webm' })
         current.chunks = []
         if (duration < MIN_MS || !audio.size) {
-          cancel()
-          setText('Слишком короткая запись. Удерживайте кнопку до конца фразы.')
-          setPhase('error')
+          failCapture('Слишком короткая запись. Попробуйте ещё раз.')
           return
         }
         try {
           const result = await api.adminVoiceDictate(businessId, audio, duration, date, employeeId, current.controller.signal)
           if (capture.current !== current || current.controller.signal.aborted) return
           if (typeof result.text !== 'string' || result.empty || !result.text.trim()) {
-            setText('Не удалось разобрать речь. Попробуйте ещё раз.')
-            setPhase('error')
+            failCapture('Не удалось разобрать речь. Попробуйте ещё раз.')
           } else {
             glow.current?.hide()
             setText(result.text)
@@ -236,8 +243,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
           }
         } catch {
           if (capture.current !== current || current.controller.signal.aborted) return
-          setText('Не удалось получить распознанный текст. Попробуйте ещё раз или заполните запись вручную.')
-          setPhase('error')
+          failCapture('Не удалось распознать речь. Попробуйте ещё раз.')
         } finally {
           if (capture.current === current) { glow.current?.hide(); capture.current = null }
         }
@@ -262,9 +268,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       current.frame = window.requestAnimationFrame(tick)
     } catch {
       if (capture.current !== current || current.controller.signal.aborted) return
-      cancel()
-      setText('Нет доступа к микрофону или запись звука не поддерживается. Можно записать клиента вручную.')
-      setPhase('error')
+      failCapture('Нет доступа к микрофону или запись звука не поддерживается.')
     }
   }
 
@@ -366,13 +370,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         </details>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
           transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
-        {phase === 'error' && <p role="alert">{text}</p>}
+        {voiceError && !transient && <p role="alert">{voiceError}</p>}
         <div className="sched-voice-actions">
           {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span aria-hidden="true" /></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
               {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
-              {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>}
+              {phase === 'error' && configured && <button className="ds-btn ds-btn--primary" type="button" onClick={() => void start(false)}>Повторить голосом</button>}
+              {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (epoch > 0 && transient) failCapture('Уточнение отменено.') ; else cancel() }}>Отмена</button>}
             </>}
         </div>
       </section>
