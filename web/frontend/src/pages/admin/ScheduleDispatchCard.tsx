@@ -57,6 +57,17 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
       <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
         value={values.time ?? ''} onChange={event => update('time', event.target.value)} /></div>
     </div>
+    {!dirty && block.availability === 'available' && <p className="sched-dispatch-slot" role="status"><Check size={14}/> Время свободно по текущему расписанию</p>}
+    {!dirty && block.availability === 'unavailable' && <p role="status">Выбранное время занято или недоступно.</p>}
+    {!dirty && block.availability === 'unknown' && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy}
+      onClick={() => apply(cleaned())}>Повторить проверку времени</button>}
+    {!dirty && (block.availability === 'unavailable' || block.availability === 'choose_time') && <div>
+      {(block.suggested_times?.length ?? 0) > 0 ? <><small>Свободные варианты</small>
+        <div className="sched-dispatch-chips">{block.suggested_times?.map(time =>
+          <button type="button" className="ds-btn ds-btn--ghost" key={time} disabled={busy}
+            onClick={() => apply({ ...cleaned(), time })}>{time}</button>)}</div></>
+        : <p>Нет свободных вариантов. Выберите другую дату или мастера.</p>}
+    </div>}
     {!block.contacts.length && !block.params.contact_key && <div className="sched-dispatch-followup">
       <label htmlFor="draft-name">Новый клиент — сначала подтвердите контакт</label>
       <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
