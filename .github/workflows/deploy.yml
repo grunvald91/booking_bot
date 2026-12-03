@@ -22,6 +22,7 @@ on:
       - 'webapp/static/**'
       - 'bot/**'
       - 'webapp/niches/**'
+      - 'scripts/refresh_servgo_promo.sh'
       - 'web/frontend/**'
       - 'scripts/deploy_studio_seo_prerequisite.py'
       - 'scripts/deploy_admin_schedule_voice.py'
@@ -87,9 +88,9 @@ jobs:
           if [ -n "${MANUAL// /}" ]; then
             CHANGED=$(printf '%s\n' $MANUAL)
           elif [ -n "$BEFORE" ]; then
-            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' || true)
+            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'scripts/refresh_servgo_promo.sh' || true)
           else
-            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py')
+            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'scripts/refresh_servgo_promo.sh')
           fi
 
           WEBAPP_FILES=$(printf '%s\n' "$CHANGED" | grep -E '^(webapp/|bot/)' || true)
@@ -97,6 +98,11 @@ jobs:
             FRONTEND_CHANGED=1
           else
             FRONTEND_CHANGED=0
+          fi
+
+          PROMO_CHANGED=0
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(webapp/niches/hall-rental\.yaml|webapp/templates/niche\.html|scripts/refresh_servgo_promo\.sh)$'; then
+            PROMO_CHANGED=1
           fi
 
           echo "Webapp/bot files to upload:"
@@ -107,6 +113,7 @@ jobs:
             printf '%s\n' "$WEBAPP_FILES"
             echo '__EOF__'
             echo "frontend_changed=$FRONTEND_CHANGED"
+            echo "promo_changed=$PROMO_CHANGED"
           } >> "$GITHUB_OUTPUT"
 
       - name: Validate changed bot code and shared prices
@@ -211,3 +218,7 @@ jobs:
             journalctl -u '"$SERVICE_NAME"' -n 60 --no-pager || true
             exit 1
           '
+
+      - name: Refresh and verify public hall-rental
+        if: steps.pick.outputs.promo_changed == '1'
+        run: bash scripts/refresh_servgo_promo.sh
