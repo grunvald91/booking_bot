@@ -77,7 +77,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
     </div>}
     <div className="sched-dispatch-confirm">
       {dirty && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
-      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
+      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
       {dirty && !block.missing.length && <p>Перед проверкой времени примените изменения.</p>}
     </div>
   </section>
