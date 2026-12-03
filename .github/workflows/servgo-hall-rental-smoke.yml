@@ -218,5 +218,41 @@ jobs:
                           continue
                       describe(sub, label)
           print("exact hostname server blocks:", found)
+          
+          ports = subprocess.run(["ss", "-H", "-ltnp", "sport", "=", ":18080"], capture_output=True, text=True)
+          pids = sorted(set(re.findall(r"\bpid=(\d+)", ports.stdout)))
+          print("promo upstream listeners:", len(pids))
+          for pid in pids:
+              proc = f"/proc/{pid}"
+              try:
+                  cwd = os.readlink(f"{proc}/cwd")
+                  process = os.path.basename(os.readlink(f"{proc}/exe"))
+                  with open(f"{proc}/cgroup", encoding="utf-8") as f:
+                      unit = re.findall(r"/([A-Za-z0-9._@-]+\.service)(?:/|$)", f.read())
+              except OSError:
+                  continue
+              print("promo upstream process:", process if re.fullmatch(r"[A-Za-z0-9._-]+", process) else "unknown")
+              print("promo upstream unit:", unit[-1] if unit else "not identified")
+              print("promo upstream cwd:", cwd if restricted_path.fullmatch(cwd) else "not under expected deployment paths")
+              if not restricted_path.fullmatch(cwd):
+                  continue
+              for rel in ("webapp/niches/hall-rental.yaml", "webapp/templates/niche.html"):
+                  candidate = os.path.join(cwd, rel)
+                  if os.path.isfile(candidate):
+                      import hashlib
+                      with open(candidate, "rb") as f:
+                          data = f.read(1024 * 1024)
+                      digest = hashlib.sha256(data).hexdigest()
+                      print("promo upstream file:", rel, digest)
           PY
+          if sshpass -e ssh -o StrictHostKeyChecking=accept-new \
+            -o "UserKnownHostsFile=$tmp/known_hosts" -o ConnectTimeout=8 \
+            -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" \
+            "curl -fSs --noproxy '*' --max-time 8 -H 'Host: promo.servgo.ru' http://127.0.0.1:18080/hall-rental" \
+            > "$tmp/promo-origin"; then
+            verify promo-origin "$tmp/promo-origin" || true
+            if cmp -s "$tmp/promo-origin" "$tmp/public"; then
+              echo "promo upstream and public: identical HTML"
+            fi
+          fi
           exit "$rc"
