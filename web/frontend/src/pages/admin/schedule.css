@@ -478,3 +478,9 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
 .sched-dispatch-followup button { min-height: 44px; }
 .sched-voice-draft-hint { margin: 0 0 8px; color: var(--s-muted); font-size: 12px; }
 @media (min-width: 360px) and (max-width: 819px) { .sched-dock .sched-mini { width: 44px; min-width: 44px; } }
+
+/* Semantic draft fields: same compact schedule sheet, no nested modal. */
+.sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field { gap:8px; }
+.sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field > label { flex:0 0 94px; font-size:12px; color:var(--s-muted); }
+.sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field > .ds-input { flex:1; min-width:0; width:0; min-height:40px; }
+.sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-followup { grid-template-columns:1fr; }
