@@ -64,11 +64,12 @@
             <h1 id="hero-title">{{ niche.hero.h1 }}</h1>
             <p class="lead">{{ niche.hero['copy'] }}</p>
             <div class="hero-cta">
-                <button class="btn" type="button" data-open-connect-form>Показать для моего бизнеса
+                <button class="btn" type="button" data-open-connect-form>{{ niche.pilot_cta | default("Показать для моего бизнеса") }}
                     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>
                 </button>
                 <a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a>
             </div>
+            {% if niche.hero.demo_note %}<p class="form-hint">{{ niche.hero.demo_note }}</p>{% endif %}
         </div>
         <div class="systems" aria-label="Две основные системы ServGo">
             {% for system in niche.core_systems %}
@@ -215,7 +216,7 @@
 <section class="section" id="final">
     <div class="wrap">
         <div class="section-head"><p class="eyebrow">{{ niche.final.eyebrow }}</p><h2>{{ niche.final.h2 }}</h2><p>{{ niche.final['copy'] }}</p></div>
-        <div class="demo"><button class="btn" type="button" data-open-connect-form>Показать ServGo для моего бизнеса</button><a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a></div>
+        <div class="demo"><button class="btn" type="button" data-open-connect-form>{{ niche.pilot_cta | default("Показать ServGo для моего бизнеса") }}</button><a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a></div>
     </div>
 </section>
 
@@ -256,7 +257,8 @@
             <input type="hidden" name="intent" value="">
             <label class="field"><span>Имя</span><input type="text" name="name" autocomplete="name" required></label>
             <div class="form-grid"><label class="field"><span>Телефон</span><input type="tel" name="phone" autocomplete="tel"></label><label class="field"><span>Email</span><input type="email" name="email" autocomplete="email"></label></div>
-            <label class="field"><span>Что сейчас больше всего мешает расти?</span><textarea name="comment" rows="4" placeholder="Например: мало новых клиентов, пустые окна, нет времени на контент"></textarea></label>
+            {% set comment = niche.contact_comment | default({}) %}
+            <label class="field"><span>{{ comment.label | default('Что сейчас больше всего мешает расти?') }}</span><textarea name="comment" rows="4" placeholder="{{ comment.placeholder | default('Например: мало новых клиентов, пустые окна, нет времени на контент') }}"></textarea></label>
             <label class="field connect-consent"><span><input type="checkbox" name="consent" value="yes" required>
                     Согласен(на) на обработку указанных контактных данных для ответа на заявку ServGo.
                     Отправка формы не означает подписку на рекламные сообщения.</span></label>

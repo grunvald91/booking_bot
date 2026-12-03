@@ -38,6 +38,28 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('data-rehearsal-calc', other)
             self.assertIn('name="consent" value="yes" required', other)
 
+    async def test_hall_rental_sends_visitors_to_real_booking_not_catalog(self):
+        async with TestClient(TestServer(create_webapp())) as client:
+            response = await client.get("/hall-rental")
+            self.assertEqual(response.status, 200)
+            html = await response.text()
+            for value in (
+                "Свободные часы зала видны сразу",
+                "Обсудить пилот для одного зала",
+                "не оформляя бронь",
+                "Какой зал хотите подключить? (необязательно)",
+                "владелец подтверждает поступление",
+                'name="niche" value="hall-rental"',
+                'name="consent" value="yes" required',
+            ):
+                self.assertIn(value, html)
+            self.assertEqual(html.count('href="https://servgo.ru/book/6"'), 2)
+            self.assertNotIn('href="https://servgo.ru/">Посмотреть запись', html)
+            other = await (await client.get("/beauty")).text()
+            self.assertIn("Показать для моего бизнеса", other)
+            self.assertIn("Что сейчас больше всего мешает расти?", other)
+            self.assertNotIn('href="https://servgo.ru/book/6"', other)
+
     def test_existing_lead_contract(self):
         self.assertIn("rehearsal", list_niches())
         niche = get_niche("rehearsal")
