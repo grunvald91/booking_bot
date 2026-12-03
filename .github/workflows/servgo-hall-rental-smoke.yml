@@ -1,0 +1,82 @@
+name: ServGo hall-rental production smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/servgo-hall-rental-smoke.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
+      SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
+      SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
+      SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - name: Compare booking-bot response with the public page
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify() {
+            local label="$1" file="$2" missed=0
+            local expected=(
+              'href="https://servgo.ru/book/6"'
+              'Посмотреть форму записи в ServGo'
+              'href="#hall-rental-demo"'
+              'id="hall-rental-demo"'
+              'Это пример, а не внедрение у студии'
+            )
+            for marker in "${expected[@]}"; do
+              if ! grep -Fq -- "$marker" "$file"; then
+                printf '%s: missing %s\n' "$label" "$marker"
+                missed=1
+              fi
+            done
+            if [ "$missed" = 0 ]; then
+              echo "$label: all expected markers are present"
+            fi
+            return "$missed"
+          }
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          rc=0
+
+          if curl -fSs --retry 1 --max-time 10 \
+            https://promo.servgo.ru/hall-rental -o "$tmp/public"; then
+            verify public "$tmp/public" || rc=1
+          else
+            echo "public: request failed"
+            rc=1
+          fi
+
+          if [ -z "$SSHPASS" ]; then
+            echo "::error::Existing deployment credential is not configured."
+            exit 1
+          fi
+          if ! command -v sshpass >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y sshpass
+          fi
+
+          # Use the same host and login as the production deployment. No writes or restarts.
+          if sshpass -e ssh -o StrictHostKeyChecking=accept-new \
+            -o "UserKnownHostsFile=$tmp/known_hosts" -o ConnectTimeout=8 \
+            -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" \
+            "curl -fSs --noproxy '*' --max-time 8 -H 'Host: promo.servgo.ru' http://127.0.0.1:8080/hall-rental" \
+            > "$tmp/origin"; then
+            verify origin "$tmp/origin" || rc=1
+            if [ -f "$tmp/public" ] && cmp -s "$tmp/origin" "$tmp/public"; then
+              echo "origin and public: identical HTML"
+            fi
+          else
+            echo "origin: request failed"
+            rc=1
+          fi
+          exit "$rc"
