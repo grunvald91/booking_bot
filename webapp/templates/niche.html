@@ -67,9 +67,15 @@
                 <button class="btn" type="button" data-open-connect-form>{{ niche.pilot_cta | default("Показать для моего бизнеса") }}
                     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>
                 </button>
+                {% if niche.live_demo %}
+                <a class="btn btn-soft" href="{{ niche.live_demo.url }}"{% if niche.hero.demo_note %} aria-describedby="hero-demo-note"{% endif %}>{{ niche.live_demo.label }}</a>
+                {% else %}
                 <a class="btn btn-soft" href="{{ niche.demo_site_url }}">{{ niche.demo_link_label or 'Посмотреть запись' }}</a>
+                {% endif %}
             </div>
-            {% if niche.hero.demo_note %}<p class="form-hint">{{ niche.hero.demo_note }}</p>{% endif %}
+            {% if niche.hero.demo_note or niche.live_demo %}
+            <p class="form-hint" id="hero-demo-note">{{ niche.hero.demo_note | default('') }}{% if niche.live_demo %} <a href="{{ niche.demo_site_url }}">Открыть демо с примерами тарифов</a>{% endif %}</p>
+            {% endif %}
         </div>
         <div class="systems" aria-label="Две основные системы ServGo">
             {% for system in niche.core_systems %}
