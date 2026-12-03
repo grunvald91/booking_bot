@@ -107,4 +107,116 @@ jobs:
           else
             echo "local HTTPS: request failed"
           fi
+          sshpass -e ssh -o StrictHostKeyChecking=accept-new \
+            -o "UserKnownHostsFile=$tmp/known_hosts" -o ConnectTimeout=8 \
+            -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" python3 - <<'PY' || echo "vhost probe failed"
+          import glob
+          import os
+          import re
+          import subprocess
+          from urllib.parse import urlsplit
+          
+          run = subprocess.run(["nginx", "-T"], capture_output=True, text=True)
+          if run.returncode:
+              print("vhost: unable to inspect loaded nginx configuration")
+              raise SystemExit(0)
+          
+          restricted_path = re.compile(r"/(?:etc/nginx|var/www|opt|srv|usr/share/nginx)(?:/[A-Za-z0-9._*/-]+)?")
+          token_re = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$\{[A-Za-z_][A-Za-z_0-9]*\}|[^{}\s;#]+|[{};])""")
+          
+          def parse(body):
+              body = re.sub(r"(?m)^\s*#.*$", "", body)
+              stack, items = [[]], []
+              for token in token_re.findall(body):
+                  if token in {";", "{"}:
+                      children = [] if token == "{" else None
+                      if items:
+                          stack[-1].append((items, children))
+                      items = []
+                      if children is not None:
+                          stack.append(children)
+                  elif token == "}":
+                      items = []
+                      if len(stack) > 1:
+                          stack.pop()
+                  else:
+                      items.append(token.strip("'\""))
+              return stack[0]
+          
+          parts = re.split(r"(?m)^# configuration file ([^:\n]+):\n", run.stdout)
+          files = {path: parse(body) for path, body in zip(parts[1::2], parts[2::2])}
+          
+          def flattened(nodes, seen=frozenset()):
+              for args, children in nodes:
+                  if args[0] == "include" and len(args) == 2 and restricted_path.fullmatch(args[1]):
+                      for path in sorted(glob.glob(args[1])):
+                          real = os.path.realpath(path)
+                          chosen = path if path in files else real
+                          if chosen in files and chosen not in seen:
+                              yield from flattened(files[chosen], seen | {chosen})
+                  else:
+                      yield args, children
+          
+          def describe(nodes, label):
+              allowed = {"root", "alias", "proxy_pass", "proxy_cache", "proxy_cache_bypass", "try_files", "rewrite", "return", "index", "error_page"}
+              for args, child in flattened(nodes):
+                  name = args[0]
+                  if child is not None or len(args) < 2 or name not in allowed:
+                      continue
+                  value = args[1]
+                  if name in {"root", "alias"} and restricted_path.fullmatch(value):
+                      print(label, name, value)
+                      for relative in ("", "hall-rental", "hall-rental.html", "hall-rental/index.html"):
+                          candidate = os.path.join(value, relative) if relative else value
+                          if os.path.isfile(candidate):
+                              with open(candidate, "rb") as f:
+                                  html = f.read(1024 * 1024)
+                              print(label, "static candidate:", relative or "(alias file)",
+                                    "has booking link:", b'https://servgo.ru/book/6' in html,
+                                    "has demo anchor:", b'hall-rental-demo' in html)
+                  elif name == "proxy_pass":
+                      url = urlsplit(value) if "$" not in value else None
+                      safe = url and url.hostname and re.fullmatch(r"[a-zA-Z0-9._-]+", url.hostname) and not url.username
+                      print(label, name, url.netloc if safe else "(dynamic or undisclosed)")
+                  elif name == "proxy_cache":
+                      print(label, name, "off" if value == "off" else "enabled")
+                  elif name == "try_files" and all(re.fullmatch(r"[$a-zA-Z0-9_./=@-]+", a) for a in args[1:]):
+                      print(label, name, " ".join(args[1:]))
+                  else:
+                      print(label, name, "present")
+          
+          found = 0
+          for path, entries in files.items():
+              servers = list(entries)
+              for args, children in entries:
+                  if args[0] == "http" and children:
+                      servers.extend(children)
+              for args, children in servers:
+                  if args[0] != "server" or not children:
+                      continue
+                  entries = list(flattened(children))
+                  if not any(a[0] == "server_name" and "promo.servgo.ru" in a[1:] for a, _ in entries):
+                      continue
+                  found += 1
+                  print("vhost:", path if restricted_path.fullmatch(path) else "(path withheld)")
+                  print("vhost listens on TLS:", any(a[0] == "listen" and any("443" in s for s in a[1:]) for a, _ in entries))
+                  describe(children, "server:")
+                  for a, sub in entries:
+                      if a[0] != "location" or not sub:
+                          continue
+                      value = a[-1]
+                      if value in {"/", "/hall-rental", "/hall-rental/", "/hall-rental.html"} or value.startswith("@"):
+                          label = "location " + " ".join(a[1:]) + ":"
+                      elif a[1] in {"~", "~*"}:
+                          try:
+                              if not re.search(value, "/hall-rental", re.I if a[1] == "~*" else 0):
+                                  continue
+                          except re.error:
+                              continue
+                          label = "matching regex location:"
+                      else:
+                          continue
+                      describe(sub, label)
+          print("exact hostname server blocks:", found)
+          PY
           exit "$rc"
