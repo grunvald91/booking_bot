@@ -6,8 +6,70 @@ type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
 
 // Keep the full contact number in the private booking form, not in model history.
-function maskPhone(text: string) {
-  return text.replace(/(?<!\d)(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9}(?!\d)/g, phone => '…' + phone.replace(/\D/g, '').slice(-4))
+function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
+  return text.replace(/(?<!\d)(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9}(?!\d)/g, phone => {
+    const digits = phone.replace(/\D/g, '')
+    const hint = digits.slice(-4)
+    const numbers = privateNumbers.get(hint) ?? new Set<string>()
+    numbers.add('+7' + digits.slice(1))
+    privateNumbers.set(hint, numbers)
+    return '…' + hint
+  })
+}
+
+type Draft = Extract<ScheduleDispatchBlock, { type: 'admin_booking_draft' }>
+
+function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice, onDirty }: {
+  block: Draft; busy: boolean; privatePhone: string; apply: (params: Record<string, string>) => void;
+  createContact: (name: string, phone: string, params: Record<string, string>) => void; onVoice: () => void; onDirty: (dirty: boolean) => void
+}) {
+  const [values, setValues] = useState(block.params)
+  const [phone, setPhone] = useState(privatePhone)
+  const [name, setName] = useState(block.params.client_name ?? '')
+  const update = (key: string, value: string) => setValues(prev => {
+    const next = { ...prev, [key]: value }
+    if (key === 'service_id') delete next.service_query
+    if (key === 'resource_id') delete next.resource_query
+    return next
+  })
+  const cleaned = () => Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim()))
+  const dirty = JSON.stringify(values) !== JSON.stringify(block.params)
+  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  return <section className="sched-dispatch-card" aria-label="Черновик записи">
+    <div className="sched-dispatch-head"><h3>Новая запись</h3></div>
+    <div className="sched-dispatch-fields">
+      <div className="sched-dispatch-field"><label htmlFor="draft-contact">Клиент</label>
+        {block.contacts.length > 0 ? <select id="draft-contact" className="ds-input" value={values.contact_key ?? ''} disabled={busy}
+          onChange={event => update('contact_key', event.target.value)}>
+          <option value="">Выберите клиента</option>
+          {block.contacts.map(contact => <option key={contact.key} value={contact.key}>{contact.name} {contact.phone_hint ?? ''}</option>)}
+        </select> : <strong>{block.params.client_name || 'Не указан'}</strong>}
+      </div>
+      {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
+      <div className="sched-dispatch-field"><label htmlFor="draft-service">Услуга</label><select id="draft-service" className="ds-input" value={values.service_id ?? ''} disabled={busy}
+        onChange={event => update('service_id', event.target.value)}><option value="">Выберите услугу</option>
+        {block.services.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+      <div className="sched-dispatch-field"><label htmlFor="draft-resource">Мастер</label><select id="draft-resource" className="ds-input" value={values.resource_id ?? ''} disabled={busy}
+        onChange={event => update('resource_id', event.target.value)}><option value="">Выберите мастера</option>
+        {block.resources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+      <div className="sched-dispatch-field"><label htmlFor="draft-day">Дата (Москва)</label><input id="draft-day" className="ds-input" type="date" disabled={busy}
+        value={values.day ?? ''} onChange={event => update('day', event.target.value)} /></div>
+      <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
+        value={values.time ?? ''} onChange={event => update('time', event.target.value)} /></div>
+    </div>
+    {!block.contacts.length && !block.params.contact_key && <div className="sched-dispatch-followup">
+      <label htmlFor="draft-name">Новый клиент — сначала подтвердите контакт</label>
+      <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
+      <input aria-label="Телефон нового клиента" type="tel" className="ds-input" value={phone} disabled={busy} onChange={event => setPhone(event.target.value)} />
+      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !name.trim() || phone.replace(/\D/g, '').length < 10}
+        onClick={() => createContact(name.trim(), phone.trim(), cleaned())}>Добавить клиента</button>
+    </div>}
+    <div className="sched-dispatch-confirm">
+      {dirty && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
+      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
+      {dirty && !block.missing.length && <p>Перед проверкой времени примените изменения.</p>}
+    </div>
+  </section>
 }
 
 function isConfirmation(block: ScheduleDispatchBlock): block is Confirm {
@@ -39,6 +101,8 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const blockedConfirm = useRef<string | null>(null)
   const [uncertain, setUncertain] = useState(false)
   const request = useRef<AbortController | null>(null)
+  const privateNumbers = useRef(new Map<string, Set<string>>())
+  const [draftDirty, setDraftDirty] = useState(false)
   const voiceTurn = useRef<{ epoch: number; key: string } | null>(null)
   const surface: ScheduleDispatchSurface = { session_id: sessionId.current, selected_date: date, employee_id: employeeId }
 
@@ -52,7 +116,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     setError('')
     if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); onLock(true); setUncertain(true) }
     try {
-      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text) } : values
+      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text, privateNumbers.current) } : values
       const result = await api.adminScheduleDispatch(businessId, operation, surface, payload, controller.signal)
       if (controller.signal.aborted) return
       if (!Array.isArray(result.messages)) throw new Error('Invalid dispatcher response')
@@ -69,6 +133,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         onLock(false)
         onRefresh()
       }
+      setDraftDirty(false)
       setFollowup('')
       setShowFollowup(false)
       if (!replies.length) setError('Диспетчер не вернул ответ. Уточните команду.')
@@ -114,6 +179,31 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     void send('messages', { chip, mode: 'text', client_key: crypto.randomUUID() })
   }
   const latest = messages[messages.length - 1]
+  function applyDraft(params: Record<string, string>) {
+    sendChip({ label: 'Уточнить карточку записи', capability: 'prepare_admin_booking_draft', params })
+  }
+  async function createContact(name: string, phone: string, params: Record<string, string>) {
+    if (request.current || uncertain) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true); setError(''); onLock(true)
+    let selected: string | undefined
+    try {
+      const result = await api.adminScheduleContact(businessId, name, phone, controller.signal)
+      if (controller.signal.aborted) return
+      if (result.business_id !== businessId || !/^m:[1-9]\d*$/.test(result.contact_key)) throw new Error('Invalid contact')
+      selected = result.contact_key
+    } catch {
+      if (!controller.signal.aborted) setError('Контакт не подтверждён. Проверьте CRM перед повтором.')
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); onLock(false) }
+    }
+    if (selected && !controller.signal.aborted) {
+      const next: Record<string, string> = { ...params, contact_key: selected, client_name: name }
+      delete next.phone_hint
+      void send('messages', { chip: { label: 'Клиент выбран', capability: 'prepare_admin_booking_draft', params: next }, mode: 'text', client_key: crypto.randomUUID() })
+    }
+  }
   const currentCard = [...messages].reverse().flatMap(m => m.blocks.filter(isConfirmation))[0]
   // A state fetch after an unacknowledged commit must not permit clicking a
   // previously pending card. The server state is the source of truth.
@@ -168,8 +258,13 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         'Подтверждение принято. Результат указан в ответе диспетчера или квитанции.' : 'Состояние карточки требует проверки.'}</p>}
     </div>}
     {blocks.map((block, index) => {
+      if (block.type === 'admin_booking_draft') {
+        const numbers = privateNumbers.current.get(block.params.phone_hint ?? '')
+        return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
+          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} onVoice={onVoice} onDirty={setDraftDirty} />
+      }
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">
-        {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain}
+        {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || draftDirty}
           onClick={() => sendChip(chip)}>{chip.label}</button>)}
       </div>
       if (block.type === 'clarification') return <div key={index} className="sched-dispatch-chips">
