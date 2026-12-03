@@ -49,7 +49,7 @@ jobs:
           rc=0
 
           if curl -fSs --retry 1 --max-time 10 \
-            https://promo.servgo.ru/hall-rental -o "$tmp/public"; then
+            https://promo.servgo.ru/hall-rental -D "$tmp/public.headers" -o "$tmp/public"; then
             verify public "$tmp/public" || rc=1
           else
             echo "public: request failed"
@@ -78,5 +78,33 @@ jobs:
           else
             echo "origin: request failed"
             rc=1
+          fi
+          # Inspect only the proxy serving this hostname; do not dump configuration.
+          if [ -f "$tmp/public" ]; then
+            awk 'tolower($1)=="age:" && $2 ~ /^[0-9]+\r?$/ { print "public cache age:", $2 }' "$tmp/public.headers"
+          fi
+          getent ahostsv4 "$SERVER_HOST" | awk '{print $1}' | sort -u > "$tmp/deploy.ips" || true
+          getent ahostsv4 promo.servgo.ru | awk '{print $1}' | sort -u > "$tmp/promo.ips" || true
+          if [ -s "$tmp/deploy.ips" ] && [ -s "$tmp/promo.ips" ]; then
+            if comm -12 "$tmp/deploy.ips" "$tmp/promo.ips" | grep -q .; then
+              echo "public DNS: shares an IPv4 address with the deploy host"
+            else
+              echo "public DNS: no IPv4 address in common with the deploy host"
+            fi
+          fi
+
+          if sshpass -e ssh -o StrictHostKeyChecking=accept-new \
+            -o "UserKnownHostsFile=$tmp/known_hosts" -o ConnectTimeout=8 \
+            -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" \
+            "curl -fSs --noproxy '*' --max-time 8 --resolve promo.servgo.ru:443:127.0.0.1 https://promo.servgo.ru/hall-rental" \
+            > "$tmp/local-proxy"; then
+            verify local-https "$tmp/local-proxy" || true
+            for side in origin public; do
+              if [ -s "$tmp/$side" ] && cmp -s "$tmp/local-proxy" "$tmp/$side"; then
+                echo "local HTTPS and $side: identical HTML"
+              fi
+            done
+          else
+            echo "local HTTPS: request failed"
           fi
           exit "$rc"
