@@ -90,18 +90,19 @@ def main():
             # events fire. It has a real fallback URL but must not navigate
             # while the canonical shared runtime can handle the click.
             ctx=browser.new_context(viewport={"width":360,"height":780},has_touch=True,is_mobile=True)
-            ctx.add_init_script("""() => {
+            ctx.add_init_script("""(() => {
               const sw=new EventTarget();
               sw.controller={};sw.register=async()=>({update:async()=>{}});
               Object.defineProperty(navigator,'serviceWorker',{value:sw});
               const match=window.matchMedia.bind(window);
               window.matchMedia=q=>q==='(display-mode: standalone)'?{matches:true,addEventListener(){}}:match(q);
-            }""")
+            })()""")
             page=ctx.new_page()
             explicit=HTML.replace('<button id="explicit-settings">Настройки</button>',
                                   '<details><summary>Ещё</summary><a href="/account" data-servgo-pwa-settings>Установка и обновления</a></details>')
             page.route("**/studio/chat",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body=explicit))
             page.goto(f"http://127.0.0.1:{server.server_port}/studio/chat")
+            expect(page.locator("html")).to_have_attribute("data-pwa-mode","installed")
             expect(page.locator("dialog.sg-pwa-panel")).to_have_count(0)
             page.get_by_text("Ещё",exact=True).click()
             page.get_by_role("link",name="Установка и обновления").click()
