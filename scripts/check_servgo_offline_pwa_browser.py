@@ -184,7 +184,9 @@ def check_admin_voice(p, url):
                             "role":"assistant","text":"Проверьте карточку", "blocks":[{"type":"admin_booking_draft",
                             "params":params,"contacts":[{"key":"m:3","name":"Марина","phone_hint":"•••• 0001"}] if params.get("contact_key") else [],
                             "services":[{"id":11,"name":"Диагностика 11"}],"resources":[{"id":22,"name":"Алексей"}],
-                            "missing":[k for k in ("contact_key","service_id") if not params.get(k)]}]}]})
+                            "missing":[k for k in ("contact_key","service_id") if not params.get(k)],
+                            "availability":("available" if params.get("time") == "12:30" else "unavailable") if params.get("service_id") else "incomplete",
+                            "suggested_times":["11:30","12:30"] if params.get("service_id") else []}]}]})
                         return
                     route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
                         {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
@@ -322,6 +324,12 @@ def check_admin_voice(p, url):
             assert dispatches[-2] == ("private_contact", {"name":"Марина","phone":"+79000000001"})
             assert dispatches[-1][1]["chip"]["params"]["service_id"] == "11"
             assert "phone" not in dispatches[-1][1]["chip"]["params"]
+            draft.get_by_text("Выбранное время занято или недоступно.", exact=True).wait_for()
+            draft.get_by_role("button", name="12:30", exact=True).click()
+            draft.get_by_text("Время свободно по текущему расписанию", exact=True).wait_for()
+            assert draft.locator("#draft-time").input_value() == "12:30"
+            assert dispatches[-1][1]["chip"]["params"]["contact_key"] == "m:3"
+            assert dispatches[-1][1]["chip"]["params"]["time"] == "12:30"
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             assert not errors, errors
             context.close()
