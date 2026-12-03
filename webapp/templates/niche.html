@@ -85,15 +85,15 @@
 </section>
 
 {% if niche.demo_preview %}
-<section class="section" id="rehearsal-demo" aria-labelledby="demo-heading">
+<section class="section" id="{{ niche.demo_preview.section_id | default('rehearsal-demo') }}" aria-labelledby="demo-heading">
     <div class="wrap">
         <div class="section-head"><p class="eyebrow">Демонстрационный пример</p><h2 id="demo-heading">{{ niche.demo_preview.title }}</h2><p>{{ niche.demo_preview.description }}</p></div>
         <div class="cols">
         {% for room in niche.demo_preview.rooms %}
-            <details class="col"><summary>{{ room.name }} · {{ room.price }}</summary><p>Пример свободного времени: {{ room.slots }}</p><p>Длительность и итоговая стоимость уточняются при бронировании в рабочей системе.</p></details>
+            <details class="col"><summary>{{ room.name }} · {{ room.price }}</summary><p>Пример свободного времени: {{ room.slots }}</p><p>{{ room.note | default('Длительность и итоговая стоимость уточняются при бронировании в рабочей системе.') }}</p></details>
         {% endfor %}
         </div>
-        <div class="demo"><button class="btn" type="button" data-open-connect-form>Запросить рабочую демонстрацию</button></div>
+        <div class="demo"><button class="btn" type="button" data-open-connect-form>{{ niche.demo_preview.cta_label | default('Запросить рабочую демонстрацию') }}</button></div>
     </div>
 </section>
 {% endif %}

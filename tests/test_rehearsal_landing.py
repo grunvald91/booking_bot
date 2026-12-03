@@ -38,7 +38,7 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('data-rehearsal-calc', other)
             self.assertIn('name="consent" value="yes" required', other)
 
-    async def test_hall_rental_sends_visitors_to_real_booking_not_catalog(self):
+    async def test_hall_rental_shows_flexible_rates_in_non_booking_demo(self):
         async with TestClient(TestServer(create_webapp())) as client:
             response = await client.get("/hall-rental")
             self.assertEqual(response.status, 200)
@@ -46,19 +46,26 @@ class RehearsalLandingTest(unittest.IsolatedAsyncioTestCase):
             for value in (
                 "Свободные часы зала видны сразу",
                 "Обсудить пилот для одного зала",
-                "не оформляя бронь",
+                "не внедрение",
+                "оформить бронь здесь нельзя",
+                "600 ₽/ч днём, 900 ₽/ч вечером",
+                "1 200 ₽/ч в выходные",
+                "Дополнительные услуги с разовой или почасовой оплатой",
+                'id="hall-rental-demo"',
                 "Какой зал хотите подключить? (необязательно)",
                 "владелец подтверждает поступление",
                 'name="niche" value="hall-rental"',
                 'name="consent" value="yes" required',
             ):
                 self.assertIn(value, html)
-            self.assertEqual(html.count('href="https://servgo.ru/book/6"'), 2)
+            self.assertEqual(html.count('href="#hall-rental-demo"'), 2)
+            self.assertNotIn('https://servgo.ru/book/6', html)
+            self.assertNotIn('действующая страница записи', html)
             self.assertNotIn('href="https://servgo.ru/">Посмотреть запись', html)
             other = await (await client.get("/beauty")).text()
             self.assertIn("Показать для моего бизнеса", other)
             self.assertIn("Что сейчас больше всего мешает расти?", other)
-            self.assertNotIn('href="https://servgo.ru/book/6"', other)
+            self.assertNotIn('hall-rental-demo', other)
 
     def test_existing_lead_contract(self):
         self.assertIn("rehearsal", list_niches())
