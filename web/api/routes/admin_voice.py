@@ -156,6 +156,7 @@ class DispatchConfirm(DispatchSurface):
 
 class DispatchReceipt(DispatchSurface):
     confirmation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    abandon: bool = Field(default=False, strict=True)
 
 
 async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
@@ -183,6 +184,10 @@ async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
         if operation == "receipt" and (type(result.get("ok")) is not bool or not isinstance(result.get("text"), str)
                 or "booking_receipt" not in result or result["ok"] != (result["booking_receipt"] is not None)):
             raise ValueError("Invalid receipt response")
+        if operation == "receipt" and "recovery_state" in result:
+            state = result["recovery_state"]
+            if state not in ("not_accepted", "declined", "completed", "unknown") or (state == "completed") != result["ok"]:
+                raise ValueError("Invalid recovery state")
         receipt = result.get("booking_receipt")
         if receipt is not None:
             flags = {"created", "moved", "cancelled", "service_changed"}
@@ -205,6 +210,8 @@ async def _dispatch(operation, body, business_id, user, db, response):
     payload = {**body.model_dump(mode="json"), "business_id": business_id, "user_id": user.id}
     if payload.get("booking_display") is None:
         payload.pop("booking_display", None)
+    if operation == "receipt" and payload.get("abandon") is False:
+        payload.pop("abandon", None)
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 64_000:
         raise HTTPException(413, "Карточка слишком большая")
     result = await _dispatch_call(operation, payload, key)
