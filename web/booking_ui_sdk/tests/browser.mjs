@@ -43,6 +43,10 @@ try {
   await page.locator('[data-state="done"]').waitFor();
   assert.equal((await page.evaluate(()=>window.calls)).length,1);
  }
+ await mount("prepare_booking",makePreview());
+ await page.getByRole("button",{name:"Как работает подтверждение"}).click();
+ await page.getByText("Запись меняется только после подтверждения.",{exact:false}).waitFor();
+ await page.setViewportSize({width:1024,height:768});
  await mount("prepare_booking",makePreview(),"unknown");
  await page.locator(".sg-booking-primary").click();
  await page.locator('[data-state="unknown"]').waitFor();
@@ -60,7 +64,9 @@ try {
  await page.evaluate(()=>window.sdk.mountBookingPicker(document.querySelector("#root"),{
   label:"Мастер",choices:[{value:5,label:"Алексей"},{value:6,label:"Иван"}],value:5,onSelect:v=>window.calls.push(v)
  }));
- await page.getByLabel("Мастер").selectOption("6");
+ await page.getByLabel("Мастер").focus();
+ await page.getByLabel("Мастер").press("ArrowDown");
+ await page.waitForFunction(()=>window.calls.at(-1)===6);
  assert.equal((await page.evaluate(()=>window.calls)).at(-1),6);
  assert.deepEqual(errors,[]);
  console.log("Booking UI SDK browser checks passed");
