@@ -205,3 +205,22 @@ async def dispatch_confirm(business_id: int, body: DispatchConfirm, response: Re
 async def dispatch_state(business_id: int, body: DispatchSurface, response: Response,
                          user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
     return await _dispatch("state", body, business_id, user, db, response)
+
+
+class PrivateBookingContact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=160)
+    phone: str = Field(min_length=10, max_length=32)
+
+
+@router.post("/dispatch/contact")
+async def dispatch_contact(business_id: int, body: PrivateBookingContact,
+                           user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    """Explicit private contact action; reuse the existing CRM duplicate guard."""
+    from .studio_schedule import StudioNewContact, studio_new_booking_contact
+    await _scope(db, user, business_id)
+    key = os.getenv("STUDIO_INTERNAL_KEY", "")
+    if len(key) < 32:
+        raise HTTPException(503, "Создание контакта недоступно")
+    return await studio_new_booking_contact(StudioNewContact(name=body.name, phone=body.phone),
+        business_id, user.id, x_studio_key=key, db=db)

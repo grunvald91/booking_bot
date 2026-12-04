@@ -373,10 +373,17 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual(post("booking-confirm",admin_commit,admin_params).status_code,403)
 
+        # A second card was prepared while the same slot was free. Its different
+        # request ID must not permit a second visit after the first commit.
+        competing_preview=post("booking-preview",choice)
+        self.assertEqual(competing_preview.status_code,200,competing_preview.text)
+        competing={**choice,"fingerprint":competing_preview.json()["fingerprint"],
+                   "expires_at":competing_preview.json()["expires_at"],"request_id":"f"*32}
         with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
             confirmed=post("booking-confirm",commit)
             self.assertEqual(confirmed.status_code,200,confirmed.text)
             self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
+            self.assertEqual(post("booking-confirm",competing).status_code,409)
             self.assertEqual(post("booking-confirm",{**commit,"time":"13:00"}).status_code,409)
             with mock.patch("web.api.routes.studio_schedule.clock.time",return_value=commit["expires_at"]):
                 self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())

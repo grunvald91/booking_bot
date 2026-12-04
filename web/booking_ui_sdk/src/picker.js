@@ -5,11 +5,8 @@ function el(tag, cls, text) {
   if(text!==undefined) node.textContent=text;
   return node;
 }
-// Simple shared picker for the draft workflow. Only IDs returned by the host
-// may be selected; the next availability/preview is always fetched by the host.
-export function mountBookingPicker(container,{label,choices,value,onSelect,disabled=false,id,placeholderText="Выберите"}) {
-  if(!(container instanceof HTMLElement)||typeof label!=="string"||
-     !Array.isArray(choices)||typeof onSelect!=="function")throw new TypeError("Invalid picker");
+function validatedChoices(choices) {
+  if(!Array.isArray(choices))throw new TypeError("Invalid picker choices");
   const snapshot=structuredClone(choices);
   const ids=new Set();
   for(const choice of snapshot) {
@@ -19,26 +16,46 @@ export function mountBookingPicker(container,{label,choices,value,onSelect,disab
        ids.has(String(choice.value)))throw new TypeError("Invalid picker choice");
     ids.add(String(choice.value));
   }
+  return snapshot;
+}
+// Local draft selection only. Preserve the native select node and focus when
+// the host refreshes options, selection or disabled state.
+export function mountBookingPicker(container,options) {
+  if(!(container instanceof HTMLElement))throw new TypeError("Invalid picker");
   const wrapper=el("label","sg-booking-picker");
-  wrapper.append(el("span","",label));
+  const caption=el("span","");
   const select=el("select","");
-  const placeholder=el("option","",placeholderText);placeholder.value="";placeholder.disabled=true;
-  select.append(placeholder);
-  for(const choice of snapshot) {
-    const option=el("option","",choice.label);option.value=String(choice.value);select.append(option);
+  wrapper.append(caption,select);
+  let snapshot=[], current, destroyed=false;
+  function update({label,choices,value,onSelect,disabled=false,id,placeholderText="Выберите"}) {
+    if(destroyed)return;
+    if(typeof label!=="string"||typeof onSelect!=="function")throw new TypeError("Invalid picker");
+    const next=validatedChoices(choices);
+    if(!current||JSON.stringify(next)!==JSON.stringify(snapshot)||current.placeholderText!==placeholderText) {
+      const placeholder=el("option","",placeholderText);
+      placeholder.value="";placeholder.disabled=true;
+      const options=next.map(choice=>{
+        const option=el("option","",choice.label);option.value=String(choice.value);return option;
+      });
+      select.replaceChildren(placeholder,...options);
+    }
+    snapshot=next;
+    current={onSelect,placeholderText};
+    caption.textContent=label;
+    if(id)select.id=id;else select.removeAttribute("id");
+    select.value=snapshot.some(c=>String(c.value)===String(value))?String(value):"";
+    select.disabled=disabled||snapshot.length===0;
   }
-  select.value=ids.has(String(value))?String(value):"";
-  select.disabled=disabled||snapshot.length===0;
-  if(id)select.id=id;
+  update(options);
   mounted.get(container)?.destroy();
-  wrapper.append(select);container.replaceChildren(wrapper);
-  let destroyed=false;
-  select.addEventListener("change",event=>{
-    if(!event.isTrusted||destroyed)return;
+  container.replaceChildren(wrapper);
+  select.addEventListener("change",()=>{
+    if(destroyed||select.disabled)return;
     const picked=snapshot.find(c=>String(c.value)===select.value);
-    if(picked)onSelect(picked.value);
+    if(picked)current.onSelect(picked.value);
   });
-  const controller=Object.freeze({destroy(){
+  const controller=Object.freeze({update,destroy(){
+    if(destroyed)return;
     destroyed=true;wrapper.remove();
     if(mounted.get(container)===controller)mounted.delete(container);
   }});

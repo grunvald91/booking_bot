@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
+import { createVoiceGlow, type VoiceGlowController } from './scheduleVoiceGlow.js'
 
 type Phase = 'idle' | 'permission' | 'recording' | 'processing' | 'result' | 'error'
 type Capture = {
@@ -12,7 +13,6 @@ type Capture = {
   ended?: number
   stopTimer?: number
   frame?: number
-  audioContext?: AudioContext
   chunks: Blob[]
   bytes: number
 }
@@ -24,14 +24,11 @@ const FLICK_SPEED = 0.65 // CSS pixels/ms, measured from the last movement
 const MAX_BYTES = 8 * 1024 * 1024
 const MIN_MS = 300
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']
-const emptyLevels = () => Array<number>(20).fill(0)
 
 function releaseAudio(capture: Capture) {
   window.clearTimeout(capture.stopTimer)
   if (capture.frame !== undefined) window.cancelAnimationFrame(capture.frame)
   capture.stream?.getTracks().forEach(track => track.stop())
-  if (capture.audioContext) void capture.audioContext.close().catch(() => undefined)
-  capture.audioContext = undefined
 }
 function discard(capture: Capture) {
   capture.controller.abort()
@@ -55,15 +52,19 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
+  const [voiceError, setVoiceError] = useState('')
   const [epoch, setEpoch] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const [levels, setLevels] = useState(emptyLevels)
   const [held, setHeld] = useState(false)
   const capture = useRef<Capture | null>(null)
   const pointer = useRef<{ id: number; x: number; y: number; timer: number; lastX: number; lastTime: number; velocity: number; activated: boolean } | null>(null)
   const fab = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLElement>(null)
-  const holdIcon = useRef<HTMLSpanElement>(null)
+  const glowRoot = useRef<HTMLDivElement>(null)
+  const glowLabel = useRef<HTMLDivElement>(null)
+  const glowCanvas = useRef<HTMLCanvasElement>(null)
+  const glowKnob = useRef<HTMLDivElement>(null)
+  const glow = useRef<VoiceGlowController | null>(null)
   const cancelHint = useRef<HTMLSpanElement>(null)
   const holdProgress = useRef<HTMLSpanElement>(null)
   const locked = useRef(false)
@@ -72,6 +73,13 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   phaseRef.current = phase
   const suppressClick = useRef(false)
   const active = phase !== 'idle'
+  const transient = phase === 'permission' || phase === 'recording' || phase === 'processing'
+  useEffect(() => {
+    if (!glowRoot.current || !glowLabel.current || !glowCanvas.current || !glowKnob.current) return
+    const controller = createVoiceGlow(glowRoot.current, glowLabel.current, glowCanvas.current, glowKnob.current)
+    glow.current = controller
+    return () => { controller?.destroy(); glow.current = null }
+  }, [])
   const supported = typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
   const configured = online && supported && capability?.configured === true
 
@@ -82,7 +90,6 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       holdProgress.current.style.transition = 'transform 120ms ease-out'
       holdProgress.current.style.transform = 'scaleX(0)'
     }
-    if (holdIcon.current) holdIcon.current.style.transform = ''
     if (cancelHint.current) { cancelHint.current.removeAttribute('data-armed'); cancelHint.current.style.opacity = '' }
   }
   function cancel(force = false) {
@@ -94,9 +101,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     setHeld(false)
     setPhase('idle')
     setText('')
+    setVoiceError('')
     setEpoch(0)
     setElapsed(0)
-    setLevels(emptyLevels())
+    glow.current?.hide()
   }
   useEffect(() => {
     const controller = new AbortController()
@@ -141,7 +149,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     node.focus({ preventScroll: true })
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return
-      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0)
+      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0)
       const first = items[0], last = items[items.length - 1]
       if (!first) { event.preventDefault(); node.focus(); return }
       if (event.shiftKey && (document.activeElement === first || document.activeElement === node || !node.contains(document.activeElement))) { event.preventDefault(); last.focus() }
@@ -160,19 +168,33 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     }
     window.clearTimeout(current.stopTimer)
     setHeld(false)
+    glow.current?.recognize()
     setPhase('processing')
     current.ended = performance.now()
     current.recorder.stop()
     releaseAudio(current)
   }
 
+  function failCapture(message: string) {
+    if (capture.current) discard(capture.current)
+    capture.current = null
+    clearPointer()
+    setHeld(false)
+    glow.current?.hide()
+    setVoiceError(message)
+    // Keep the existing dispatcher component, session and private fields.
+    setPhase(epoch > 0 ? 'result' : 'error')
+  }
+
   async function start(hold: boolean) {
-    if (!configured || capture.current) return
+    if (!configured || capture.current || locked.current) return
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
+    setVoiceError('')
     setHeld(hold)
     setElapsed(0)
-    setLevels(emptyLevels())
+    glow.current?.connecting()
+    if (pointer.current) glow.current?.setKnobX(pointer.current.lastX)
     setPhase('permission')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -188,18 +210,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         if (capture.current !== current || !event.data.size) return
         current.bytes += event.data.size
         if (current.bytes > MAX_BYTES) {
-          cancel()
-          setText('Аудиозапись слишком большая. Попробуйте короткую команду.')
-          setPhase('error')
+          failCapture('Аудиозапись слишком большая. Попробуйте короткую команду.')
           return
         }
         current.chunks.push(event.data)
       }
       recorder.onerror = () => {
         if (capture.current !== current) return
-        cancel()
-        setText('Не удалось записать звук. Проверьте микрофон.')
-        setPhase('error')
+        failCapture('Не удалось записать звук. Проверьте микрофон.')
       }
       recorder.onstop = async () => {
         releaseAudio(current)
@@ -209,67 +227,48 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         const audio = new Blob(current.chunks, { type: recorder.mimeType || current.chunks[0]?.type || 'audio/webm' })
         current.chunks = []
         if (duration < MIN_MS || !audio.size) {
-          cancel()
-          setText('Слишком короткая запись. Удерживайте кнопку до конца фразы.')
-          setPhase('error')
+          failCapture('Слишком короткая запись. Попробуйте ещё раз.')
           return
         }
         try {
           const result = await api.adminVoiceDictate(businessId, audio, duration, date, employeeId, current.controller.signal)
           if (capture.current !== current || current.controller.signal.aborted) return
           if (typeof result.text !== 'string' || result.empty || !result.text.trim()) {
-            setText('Не удалось разобрать речь. Попробуйте ещё раз.')
-            setPhase('error')
+            failCapture('Не удалось разобрать речь. Попробуйте ещё раз.')
           } else {
+            glow.current?.hide()
             setText(result.text)
             setEpoch(value => value + 1)
             setPhase('result')
           }
         } catch {
           if (capture.current !== current || current.controller.signal.aborted) return
-          setText('Не удалось получить распознанный текст. Попробуйте ещё раз или заполните запись вручную.')
-          setPhase('error')
+          failCapture('Не удалось распознать речь. Попробуйте ещё раз.')
         } finally {
-          if (capture.current === current) capture.current = null
+          if (capture.current === current) { glow.current?.hide(); capture.current = null }
         }
       }
       recorder.start(250)
       current.started = performance.now()
+      glow.current?.start(stream)
       setPhase('recording')
       const maxMs = Math.min(60_000, capability?.max_duration_ms ?? 60_000)
       current.stopTimer = window.setTimeout(finish, maxMs)
 
-      // Meter reflects microphone input, not fabricated speech recognition.
-      let analyser: AnalyserNode | undefined
-      try {
-        const ctx = new AudioContext()
-        current.audioContext = ctx
-        analyser = ctx.createAnalyser()
-        analyser.fftSize = 256
-        ctx.createMediaStreamSource(stream).connect(analyser)
-        void ctx.resume().catch(() => undefined)
-      } catch { /* Timer still works if AudioContext is unavailable. */ }
-      const samples = new Uint8Array(256)
+      // VoiceGlow measures actual RMS from the same MediaStream. This loop only updates the timer.
       let last = 0
       const tick = (now: number) => {
         if (capture.current !== current || recorder.state !== 'recording') return
-        if (now - last >= 100) {
+        if (now - last >= 250) {
           last = now
           setElapsed(Math.floor((now - current.started) / 1000))
-          if (analyser) {
-            analyser.getByteTimeDomainData(samples)
-            const rms = Math.sqrt(samples.reduce((sum, value) => sum + ((value - 128) / 128) ** 2, 0) / samples.length)
-            setLevels(prev => [...prev.slice(1), Math.min(1, rms * 5)])
-          }
         }
         current.frame = window.requestAnimationFrame(tick)
       }
       current.frame = window.requestAnimationFrame(tick)
     } catch {
       if (capture.current !== current || current.controller.signal.aborted) return
-      cancel()
-      setText('Нет доступа к микрофону или запись звука не поддерживается. Можно записать клиента вручную.')
-      setPhase('error')
+      failCapture('Нет доступа к микрофону или запись звука не поддерживается.')
     }
   }
 
@@ -279,6 +278,8 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     if (!configured) return
     const { pointerId, clientX, clientY } = event
     event.currentTarget.setPointerCapture(pointerId)
+    glow.current?.arm()
+    glow.current?.setKnobX(clientX)
     const progress = holdProgress.current
     if (progress) {
       progress.style.transition = 'none'
@@ -312,8 +313,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     current.lastX = event.clientX
     current.lastTime = now
     // Direct manipulation: no React render or easing in the tracking phase.
-    const shift = dx > 0 ? dx * .2 : dx < -144 ? -144 + (dx + 144) * .2 : dx
-    if (holdIcon.current) holdIcon.current.style.transform = `translateX(${shift}px)`
+    glow.current?.setKnobX(event.clientX)
     if (cancelHint.current) {
       cancelHint.current.toggleAttribute('data-armed', dx <= -CANCEL_DISTANCE)
       cancelHint.current.style.opacity = String(.65 + .35 * Math.min(1, Math.max(0, -dx / CANCEL_DISTANCE)))
@@ -330,6 +330,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     clearPointer()
     if (shouldCancel) { suppressClick.current = true; cancel(); return }
     if (current.activated) finish()
+    else glow.current?.hide()
   }
   function pointerCancel(event: PointerEvent<HTMLButtonElement>) {
     if (pointer.current?.id !== event.pointerId) return
@@ -354,18 +355,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
       {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
-    <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '')}>
+    <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '') + (transient ? ' is-transient' : '')}>
+      <div ref={glowRoot} className="sched-glow vg" aria-hidden="true"><div className="vg__glow" /><div ref={glowLabel} className="vg__label" /><canvas ref={glowCanvas} className="vg__bars" /><div ref={glowKnob} className="vg__knob" /></div>
       <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
         <div className="sched-voice-heading">
-          <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Распознано' : 'Голосовой ввод'}</strong>
+          <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Голосовая запись' : 'Голосовой ввод'}</strong>
           {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
         </div>
-        {phase === 'recording' && <>
-          <div className="sched-voice-meter" aria-hidden="true">{levels.map((level, index) => <span key={index} style={{ height: 4 + 48 * level }} />)}</div>
-          <p>Произнесите команду. Текст появится после завершения записи.</p>
-        </>}
-        {phase === 'permission' && <p>Разрешите доступ к микрофону. При удержании не отпускайте кнопку до конца фразы.</p>}
-        {phase === 'processing' && <p>Отправляем звук в существующий голосовой модуль ServGo.</p>}
+        {phase === 'permission' && !held && <p>Разрешите доступ к микрофону.</p>}
         {phase === 'result' && <details className="sched-transcript-details">
           <summary>Распознанная команда</summary>
           <label className="sched-voice-label" htmlFor="schedule-voice-text">Исправить текст</label>
@@ -373,13 +370,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
         </details>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
           transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
-        {phase === 'error' && <p role="alert">{text}</p>}
+        {voiceError && !transient && <p role="alert">{voiceError}</p>}
         <div className="sched-voice-actions">
-          {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span ref={holdIcon} className="sched-voice-held-icon"><Mic size={28} /></span></> :
+          {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span aria-hidden="true" /></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
               {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
-              {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => cancel()}>Отмена</button>}
+              {phase === 'error' && configured && <button className="ds-btn ds-btn--primary" type="button" onClick={() => void start(false)}>Повторить голосом</button>}
+              {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (epoch > 0 && transient) failCapture('Уточнение отменено.') ; else cancel() }}>Отмена</button>}
             </>}
         </div>
       </section>
