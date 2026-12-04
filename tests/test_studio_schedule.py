@@ -729,5 +729,53 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)), 4)
 
 
+    async def test_structured_dispatch_approval_and_receipt_relay(self):
+        from uuid import uuid4
+        from web.api.deps import create_token
+        from web.api.routes import admin_voice
+        owner = {"Authorization": "Bearer " + create_token(self.owner_id)}
+        stranger = {"Authorization": "Bearer " + create_token(self.stranger_id)}
+        root = "/admin/schedule/dispatch/"
+        params = {"business_id": self.business_id}
+        surface = {"session_id": str(uuid4()), "selected_date": self.day.isoformat(),
+                   "employee_id": self.master_id}
+        card = {"operation_ref": "sealed_ref", "business_id": self.business_id,
+                "time": "12:00", "day": self.day.isoformat()}
+        receipt = {"business_id": self.business_id, "booking_id": 9,
+                   "request_id": "b"*32, "created": True}
+        confirm = {**surface, "confirmation_id": "a"*32, "revision": 0,
+                   "accept": True, "booking_display": card}
+        recovery = {**surface, "confirmation_id": "a"*32}
+        with mock.patch.object(admin_voice, "_dispatch_call", new_callable=mock.AsyncMock,
+                               return_value={"messages": [], "booking_receipt": receipt}) as relay:
+            self.assertEqual(self.client.post(root+"confirm", params=params, headers=stranger, json=confirm).status_code,403)
+            self.assertEqual(self.client.post(root+"receipt", params=params, headers=stranger, json=recovery).status_code,403)
+            self.assertEqual(self.client.post(root+"receipt", params=params, headers=owner,
+                                             json={**recovery,"user_id":self.stranger_id}).status_code,422)
+            relay.assert_not_awaited()
+            response=self.client.post(root+"confirm",params=params,headers=owner,json=confirm)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()["booking_receipt"],receipt)
+            op,payload,key=relay.await_args.args
+            self.assertEqual((op,payload["user_id"],payload["business_id"]),("confirm",self.owner_id,self.business_id))
+            self.assertEqual(payload["booking_display"],card)
+            relay.return_value={"booking_receipt":receipt,"ok":True,"text":"Проверено"}
+            response=self.client.post(root+"receipt",params=params,headers=owner,json=recovery)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.headers["cache-control"],"private, no-store")
+            self.assertEqual(response.json()["booking_receipt"],receipt)
+            self.assertEqual(relay.await_args.args[0],"receipt")
+            self.assertEqual(relay.await_args.args[1]["confirmation_id"],"a"*32)
+            # Receipt recovery must not depend on the old schedule filter.
+            relay.return_value={"booking_receipt":None,"ok":False,"recovery_state":"declined","text":"Отменено"}
+            response=self.client.post(root+"receipt",params=params,headers=owner,
+                                      json={**recovery,"employee_id":999999,"abandon":True})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertTrue(relay.await_args.args[1]["abandon"])
+            self.assertEqual(response.json()["recovery_state"],"declined")
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
+
+
 if __name__ == '__main__':
     unittest.main()

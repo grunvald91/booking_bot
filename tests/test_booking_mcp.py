@@ -250,6 +250,18 @@ class BookingMCPTest(unittest.TestCase):
             altered = booking_mcp.mint_approval_token(self.scope,ref,"confirm",displayed={**displayed,"new_status":"confirmed"})
             self.assertEqual(post("confirm",altered).status_code,403)
             write.assert_not_awaited()
+            from fastapi import HTTPException
+            original_decode = booking_mcp._decode_scope
+            attempts = 0
+            def expire_before_write(*args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 2:
+                    raise HTTPException(401, "Expired")
+                return original_decode(*args, **kwargs)
+            with mock.patch.object(booking_mcp,"_decode_scope",side_effect=expire_before_write):
+                self.assertEqual(post("confirm",confirm).status_code,401)
+            write.assert_not_awaited()
             response = post("confirm",confirm)
             self.assertEqual(response.status_code,200,response.text)
             self.assertEqual(response.json(),receipt)

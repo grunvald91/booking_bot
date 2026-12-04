@@ -269,6 +269,11 @@ async def _approval_response(request: Request, action: str):
         kwargs = {"business_id": scope.business_id, "user_id": scope.user_id,
                   "x_studio_key": key, "db": db}
         if action == "confirm":
+            # Do not let a token authenticated before a slow body or database
+            # lookup authorize a new mutation after its validity window.
+            current_scope, current_claims = _decode_scope(request.headers, _approval_key(), APPROVAL_AUDIENCE)
+            if current_scope != scope or current_claims != claims:
+                raise HTTPException(401, "Approval authorization changed")
             response = await getattr(studio_schedule, confirm_handler)(body=commit, **kwargs)
             model = operation.output_model
         else:
