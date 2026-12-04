@@ -14,6 +14,8 @@ try:
 except ImportError:
     raise unittest.SkipTest('Optional MCP SDK is tested in Booking MCP protocol CI') from None
 from web.api import booking_mcp
+from web.api.booking_mcp_preview import resolve_preview
+from cryptography.fernet import Fernet
 
 SIGNING = "m" * 40
 STUDIO = "s" * 40
@@ -22,7 +24,8 @@ STUDIO = "s" * 40
 class BookingMCPTest(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ, {"BOOKING_MCP_SIGNING_KEY": SIGNING,
-                                           "STUDIO_INTERNAL_KEY": STUDIO})
+                                           "STUDIO_INTERNAL_KEY": STUDIO,
+                                           "BOOKING_MCP_PREVIEW_KEY": Fernet.generate_key().decode()})
         env.start()
         self.addCleanup(env.stop)
         self.scope = booking_mcp.ActorScope(7, 17)
@@ -73,12 +76,16 @@ class BookingMCPTest(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(response.headers["cache-control"],"private, no-store")
         tools = response.json()["result"]["tools"]
-        self.assertEqual({t["name"] for t in tools},{"booking_options","find_contacts","list_bookings"})
+        self.assertEqual({t["name"] for t in tools},{"booking_options","find_contacts","list_bookings",
+                         "prepare_booking","prepare_reschedule","prepare_cancellation","prepare_service_change"})
         for tool in tools:
             self.assertNotIn("business_id",tool["inputSchema"]["properties"])
             self.assertNotIn("user_id",tool["inputSchema"]["properties"])
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertIn("outputSchema",tool)
+            if tool["name"].startswith("prepare_"):
+                self.assertNotIn("fingerprint",tool["outputSchema"]["properties"])
+                self.assertIn("operation_ref",tool["outputSchema"]["properties"])
 
         payload = {"business_id":17,"today":"2026-12-04","timezone":"Europe/Moscow",
                    "day":None,"service_id":None,"services":[],"resources":[],"slots":[],
@@ -134,6 +141,44 @@ class BookingMCPTest(unittest.TestCase):
             reply = self.request("tools/call",{"name":"find_contacts","arguments":{"q":"1234"}}).json()["result"]
             self.assertTrue(reply["isError"])
             self.assertNotIn("Марина",json.dumps(reply,ensure_ascii=False))
+
+    def test_prepare_booking_seals_exact_selection_and_never_commits(self):
+        self.initialize()
+        from starlette.responses import JSONResponse
+        from fastapi import HTTPException
+        import time
+        choice = {"contact_key":"m:3","service_id":4,"resource_id":5,
+                  "day":"2026-12-05","time":"12:00"}
+        preview = {**choice,"business_id":17,"business_name":"Салон",
+                   "client_name":"Марина","phone_hint":"•••• 1234",
+                   "service_name":"Стрижка","resource_name":"Алексей",
+                   "duration_minutes":60,"price":1500,"timezone":"Europe/Moscow",
+                   "expires_at":int(time.time())+600,"fingerprint":"f"*64}
+        with mock.patch.object(booking_mcp.studio_schedule,"studio_booking_preview",
+                               new_callable=mock.AsyncMock,return_value=JSONResponse(preview)) as prepare, \
+             mock.patch.object(booking_mcp.studio_schedule,"studio_booking_confirm",new_callable=mock.AsyncMock) as write:
+            result = self.request("tools/call",{"name":"prepare_booking","arguments":choice}).json()["result"]
+            self.assertFalse(result.get("isError",False),result)
+            public = result["structuredContent"]
+            self.assertNotIn("fingerprint",public)
+            self.assertNotIn("f"*64,json.dumps(result))
+            reference = public["operation_ref"]
+            op, commit = resolve_preview(reference,7,17)
+            self.assertEqual(op.name,"confirm_booking")
+            self.assertEqual(commit.model_dump(mode="json",exclude={"request_id","fingerprint","expires_at"}),choice)
+            self.assertEqual(commit.fingerprint,"f"*64)
+            self.assertEqual(resolve_preview(reference,7,17)[1].request_id,commit.request_id)
+            for actor,business in ((8,17),(7,18)):
+                with self.assertRaises(HTTPException):
+                    resolve_preview(reference,actor,business)
+            with self.assertRaises(HTTPException):
+                resolve_preview("x"+reference,7,17)
+            self.assertEqual(prepare.await_args.kwargs["body"].model_dump(mode="json"),choice)
+            self.assertEqual(prepare.await_args.kwargs["business_id"],17)
+            prepare.return_value = JSONResponse({**preview,"time":"13:00"})
+            invalid = self.request("tools/call",{"name":"prepare_booking","arguments":choice}).json()["result"]
+            self.assertTrue(invalid["isError"])
+            write.assert_not_awaited()
 
     def test_token_is_scoped_and_expires(self):
         with mock.patch.object(booking_mcp.time,"time",return_value=100):
