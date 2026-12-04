@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { mountBookingPicker, type BookingPickerChoice } from '../../../../booking_ui_sdk/src/picker.js'
 import '../../../../booking_ui_sdk/src/booking.css'
 
@@ -15,20 +15,17 @@ type Props = {
 // Only IDs offered by the dispatcher can be selected. No writes in this adapter.
 export function BookingSdkPicker({ id, label, choices, value, disabled, onChange }: Props) {
   const container = useRef<HTMLDivElement>(null)
-  const change = useRef(onChange)
-  useEffect(() => { change.current = onChange }, [onChange])
-  const serializedChoices = JSON.stringify(choices)
-  useEffect(() => {
+  const controller = useRef<ReturnType<typeof mountBookingPicker> | null>(null)
+  useLayoutEffect(() => {
+    return () => { controller.current?.destroy(); controller.current = null }
+  }, [])
+  useLayoutEffect(() => {
     const node = container.current
     if (!node) return
-    const focused = node.contains(document.activeElement)
-    const controller = mountBookingPicker(node, {
-      id, label, choices: JSON.parse(serializedChoices) as BookingPickerChoice[],
-      value, disabled, placeholderText: 'Выберите',
-      onSelect: next => change.current(String(next)),
-    })
-    if (focused && !disabled) node.querySelector('select')?.focus()
-    return () => controller.destroy()
-  }, [id, label, serializedChoices, value, disabled])
+    const options = { id, label, choices, value, disabled, placeholderText: 'Выберите',
+      onSelect: (next: string | number) => onChange(String(next)) }
+    if (controller.current) controller.current.update(options)
+    else controller.current = mountBookingPicker(node, options)
+  }, [id, label, choices, value, disabled, onChange])
   return <div ref={container} data-booking-sdk-picker={id} />
 }
