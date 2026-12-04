@@ -133,6 +133,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def check_admin_voice(p, url):
     """Real browser gesture and MediaRecorder; no external STT or booking writes."""
+    import time
     browser = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
     try:
         for width, height in ((390, 844), (1280, 900)):
@@ -141,7 +142,7 @@ def check_admin_voice(p, url):
             context.add_cookies([{"name": "sg_shared", "value": "ok", "url": url}])
             page = context.new_page()
             page.add_init_script("""
-              localStorage.setItem('token','owner-fixture-token');
+              localStorage.setItem('token','fixture.eyJzdWIiOiIxIn0.signature');
               localStorage.setItem('userRole','owner');
               localStorage.setItem('userName','Тестовый владелец');
               localStorage.setItem('adminBusinessId','1');
@@ -152,6 +153,14 @@ def check_admin_voice(p, url):
             voice_text = 'Запиши на массаж завтра'
             dispatch_failure = False
             draft_mode = False
+            structured_mode = False
+            lose_confirmation = False
+            receipt_available = False
+            preview = {"business_id":1,"timezone":"Europe/Moscow","expires_at":int(time.time())+600,
+                       "operation_ref":"sealed_test_ref","business_name":"Салон","contact_key":"m:3",
+                       "client_name":"Марина","phone_hint":"•••• 0001","service_id":11,"service_name":"Массаж",
+                       "resource_id":22,"resource_name":"Алексей","day":"2099-12-01","time":"12:30","duration_minutes":60,"price":1500}
+            receipt = {"business_id":1,"booking_id":123,"request_id":"b"*32,"created":True}
             page.on("pageerror", lambda exc: errors.append(str(exc)))
 
             def api(route):
@@ -175,6 +184,12 @@ def check_admin_voice(p, url):
                     dispatches.append(("message", body))
                     if dispatch_failure:
                         route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
+                        return
+                    if structured_mode:
+                        route.fulfill(json={"messages":[{"id":"mcp-card","seq":2,"role":"assistant","intent":"execute",
+                            "blocks":[{"type":"confirm","confirmation_id":"c"*32,"revision":0,"title":"Новая запись",
+                                "details":[],"confirm_label":"Записать клиента","state":"pending","paid":False,
+                                "booking_operation":"prepare_booking","booking_preview":preview}]}]})
                         return
                     if draft_mode:
                         chip = body.get("chip") or {}
@@ -209,9 +224,19 @@ def check_admin_voice(p, url):
                 elif path == "admin/schedule/dispatch/confirm":
                     body = request.post_data_json
                     dispatches.append(("confirm", body))
+                    if structured_mode:
+                        if lose_confirmation:
+                            route.abort("failed")
+                        else:
+                            route.fulfill(json={"messages":[],"booking_receipt":receipt})
+                        return
                     route.fulfill(json={"messages": [{"id": "test-result", "seq": 3, "role": "assistant", "text": "Запись подтверждена", "blocks": [
                         {"type": "text", "text": "BookingBot подтвердил создание записи №123."}
                     ]}]})
+                elif path == "admin/schedule/dispatch/receipt":
+                    dispatches.append(("receipt",request.post_data_json))
+                    route.fulfill(json={"booking_receipt":receipt if receipt_available else None,
+                                        "ok":receipt_available,"text":"Проверка квитанции"})
                 else:
                     route.fallback()
 
@@ -256,7 +281,7 @@ def check_admin_voice(p, url):
             assert len(uploads) == 1
             headers, body = uploads[0]
             assert headers["content-type"].startswith("multipart/form-data; boundary=")
-            assert headers["authorization"] == "Bearer owner-fixture-token"
+            assert headers["authorization"] == "Bearer fixture.eyJzdWIiOiIxIn0.signature"
             assert b'name="audio"' in body and b'name="selected_date"' in body
             assert b'name="duration_ms"' in body
             assert not errors, errors
@@ -361,6 +386,50 @@ def check_admin_voice(p, url):
             assert draft.locator('#draft-contact').input_value() == 'm:3'
             assert dispatches[-1][1]['session_id'] == previous_session
             assert [kind for kind, _ in dispatches].count("confirm") == 1
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            structured_mode = True
+            draft_mode = False
+            voice_text = "Запиши Марину на массаж"
+            hold()
+            page.mouse.up()
+            sdk = page.locator("[data-booking-sdk-confirmation] .sg-booking-card")
+            sdk.wait_for(timeout=10000)
+            assert sdk.get_by_text("Марина",exact=True).is_visible()
+            assert sdk.get_by_text("01.12.2099, 12:30 (МСК)",exact=True).is_visible()
+            sdk.locator(".sg-booking-primary").evaluate("(node) => node.click()")
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            sdk.locator(".sg-booking-primary").click()
+            sdk.locator('[data-state="done"]').wait_for()
+            assert dispatches[-1][1]["booking_display"] == preview
+            assert dispatches[-1][1]["revision"] == 0
+            assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            # A lost response must survive an actual page reload without a second write.
+            lose_confirmation = True
+            preview = {**preview,"operation_ref":"another_sealed_ref"}
+            hold()
+            page.mouse.up()
+            sdk.wait_for(timeout=10000)
+            sdk.locator(".sg-booking-primary").click()
+            sdk.locator('[data-state="unknown"]').wait_for()
+            assert not sdk.locator(".sg-booking-primary").is_visible()
+            pending = page.evaluate("JSON.parse(localStorage.getItem('servgo.booking.pending.v1:1:1'))")
+            assert pending["confirmationId"] == "c"*32 and "preview" not in pending
+            assert dispatches[-1][1]["session_id"] == pending["surface"]["session_id"]
+            page.reload(wait_until="domcontentloaded")
+            recover = page.get_by_role("button",name="Проверить незавершённую запись",exact=True)
+            recover.wait_for(timeout=15000)
+            assert not plus.is_enabled()
+            recover.click()
+            page.get_by_text("Квитанция пока не подтверждена.",exact=False).wait_for()
+            assert [kind for kind, _ in dispatches].count("confirm") == 3
+            receipt_available = True
+            recover.click()
+            page.get_by_text("Операция подтверждена. Расписание обновлено.",exact=True).wait_for()
+            assert dispatches[-1][0] == "receipt"
+            assert dispatches[-1][1]["session_id"] == pending["surface"]["session_id"]
+            assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
+            assert plus.is_enabled()
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
