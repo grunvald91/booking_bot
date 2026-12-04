@@ -4,6 +4,8 @@ The opaque reference is authenticated encryption, not an authorization token.
 No raw fingerprint or selection metadata is returned outside the server.
 Confirmation is handled separately by the trusted host endpoint; it is not an MCP tool.
 """
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -28,7 +30,7 @@ def _cipher():
     key = os.getenv("BOOKING_MCP_PREVIEW_KEY", "")
     try:
         if not key or key in (os.getenv("BOOKING_MCP_SIGNING_KEY"), os.getenv("STUDIO_INTERNAL_KEY"),
-                              os.getenv("JWT_SECRET")):
+                              os.getenv("JWT_SECRET"), os.getenv("BOOKING_MCP_APPROVAL_KEY")):
             raise ValueError
         return Fernet(key.encode("ascii"))
     except (ValueError, UnicodeError):
@@ -45,6 +47,11 @@ def public_preview_schema(op):
     }
     schema["required"].append("operation_ref")
     return schema
+
+
+def _display_digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
 def seal_preview(op, user_id, business_id, selection, preview):
@@ -68,6 +75,7 @@ def seal_preview(op, user_id, business_id, selection, preview):
     envelope = {
         "v": 1, "actor": user_id, "business": business_id,
         "operation": op.name, "commit": commit.model_dump(mode="json"),
+        "display_digest": _display_digest(public),
     }
     reference = _cipher().encrypt(json.dumps(envelope, separators=(",", ":")).encode()).decode("ascii")
     if len(reference) > MAX_REFERENCE_LENGTH:
@@ -75,7 +83,7 @@ def seal_preview(op, user_id, business_id, selection, preview):
     return {**public, "operation_ref": reference}
 
 
-def resolve_preview(reference, user_id, business_id):
+def resolve_preview(reference, user_id, business_id, *, displayed=None):
     """Private host-side decoding only, not a permission check or a write.
 
     The separate approval endpoint must authenticate the user independently,
@@ -92,6 +100,12 @@ def resolve_preview(reference, user_id, business_id):
         if (data["v"] != 1 or data["actor"] != user_id or data["business"] != business_id
                 or data["operation"] not in PREPARE_TO_CONFIRM):
             raise ValueError
+        if displayed is not None:
+            if not isinstance(displayed, dict) or displayed.get("operation_ref") != reference:
+                raise ValueError
+            public = {k: v for k, v in displayed.items() if k != "operation_ref"}
+            if not hmac.compare_digest(data["display_digest"], _display_digest(public)):
+                raise ValueError
         operation = OPERATIONS[PREPARE_TO_CONFIRM[data["operation"]]]
         commit = operation.input_model.model_validate(data["commit"])
     except (InvalidToken, ValueError, UnicodeError, KeyError, TypeError):
