@@ -1,4 +1,4 @@
-"""Internal, read-only MCP for BookingBot. No model-visible mutation tools.
+"""Internal MCP for BookingBot. Read and prepare only; no model-visible mutation tools.
 
 Run separately from the public booking API; never expose this private service
 through the public reverse proxy. The trusted host supplies a short-lived,
@@ -19,22 +19,32 @@ from starlette.responses import JSONResponse
 
 from .booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
 from .database import Business, async_session
+from .booking_mcp_preview import seal_preview, public_preview_schema
 from .routes import studio_schedule
 
 AUDIENCE = "servgo-booking-mcp"
 ISSUER = "servgo-trusted-host"
 MAX_TTL = 120
-READ_OPERATIONS = {op.name: op for op in BOOKING_OPERATIONS
-                   if op.audience == "agent" and op.phase == "read"}
+AGENT_OPERATIONS = {op.name: op for op in BOOKING_OPERATIONS
+                    if op.audience == "agent" and op.phase in ("read", "prepare")}
+READ_OPERATIONS = {name: op for name, op in AGENT_OPERATIONS.items() if op.phase == "read"}
 DESCRIPTIONS = {
     "booking_options": "List active services, resources and, with service_id and day, live available slots (Moscow time).",
     "find_contacts": "Find CRM contacts by name or last four phone digits, or by an exact contact key. Returns masked phone only.",
     "list_bookings": "List active visits by date or contact, or read one exact booking by ID.",
+    "prepare_booking": "Prepare a new booking using verified contact, service, resource, date and time. Does not create a booking; show the preview for separate user approval.",
+    "prepare_reschedule": "Prepare a change of time, date or resource of an existing booking. Does not change the booking.",
+    "prepare_cancellation": "Prepare cancellation of one exact existing booking. Does not cancel it.",
+    "prepare_service_change": "Prepare a service change on an existing booking. Does not change it.",
 }
 HANDLERS = {
     "booking_options": "studio_booking_options",
     "find_contacts": "studio_booking_contacts",
     "list_bookings": "studio_move_list",
+    "prepare_booking": "studio_booking_preview",
+    "prepare_reschedule": "studio_move_preview",
+    "prepare_cancellation": "studio_cancel_preview",
+    "prepare_service_change": "studio_service_preview",
 }
 
 
@@ -113,26 +123,27 @@ async def list_tools(ctx, params):
     return ListToolsResult(tools=[
         Tool(name=op.name, description=DESCRIPTIONS[op.name],
              input_schema=op.input_model.model_json_schema(),
-             output_schema=op.output_model.model_json_schema(),
+             output_schema=public_preview_schema(op) if op.phase == "prepare" else op.output_model.model_json_schema(),
              annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False,
-                                         idempotent_hint=True, open_world_hint=False))
-        for op in READ_OPERATIONS.values()
+                                         idempotent_hint=op.phase == "read", open_world_hint=False))
+        for op in AGENT_OPERATIONS.values()
     ])
 
 
 async def call_tool(ctx, params):
     try:
         scope = _request_actor(ctx)
-        op = READ_OPERATIONS.get(params.name)
+        op = AGENT_OPERATIONS.get(params.name)
         if op is None:
-            return _failure("unknown_tool", "This tool is not available in the read-only booking MCP.")
+            return _failure("unknown_tool", "This tool is not available in the booking MCP.")
         arguments = op.input_model.model_validate(params.arguments or {})
         if op.name == "find_contacts" and sum(c.isdigit() for c in arguments.q) > 4:
             return _failure("invalid_input", "Use a client name or only the last four phone digits.")
         async with async_session() as db:
             key = await _check_actor(db, scope)
             handler = getattr(studio_schedule, HANDLERS[op.name])
-            response = await handler(**arguments.model_dump(), business_id=scope.business_id,
+            values = {"body": arguments} if op.phase == "prepare" else arguments.model_dump()
+            response = await handler(**values, business_id=scope.business_id,
                                      user_id=scope.user_id, x_studio_key=key, db=db)
             if response.status_code != 200:
                 return _failure("unavailable", "BookingBot did not return a successful result.")
@@ -142,7 +153,8 @@ async def call_tool(ctx, params):
             # Check live role again with a fresh transaction before releasing data.
         async with async_session() as db:
             await _check_actor(db, scope)
-        result = data.model_dump(mode="json")
+        result = (seal_preview(op, scope.user_id, scope.business_id, arguments, data)
+                  if op.phase == "prepare" else data.model_dump(mode="json"))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
                               structured_content=result)
     except ValidationError:
@@ -151,7 +163,7 @@ async def call_tool(ctx, params):
         # Never forward raw exceptions or database/private contact values.
         code = {401:"authentication_required", 403:"permission_denied", 404:"not_found",
                 409:"conflict", 410:"expired", 422:"invalid_input", 503:"unavailable"}.get(exc.status_code, "unavailable")
-        return _failure(code, "BookingBot could not complete this read. Check access or parameters.")
+        return _failure(code, "BookingBot could not complete this operation. Check access or parameters.")
 
 
 def create_app():
