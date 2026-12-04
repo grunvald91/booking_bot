@@ -30,7 +30,7 @@ class BookingMCPTest(unittest.TestCase):
         self.headers = {"Authorization": "Bearer " + self.token,
                         "Accept": "application/json, text/event-stream",
                         "MCP-Protocol-Version": "2025-11-25"}
-        self.client = TestClient(booking_mcp.create_app())
+        self.client = TestClient(booking_mcp.create_app(), base_url="http://127.0.0.1")
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
         self.db = mock.AsyncMock()
