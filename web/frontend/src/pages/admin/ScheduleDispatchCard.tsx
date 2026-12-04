@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
+import { BookingSdkConfirmation } from './BookingSdkConfirmation'
+import { verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
+import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
 import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
 
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
@@ -110,6 +113,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const [sentTranscript, setSentTranscript] = useState('')
   const blockedConfirm = useRef<string | null>(null)
   const [uncertain, setUncertain] = useState(false)
+  const [structuredUnknown, setStructuredUnknown] = useState(false)
   const request = useRef<AbortController | null>(null)
   const privateNumbers = useRef(new Map<string, Set<string>>())
   const [draftDirty, setDraftDirty] = useState(false)
@@ -119,7 +123,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   // Every mutation of a booking still goes through a separate explicit
   // confirmation request. An ambiguous confirm response is never retried.
   async function send(operation: Operation, values: Record<string, unknown>, recover = false) {
-    if (request.current || (uncertain && operation === 'messages')) return
+    if (request.current || ((uncertain || readPendingApproval(businessId)) && operation === 'messages')) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -232,20 +236,64 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     setShowFollowup(true)
     requestAnimationFrame(() => followupInput.current?.focus())
   }
+  async function structuredAction(payload: BookingCardPayload, action: 'confirm' | 'result') {
+    if (!currentCard || request.current || !visible || currentCard.paid ||
+      currentCard.booking_operation !== payload.operation || !currentCard.booking_preview ||
+      currentCard.booking_preview.operation_ref !== payload.preview.operation_ref) return null
+    const id = currentCard.confirmation_id
+    const existing = readPendingApproval(businessId)
+    if (action === 'confirm' && (!pending || existing)) return null
+    if (action === 'result' && existing?.confirmationId !== id) return null
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true); setError(''); onLock(true)
+    try {
+      if (action === 'confirm') {
+        const old = payload.preview.old as { booking_id?: number } | undefined
+        savePendingApproval(businessId, { surface, confirmationId: id, operation: payload.operation,
+          ...(old ? { bookingId: old.booking_id } : {}) })
+        blockedConfirm.current = id
+      }
+      setUncertain(true); setStructuredUnknown(true)
+      const result = action === 'confirm'
+        ? await api.adminScheduleDispatch(businessId, 'confirm', surface,
+            { confirmation_id: id, revision: currentCard.revision, accept: true, booking_display: payload.preview }, controller.signal)
+        : await api.adminScheduleReceipt(businessId, existing!.surface, id, controller.signal)
+      if (controller.signal.aborted) return null
+      const receipt = result.booking_receipt
+      if (!verifiedReceipt(payload.operation, payload.preview, receipt)) return null
+      clearPendingApproval(businessId, id)
+      setUncertain(false); setStructuredUnknown(false); onRefresh()
+      return receipt
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(readPendingApproval(businessId) ? 'Результат не подтверждён. Проверьте квитанцию.' : 'Не удалось сохранить данные для восстановления. Запрос не отправлен.')
+        setUncertain(true); setStructuredUnknown(true)
+      }
+      return null
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); onLock(false) }
+    }
+  }
   const confirm = (accept: boolean) => {
-    if (!currentCard || !pending || busy) return
+    if (!currentCard || !pending || busy || (accept && currentCard.booking_preview)) return
     void send('confirm', { confirmation_id: currentCard.confirmation_id, revision: currentCard.revision, accept })
   }
 
   return <div className="sched-dispatch" hidden={!visible}>
     {busy && <p className="sched-dispatch-progress" role="status"><Loader2 size={17} className="animate-spin" /> Проверяю данные…</p>}
     {error && <p role="alert">{error}</p>}
-    {uncertain && <button className="ds-btn ds-btn--ghost" disabled={busy}
+    {uncertain && !structuredUnknown && <button className="ds-btn ds-btn--ghost" disabled={busy}
       onClick={() => void send('state', {}, true)}>Проверить состояние записи</button>}
     {latest?.intent === 'failed' && !busy && !uncertain && <button type="button" className="ds-btn ds-btn--ghost" onClick={() => sendText(transcript)}>Повторить команду</button>}
     {blocks.filter(b => b.type === 'text').map((block, index) =>
       <p key={index}>{block.type === 'text' ? (block.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера') ? 'Не получилось подготовить запись. Попробуйте ещё раз.' : block.text) : ''}</p>)}
-    {currentCard && <div className="sched-dispatch-card" aria-label="Карточка записи">
+    {currentCard?.booking_preview && currentCard.booking_operation ? <BookingSdkConfirmation
+      key={currentCard.confirmation_id + ':' + currentCard.revision}
+      operation={currentCard.booking_operation} preview={currentCard.booking_preview} businessId={businessId}
+      disabled={busy || !visible || currentCard.paid} state={currentCard.state}
+      onConfirm={payload => structuredAction(payload, 'confirm')} onReceipt={payload => structuredAction(payload, 'result')}
+      onEdit={pending ? () => { if (!request.current && !uncertain) onVoice() } : undefined} /> : currentCard && !currentCard.booking_preview && !currentCard.booking_operation && <div className="sched-dispatch-card" aria-label="Карточка записи">
       <div className="sched-dispatch-head">
         <h3>{currentCard.confirm_label === 'Записать клиента' ? 'Новая запись' : currentCard.title}</h3>
         {currentCard.confirm_label === 'Записать клиента' && pending && <span className="sched-dispatch-slot"><Check size={13} /> Слот проверен</span>}
