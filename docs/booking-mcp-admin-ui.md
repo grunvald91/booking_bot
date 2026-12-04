@@ -22,8 +22,7 @@ remain authoritative. A failed storage write prevents sending confirmation.
 After a lost response/reload, the user can request only the receipt for the
 same stored confirmation via the authenticated relay. A missing receipt is
 not proof that the booking failed. The pending marker remains until a valid
-receipt. The current pilot does not provide an automatic abandonment policy;
-unresolved cases need manual schedule review/support. A browser without
+receipt. Recovery distinguishes a never-accepted confirmation from an accepted operation with unknown outcome. The user can explicitly dismiss a never-accepted card under the server row lock; a delayed acceptance cannot execute it. Accepted operations with no receipt remain unresolved and require manual schedule review/support. A browser without
 localStorage cannot approve structured cards. Account changes invalidate
 active recovery requests.
 
@@ -33,3 +32,7 @@ exact display payload, synthetic-click rejection, verified success, ambiguous
 gateway response, reload and receipt-only recovery. It is not a real
 two-service production smoke. The mode remains disabled in Growth until
 deployment/network/secret setup and cross-repository tests are verified.
+
+## P4 architecture review gate
+
+The dispatcher still uses its typed structured JSON decision layer; it is not native model function calling. The host invokes MCP tools independently of the model. The two services must be tested together on the actual private deployment topology with separate credentials, including live role, original preview, confirmation and durable receipt. No production activation is implied by isolated CI success.
