@@ -74,6 +74,21 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
                 yield db
         app.dependency_overrides[get_db] = session
         self.client = TestClient(app)
+        from web.api.booking_contract import BOOKING_OPERATIONS
+        contracts = {(op.method, op.path): op for op in BOOKING_OPERATIONS}
+
+        def check_contract(response):
+            # Validate the actual HTTP JSON, even for JSONResponse endpoints
+            # that bypass FastAPI's automatic response validation.
+            operation = contracts.get((response.request.method, response.request.url.path))
+            if operation is not None and response.status_code == 200:
+                response.read()
+                data = response.json()
+                checked = operation.output_model.model_validate(data)
+                self.assertEqual(checked.model_dump(mode="json"), data)
+                self.assertEqual(response.headers["cache-control"], "private, no-store")
+
+        self.client.event_hooks["response"].append(check_contract)
 
     async def asyncTearDown(self):
         self.client.close(); await self.engine.dispose(); self.env.stop()
@@ -84,6 +99,35 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         if user_id == 0:
             del params['user_id']
         return self.client.get('/internal/studio/schedule', headers={'X-Studio-Key': key}, params=params)
+
+    async def test_booking_contract_registry_matches_live_routes(self):
+        from web.api.booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
+        from pydantic import ValidationError
+        self.assertEqual(BOOKING_CONTRACT_VERSION, "1.0")
+        schema = self.client.get("/openapi.json").json()
+        self.assertEqual(len({op.name for op in BOOKING_OPERATIONS}), 16)
+        self.assertEqual(len({(op.method,op.path) for op in BOOKING_OPERATIONS}), 16)
+        for op in BOOKING_OPERATIONS:
+            route = schema["paths"][op.path][op.method.lower()]
+            ref = route["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+            self.assertTrue(ref.endswith("/" + op.output_model.__name__), ref)
+            if op.method == "POST":
+                ref = route["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+                self.assertTrue(ref.endswith("/" + op.input_model.__name__), ref)
+            else:
+                params = {p["name"] for p in route["parameters"] if p["in"] == "query"}
+                self.assertEqual(params, set(op.input_model.model_fields) | {"user_id","business_id"})
+            self.assertNotIn("user_id", op.input_model.model_fields)
+            self.assertNotIn("business_id", op.input_model.model_fields)
+            with self.assertRaises(ValidationError):
+                op.input_model.model_validate({"business_id": 999})
+            if op.audience == "agent":
+                self.assertIn(op.phase, ("read", "prepare"))
+                self.assertFalse({"request_id","fingerprint","expires_at","phone"} & set(op.input_model.model_fields))
+            else:
+                self.assertIn(op.phase, ("private_contact","confirm","receipt"))
+        self.assertNotIn(("GET","/internal/studio/schedule"),
+                         {(op.method,op.path) for op in BOOKING_OPERATIONS})
 
     async def test_returns_the_days_bookings_with_client_contacts(self):
         body = self.ask().json()
