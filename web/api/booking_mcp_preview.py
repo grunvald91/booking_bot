@@ -2,7 +2,7 @@
 
 The opaque reference is authenticated encryption, not an authorization token.
 No raw fingerprint or selection metadata is returned outside the server.
-There is no HTTP confirmation endpoint or agent-callable commit in this module.
+Confirmation is handled separately by the trusted host endpoint; it is not an MCP tool.
 """
 import json
 import os
@@ -54,7 +54,8 @@ def seal_preview(op, user_id, business_id, selection, preview):
     public = preview.model_dump(mode="json")
     # Check that the signed preview actually describes the requested selection.
     target = public if op.name == "prepare_booking" else public.get("new", public["old"])
-    if any(target.get(key) != value for key, value in values.items()):
+    if (any(target.get(key) != value for key, value in values.items())
+            or (op.name != "prepare_booking" and public["old"]["booking_id"] != values["booking_id"])):
         raise HTTPException(409, "Unexpected booking preview parameters")
     expiry = public["expires_at"]
     now = int(time.time())
@@ -77,7 +78,7 @@ def seal_preview(op, user_id, business_id, selection, preview):
 def resolve_preview(reference, user_id, business_id):
     """Private host-side decoding only, not a permission check or a write.
 
-    A future approval endpoint must authenticate the user independently,
+    The separate approval endpoint must authenticate the user independently,
     bind explicit approval to this exact reference, and call the existing
     BookingBot confirmation/receipt handlers. The original request_id
     is stable across retries. The existing handler remains responsible
