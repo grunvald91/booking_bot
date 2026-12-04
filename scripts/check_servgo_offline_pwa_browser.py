@@ -156,6 +156,7 @@ def check_admin_voice(p, url):
             structured_mode = False
             lose_confirmation = False
             receipt_available = False
+            not_accepted = False
             preview = {"business_id":1,"timezone":"Europe/Moscow","expires_at":int(time.time())+600,
                        "operation_ref":"sealed_test_ref","business_name":"Салон","contact_key":"m:3",
                        "client_name":"Марина","phone_hint":"•••• 0001","service_id":11,"service_name":"Массаж",
@@ -235,8 +236,12 @@ def check_admin_voice(p, url):
                     ]}]})
                 elif path == "admin/schedule/dispatch/receipt":
                     dispatches.append(("receipt",request.post_data_json))
-                    route.fulfill(json={"booking_receipt":receipt if receipt_available else None,
-                                        "ok":receipt_available,"text":"Проверка квитанции"})
+                    if not_accepted:
+                        state = "declined" if request.post_data_json.get("abandon") is True else "not_accepted"
+                        route.fulfill(json={"booking_receipt":None,"ok":False,"recovery_state":state,"text":"Проверка квитанции"})
+                    else:
+                        route.fulfill(json={"booking_receipt":receipt if receipt_available else None,
+                                            "ok":receipt_available,"text":"Проверка квитанции"})
                 else:
                     route.fallback()
 
@@ -432,6 +437,29 @@ def check_admin_voice(p, url):
             assert dispatches[-1][1]["session_id"] == pending["surface"]["session_id"]
             assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
             assert plus.is_enabled()
+            # When the original approval never reached Growth, recovery must
+            # offer explicit dismissal rather than leave the schedule locked.
+            receipt_available = False
+            not_accepted = True
+            preview = {**preview,"operation_ref":"unaccepted_ref"}
+            hold()
+            page.mouse.up()
+            sdk.wait_for(timeout=10000)
+            sdk.locator(".sg-booking-primary").click()
+            sdk.locator('[data-state="unknown"]').wait_for()
+            page.reload(wait_until="domcontentloaded")
+            recover.wait_for(timeout=15000)
+            recover.click()
+            abandon = page.get_by_role("button",name="Отменить неподтверждённую операцию",exact=True)
+            abandon.wait_for(timeout=10000)
+            assert not plus.is_enabled()
+            assert dispatches[-1][0] == "receipt" and "abandon" not in dispatches[-1][1]
+            abandon.click()
+            page.get_by_text("Неподтверждённая операция отменена. Можно создать новую запись.",exact=True).wait_for()
+            assert dispatches[-1][0] == "receipt" and dispatches[-1][1]["abandon"] is True
+            assert [kind for kind, _ in dispatches].count("confirm") == 4
+            assert plus.is_enabled()
+            assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
