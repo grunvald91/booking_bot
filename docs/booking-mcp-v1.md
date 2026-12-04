@@ -47,9 +47,9 @@ or receipt tool is exposed to the model.
 
 The Booking MCP protocol GitHub Actions workflow installs the pinned SDK and
 runs the HTTP JSON-RPC tests with the existing Studio route integration suite.
-The MCP transport tests mock database sessions and the selected route results;
-the existing Studio integration tests exercise the real database/route logic
-on SQLite. Production PostgreSQL, actual host token issuance and network
+The MCP transport tests mock database sessions and selected route results;
+the Studio integration suite also exercises a real MCP prepare → approve →
+receipt → replay path on SQLite, using the existing database and booking handlers. Production PostgreSQL, actual host token issuance and network
 integration must be tested separately.
 
 ## P2.2: preview and trusted approval
@@ -58,17 +58,21 @@ Set BOOKING_MCP_PREVIEW_KEY to an independently generated Fernet key; set
 BOOKING_MCP_APPROVAL_KEY to a separate secret of at least 32 characters.
 No database migration or in-memory cross-worker state is needed: the opaque
 operation_ref seals the exact selection, BookingBot fingerprint, expiry and
-stable request_id in authenticated ciphertext. Its contents cannot be edited
+stable request_id and a digest of the original displayed fields in authenticated ciphertext. Its contents cannot be edited
 by the model. It is not consent, and is not sufficient to make a write.
 
 The host must render the original structured tool result directly, not a
 model-generated description, and bind the actual authenticated UI approval
 of that exact card to the reference. Only then may the trusted host call
-mint_approval_token(scope, reference, 'confirm') and POST {operation_ref}
+mint_approval_token(scope, reference, 'confirm', displayed=original_card) and POST {operation_ref}
 with its separate bearer credential to /internal/booking-approval/confirm.
 The receipt-only route /internal/booking-approval/result requires a token
 bound to action 'result'. Both are private loopback endpoints, not MCP tools.
 The token is scoped to the same user, company, exact reference and action.
+Confirmation also verifies the signed digest of the exact displayed data against
+its sealed original. The host needs only the approval signing key, not the
+preview encryption key. The host must still validate that the user approved
+that original card, not a model-generated reconstruction.
 BookingBot performs the existing signed preview, expiry, authorization,
 resource locking, receipt and idempotency checks. The host should check the
 receipt after an ambiguous response, not automatically retry a write.
