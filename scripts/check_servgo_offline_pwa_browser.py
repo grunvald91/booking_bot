@@ -420,6 +420,8 @@ def check_admin_voice(p, url):
             recover = page.get_by_role("button",name="Проверить незавершённую запись",exact=True)
             recover.wait_for(timeout=15000)
             assert not plus.is_enabled()
+            assert page.locator(".sched-recovery-slot").get_by_role("button",name="Проверить незавершённую запись",exact=True).count() == 1
+            assert recover.evaluate("(el) => {const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}")
             recover.click()
             page.get_by_text("Квитанция пока не подтверждена.",exact=False).wait_for()
             assert [kind for kind, _ in dispatches].count("confirm") == 3
