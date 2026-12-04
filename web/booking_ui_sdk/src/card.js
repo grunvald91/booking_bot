@@ -39,7 +39,7 @@ function explanation() {
 // The host must pass the original MCP structuredContent, and authorize
 // confirm/receipt using its own current authenticated session. No HTTP, keys,
 // global event bus, or model-controlled callback is provided by this package.
-export function mountBookingCard(container,{operation,preview,businessId,onConfirm,onReceipt,onEdit,initialState="ready",disabled=false}) {
+export function mountBookingCard(container,{operation,preview,businessId,onConfirm,onReceipt,onEdit,initialState="ready",disabled=false,retainOnEdit=false}) {
   if(!(container instanceof HTMLElement) || typeof onConfirm!=="function" ||
      typeof onReceipt!=="function") throw new TypeError("Trusted host callbacks required");
   const p=parsePreview(operation,preview,businessId);
@@ -101,7 +101,8 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
   receipt.addEventListener("click",event=>void submit(event,"receipt"));
   edit.addEventListener("click",event=>{
     if(!event.isTrusted||destroyed||disabled||!["ready","expired"].includes(state)||typeof onEdit!=="function")return;
-    // The host invalidates this exact card on successful revision replacement.
+    // Hosts that manage revisions can keep the card while editing.
+    if(!retainOnEdit)destroy();
     onEdit({operation,preview:p});
   });
   function destroy() {
