@@ -188,6 +188,15 @@ def check_admin_voice(p, url):
                             "availability":("available" if params.get("time") == "12:30" else "unavailable") if params.get("service_id") else "incomplete",
                             "suggested_times":["11:30","12:30"] if params.get("service_id") else []}]}]})
                         return
+                    if body.get("text") == "Запиши на массаж послезавтра":
+                        route.fulfill(json={"messages":[{"id":"test-card","seq":2,"role":"assistant",
+                            "intent":"execute","blocks":[{"type":"confirm","confirmation_id":"a"*32,
+                            "revision":1,"title":"Создать запись клиента?","details":["Клиент: Тестовый клиент",
+                            "Услуга: Массаж","Мастер: Тестовый мастер","Дата и время (Москва): 2099-12-03 18:00"],
+                            "confirm_label":"Записать клиента","state":"pending","paid":False}]},
+                            {"id":"edit-ack","seq":4,"role":"assistant","intent":"edit_card",
+                            "blocks":[{"type":"text","text":"Параметры обновлены."}]}]})
+                        return
                     route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
                         {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
                          "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
@@ -262,11 +271,12 @@ def check_admin_voice(p, url):
             page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
             assert [kind for kind, _ in dispatches] == ["message", "message"]
             assert dispatches[1][1]["text"] == "Запиши на массаж послезавтра"
+            assert card.get_by_text("2099-12-03 18:00", exact=True).is_visible()
             card.get_by_role("button", name="Записать", exact=True).click()
             page.get_by_text("BookingBot подтвердил создание записи №123.", exact=True).wait_for(timeout=10000)
             assert [kind for kind, _ in dispatches] == ["message", "message", "confirm"]
             assert dispatches[2][1]["confirmation_id"] == "a" * 32
-            assert dispatches[2][1]["revision"] == 0 and dispatches[2][1]["accept"] is True
+            assert dispatches[2][1]["revision"] == 1 and dispatches[2][1]["accept"] is True
             assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             assert len(uploads) == 1
