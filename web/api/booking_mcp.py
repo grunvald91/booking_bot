@@ -7,6 +7,7 @@ actor-and-tenant-bound service token, not a model argument.
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ from .booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
 from .database import Business, async_session
 from .booking_mcp_preview import seal_preview, public_preview_schema, resolve_preview, MAX_REFERENCE_LENGTH
 from .routes import studio_schedule
+
+logger = logging.getLogger(__name__)
 
 AUDIENCE = "servgo-booking-mcp"
 ISSUER = "servgo-trusted-host"
@@ -68,7 +71,8 @@ class ActorScope:
 
 def _signing_key():
     key = os.getenv("BOOKING_MCP_SIGNING_KEY", "")
-    if len(key) < 32 or key == os.getenv("STUDIO_INTERNAL_KEY", "") or key == os.getenv("JWT_SECRET", ""):
+    if len(key) < 32 or key in (os.getenv("STUDIO_INTERNAL_KEY"), os.getenv("JWT_SECRET"),
+                                os.getenv("BOOKING_MCP_PREVIEW_KEY"), os.getenv("BOOKING_MCP_APPROVAL_KEY")):
         raise HTTPException(503, "MCP is not configured")
     return key
 
@@ -88,7 +92,7 @@ def _reference_digest(reference):
     return hashlib.sha256(reference.encode("utf-8")).hexdigest()
 
 
-def mint_approval_token(scope: ActorScope, reference: str, action: str, ttl: int = 60):
+def mint_approval_token(scope: ActorScope, reference: str, action: str, ttl: int = 60, *, displayed=None):
     """Private host helper. Call only after verified user interaction for confirm.
 
     Model/tool tokens cannot mint or substitute for this credential.
@@ -100,6 +104,10 @@ def mint_approval_token(scope: ActorScope, reference: str, action: str, ttl: int
             or type(ttl) is not int or not 1 <= ttl <= MAX_TTL
             or action not in ("confirm", "result")):
         raise ValueError("Invalid approval scope")
+    if action == "confirm":
+        if displayed is None:
+            raise ValueError("The exact displayed preview is required for approval")
+        resolve_preview(reference, scope.user_id, scope.business_id, displayed=displayed)
     now = int(time.time())
     return jwt.encode({"iss": ISSUER, "aud": APPROVAL_AUDIENCE, "sub": str(scope.user_id),
                        "biz": scope.business_id, "iat": now, "exp": now + ttl,
@@ -186,7 +194,12 @@ async def call_tool(ctx, params):
         op = AGENT_OPERATIONS.get(params.name)
         if op is None:
             return _failure("unknown_tool", "This tool is not available in the booking MCP.")
-        arguments = op.input_model.model_validate(params.arguments or {})
+        raw = params.arguments if params.arguments is not None else {}
+        # JSON numbers only for identifiers and pagination; reject Pydantic coercion.
+        if not isinstance(raw, dict) or any(type(value) is not int for name, value in raw.items()
+                if (name.endswith("_id") or name == "page") and value is not None):
+            return _failure("invalid_input", "Use integer identifiers and pagination.")
+        arguments = op.input_model.model_validate(raw)
         if op.name == "find_contacts" and sum(c.isdigit() for c in arguments.q) > 4:
             return _failure("invalid_input", "Use a client name or only the last four phone digits.")
         async with async_session() as db:
@@ -203,6 +216,9 @@ async def call_tool(ctx, params):
             # Check live role again with a fresh transaction before releasing data.
         async with async_session() as db:
             await _check_actor(db, scope)
+        # Recheck the bearer lifetime after potentially long reads as well.
+        if _request_actor(ctx) != scope:
+            raise HTTPException(401, "Service scope changed")
         result = (seal_preview(op, scope.user_id, scope.business_id, arguments, data)
                   if op.phase == "prepare" else data.model_dump(mode="json"))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
@@ -214,6 +230,10 @@ async def call_tool(ctx, params):
         code = {401:"authentication_required", 403:"permission_denied", 404:"not_found",
                 409:"conflict", 410:"expired", 422:"invalid_input", 503:"unavailable"}.get(exc.status_code, "unavailable")
         return _failure(code, "BookingBot could not complete this operation. Check access or parameters.")
+    except Exception:
+        # The SDK must not serialize raw database errors or private arguments.
+        logger.warning("Booking MCP operation failed unexpectedly")
+        return _failure("unavailable", "BookingBot could not complete this operation.")
 
 
 async def _approval_response(request: Request, action: str):
@@ -260,6 +280,10 @@ async def _approval_response(request: Request, action: str):
         if (receipt.business_id != scope.business_id or receipt.request_id != commit.request_id
                 or (hasattr(commit, "booking_id") and receipt.booking_id != commit.booking_id)):
             raise HTTPException(502, "Unexpected booking receipt")
+    # An already committed operation may outlive access; never disclose a receipt
+    # after revocation. Its durable receipt can still be recovered by an authorized host.
+    async with async_session() as db:
+        await _check_actor(db, scope)
     return JSONResponse(receipt.model_dump(mode="json"), headers={"Cache-Control": "private, no-store"})
 
 
@@ -289,6 +313,11 @@ def create_app():
         except HTTPException as exc:
             await JSONResponse({"error": exc.detail}, status_code=exc.status_code,
                 headers={"Cache-Control": "no-store", **({"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else {})})(scope, receive, send)
+            return
+        except Exception:
+            logger.warning("Private booking approval request failed unexpectedly")
+            await JSONResponse({"error": "Operation state unknown; check receipt"}, status_code=502,
+                               headers={"Cache-Control": "no-store"})(scope, receive, send)
             return
 
         async def private_send(message):
