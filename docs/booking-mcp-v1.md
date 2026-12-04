@@ -1,4 +1,4 @@
-# Booking MCP P2.1 — private read-only server
+# Booking MCP P2 — private read and prepare server
 
 Depends on the Booking API v1 contract (PR #252). The server uses the official
 MCP Python SDK 2.3.0 and exposes Streamable HTTP at /mcp. It is not mounted on
@@ -33,13 +33,15 @@ clients directly to this pilot.
 
 - booking_options: catalogue, resources, service-specific available slots;
 - find_contacts: contact search or exact contact key, masked phone only;
-- list_bookings: list visits or read a selected visit.
+- list_bookings: list visits or read a selected visit;
+- prepare_booking, prepare_reschedule, prepare_cancellation, prepare_service_change:
+  typed signed previews without a booking write.
 
 The tool list and input/output schemas are derived from Booking API v1. The
 server delegates to the existing Studio route functions; no parallel slot
 engine, CRM database, or write implementation. No raw schedule endpoint,
-full phone search, private contact form, preparation, confirmation, payment,
-or receipt tool is exposed by this first read-only slice.
+full phone search, private contact form, confirmation, payment,
+or receipt tool is exposed to the model.
 
 ## Verification
 
@@ -50,8 +52,33 @@ the existing Studio integration tests exercise the real database/route logic
 on SQLite. Production PostgreSQL, actual host token issuance and network
 integration must be tested separately.
 
+## P2.2: preview and trusted approval
+
+Set BOOKING_MCP_PREVIEW_KEY to an independently generated Fernet key; set
+BOOKING_MCP_APPROVAL_KEY to a separate secret of at least 32 characters.
+No database migration or in-memory cross-worker state is needed: the opaque
+operation_ref seals the exact selection, BookingBot fingerprint, expiry and
+stable request_id in authenticated ciphertext. Its contents cannot be edited
+by the model. It is not consent, and is not sufficient to make a write.
+
+The host must render the original structured tool result directly, not a
+model-generated description, and bind the actual authenticated UI approval
+of that exact card to the reference. Only then may the trusted host call
+mint_approval_token(scope, reference, 'confirm') and POST {operation_ref}
+with its separate bearer credential to /internal/booking-approval/confirm.
+The receipt-only route /internal/booking-approval/result requires a token
+bound to action 'result'. Both are private loopback endpoints, not MCP tools.
+The token is scoped to the same user, company, exact reference and action.
+BookingBot performs the existing signed preview, expiry, authorization,
+resource locking, receipt and idempotency checks. The host should check the
+receipt after an ambiguous response, not automatically retry a write.
+Never send approval keys, approval tokens or raw fingerprints to the model.
+
+Host-side authentication, actual click handling and rejection of superseded
+cards still need implementation during UI/dispatcher integration. These
+private endpoints do not by themselves prove that a user clicked. No public
+proxy, deployment, external OAuth, client booking or payment work is included.
+
 ## Next
-P2.2: add safe structured preparation results with trusted server-held
-preview metadata; design a user-bound approval mechanism for confirmations,
-reuse the existing request ID and receipt checks. Do not expose a raw write
-tool, preview fingerprint or model-controlled approval. Then P3 shared UI SDK.
+P3: shared UI SDK and safe rendering of original prepared tool results.
+P4: host-side MCP integration, verified user approvals and end-to-end testing.
