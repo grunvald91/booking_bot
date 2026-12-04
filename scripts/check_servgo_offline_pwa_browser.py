@@ -149,6 +149,9 @@ def check_admin_voice(p, url):
             errors = []
             uploads = []
             dispatches = []
+            voice_text = 'Запиши на массаж завтра'
+            dispatch_failure = False
+            draft_mode = False
             page.on("pageerror", lambda exc: errors.append(str(exc)))
 
             def api(route):
@@ -159,23 +162,50 @@ def check_admin_voice(p, url):
                 elif path == "admin/businesses/1/services":
                     route.fulfill(json=BUSINESS_DETAIL["services"])
                 elif path == "admin/businesses/1/employees":
-                    route.fulfill(json=BUSINESS_DETAIL["employees"])
+                    route.fulfill(json=BUSINESS_DETAIL["employees"] + [{"id": 22, "name": "Алексей", "role": "master", "is_active": True, "service_ids": [11, 12]}])
                 elif path == "admin/bookings" and request.method == "GET":
                     route.fulfill(json=[])
                 elif path == "admin/schedule/voice/capability":
                     route.fulfill(json={"configured": True, "max_duration_ms": 60000})
                 elif path == "admin/schedule/voice/dictate":
                     uploads.append((request.headers, request.post_data_buffer or b""))
-                    route.fulfill(json={"text": "Запиши на массаж завтра", "empty": False})
+                    route.fulfill(json={"text": voice_text, "empty": False})
                 elif path == "admin/schedule/dispatch/messages":
                     body = request.post_data_json
                     dispatches.append(("message", body))
+                    if dispatch_failure:
+                        route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
+                        return
+                    if draft_mode:
+                        chip = body.get("chip") or {}
+                        params = {"client_name":"Марина","phone_hint":"0001","resource_id":"22",
+                                  "resource_query":"Алексей","day":"2099-12-01","time":"12:00", **(chip.get("params") or {})}
+                        route.fulfill(json={"messages":[{"id":"draft-"+str(len(dispatches)), "seq":2,
+                            "role":"assistant","text":"Проверьте карточку", "blocks":[{"type":"admin_booking_draft",
+                            "params":params,"contacts":[{"key":"m:3","name":"Марина","phone_hint":"•••• 0001"}] if params.get("contact_key") else [],
+                            "services":[{"id":11,"name":"Диагностика 11"}],"resources":[{"id":22,"name":"Алексей"}],
+                            "missing":[k for k in ("contact_key","service_id") if not params.get(k)],
+                            "availability":("available" if params.get("time") == "12:30" else "unavailable") if params.get("service_id") else "incomplete",
+                            "suggested_times":["11:30","12:30"] if params.get("service_id") else []}]}]})
+                        return
+                    if body.get("text") == "Запиши на массаж послезавтра":
+                        route.fulfill(json={"messages":[{"id":"test-card","seq":2,"role":"assistant",
+                            "intent":"execute","blocks":[{"type":"confirm","confirmation_id":"a"*32,
+                            "revision":1,"title":"Создать запись клиента?","details":["Клиент: Тестовый клиент",
+                            "Услуга: Массаж","Мастер: Тестовый мастер","Дата и время (Москва): 2099-12-03 18:00"],
+                            "confirm_label":"Записать клиента","state":"pending","paid":False}]},
+                            {"id":"edit-ack","seq":4,"role":"assistant","intent":"edit_card",
+                            "blocks":[{"type":"text","text":"Параметры обновлены."}]}]})
+                        return
                     route.fulfill(json={"messages": [{"id": "test-card", "seq": 2, "role": "assistant", "text": "Проверьте параметры", "blocks": [
                         {"type": "confirm", "confirmation_id": "a" * 32, "revision": 0, "title": "Создать запись клиента?",
                          "details": ["Клиент: Тестовый клиент", "Услуга: Массаж", "Мастер: Тестовый мастер",
                                      "Дата и время (Москва): 2099-12-01 18:00"],
                          "confirm_label": "Записать клиента", "state": "pending", "paid": False}
                     ]}]})
+                elif path == "admin/schedule/dispatch/contact":
+                    dispatches.append(("private_contact", request.post_data_json))
+                    route.fulfill(json={"business_id":1,"contact_key":"m:3","phone_hint":"•••• 0001"})
                 elif path == "admin/schedule/dispatch/confirm":
                     body = request.post_data_json
                     dispatches.append(("confirm", body))
@@ -189,6 +219,7 @@ def check_admin_voice(p, url):
             page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
             plus = page.get_by_role("button", name="Записать клиента", exact=True)
             page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            assert page.locator(".sched-dock").evaluate("(el) => {const children=[...el.children].map(c=>c.getBoundingClientRect());return Math.max(...children.map(c=>c.top))-Math.min(...children.map(c=>c.top)) < 12 && el.scrollWidth <= el.clientWidth + 1}")
             plus.click()
             page.get_by_role("dialog", name="Новая запись").wait_for()
             page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
@@ -206,7 +237,9 @@ def check_admin_voice(p, url):
 
             x, y = hold()
             page.mouse.move(x - 45, y, steps=4)
-            assert page.locator('.sched-voice-held-icon').evaluate('(el) => new DOMMatrix(getComputedStyle(el).transform).m41') < -40
+            assert abs(float(page.locator('.sched-glow .vg__knob').evaluate('(el) => parseFloat(el.style.left)')) - (x - 45)) < 3
+            assert page.locator('.sched-glow canvas').evaluate('(el) => el.width >= 240')
+            assert page.locator('.sched-glow .vg__glow').evaluate('(el) => getComputedStyle(el).backgroundImage.startsWith("radial-gradient")')
             page.mouse.move(x - 100, y, steps=4)
             assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
             page.mouse.up()
@@ -238,11 +271,12 @@ def check_admin_voice(p, url):
             page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
             assert [kind for kind, _ in dispatches] == ["message", "message"]
             assert dispatches[1][1]["text"] == "Запиши на массаж послезавтра"
+            assert card.get_by_text("2099-12-03 18:00", exact=True).is_visible()
             card.get_by_role("button", name="Записать", exact=True).click()
             page.get_by_text("BookingBot подтвердил создание записи №123.", exact=True).wait_for(timeout=10000)
             assert [kind for kind, _ in dispatches] == ["message", "message", "confirm"]
             assert dispatches[2][1]["confirmation_id"] == "a" * 32
-            assert dispatches[2][1]["revision"] == 0 and dispatches[2][1]["accept"] is True
+            assert dispatches[2][1]["revision"] == 1 and dispatches[2][1]["accept"] is True
             assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             assert len(uploads) == 1
@@ -270,6 +304,55 @@ def check_admin_voice(p, url):
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
                 assert len(uploads) == 1, "Interrupted multi-touch sent audio"
                 print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
+            # The dispatcher remains the sole interpreter; a failed response
+            # must not silently open or submit a separate local booking.
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 000 00 01."
+            dispatch_failure = True
+            hold()
+            page.mouse.up()
+            page.get_by_role("button", name="Повторить команду", exact=True).wait_for(timeout=10000)
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            assert "…0001" in dispatches[-1][1]["text"]
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            dispatch_failure = False
+            draft_mode = True
+            hold()
+            page.mouse.up()
+            draft = page.get_by_label("Черновик записи")
+            draft.wait_for(timeout=10000)
+            assert draft.locator("#draft-resource").input_value() == "22"
+            assert draft.locator("#draft-time").input_value() == "12:00"
+            assert draft.locator("#draft-day").input_value() == "2099-12-01"
+            assert draft.locator("#draft-service").input_value() == ""
+            assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
+            assert draft.get_by_label("Телефон нового клиента").input_value() == "+79000000001"
+            assert dispatches[-1][0] == "message" and "8 900 000 00 01" not in dispatches[-1][1]["text"]
+            draft.locator("#draft-service").select_option("11")
+            draft.get_by_role("button", name="Добавить клиента", exact=True).click()
+            page.wait_for_function("() => document.querySelector('#draft-contact')?.value === 'm:3'")
+            assert dispatches[-2] == ("private_contact", {"name":"Марина","phone":"+79000000001"})
+            assert dispatches[-1][1]["chip"]["params"]["service_id"] == "11"
+            assert "phone" not in dispatches[-1][1]["chip"]["params"]
+            draft.get_by_text("Выбранное время занято или недоступно.", exact=True).wait_for()
+            draft.get_by_role("button", name="12:30", exact=True).click()
+            draft.get_by_text("Время свободно по текущему расписанию", exact=True).wait_for()
+            assert draft.locator("#draft-time").input_value() == "12:30"
+            assert dispatches[-1][1]["chip"]["params"]["contact_key"] == "m:3"
+            assert dispatches[-1][1]["chip"]["params"]["time"] == "12:30"
+            # A failed follow-up recognition must not destroy the live draft.
+            previous_session = dispatches[-1][1]["session_id"]
+            voice_text = ''
+            draft.get_by_role('button', name='Уточнить голосом', exact=True).click()
+            page.get_by_text('Слушаю…', exact=True).wait_for(timeout=10000)
+            page.wait_for_timeout(600)
+            page.get_by_role('button', name='Завершить', exact=True).click()
+            page.get_by_text('Не удалось разобрать речь. Попробуйте ещё раз.', exact=True).wait_for(timeout=10000)
+            assert draft.locator('#draft-time').input_value() == '12:30'
+            assert draft.locator('#draft-contact').input_value() == 'm:3'
+            assert dispatches[-1][1]['session_id'] == previous_session
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
     finally:
