@@ -149,7 +149,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
     node.focus({ preventScroll: true })
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return
-      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0)
+      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0)
       const first = items[0], last = items[items.length - 1]
       if (!first) { event.preventDefault(); node.focus(); return }
       if (event.shiftKey && (document.activeElement === first || document.activeElement === node || !node.contains(document.activeElement))) { event.preventDefault(); last.focus() }
