@@ -203,7 +203,10 @@ async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
 
 
 async def _dispatch(operation, body, business_id, user, db, response):
-    await _scope(db, user, business_id, body.employee_id)
+    # Receipt lookup concerns the stored operation, not a possibly retired
+    # employee that happened to be selected when opening the schedule.
+    employee_id = None if operation == "receipt" else body.employee_id
+    await _scope(db, user, business_id, employee_id)
     key = os.getenv("STUDIO_INTERNAL_KEY", "")
     if len(key) < 32:
         raise HTTPException(503, "Диспетчер расписания ещё не настроен")
@@ -215,7 +218,7 @@ async def _dispatch(operation, body, business_id, user, db, response):
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 64_000:
         raise HTTPException(413, "Карточка слишком большая")
     result = await _dispatch_call(operation, payload, key)
-    await _scope(db, user, business_id, body.employee_id)
+    await _scope(db, user, business_id, employee_id)
     response.headers["Cache-Control"] = "private, no-store"
     return result
 
