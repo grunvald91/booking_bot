@@ -579,6 +579,7 @@ export function SchedulePage() {
   })
   const [toolsOpen, setToolsOpen] = useState(false)
   const [focus, setFocus] = useState(false)
+  const [recoverySlot, setRecoverySlot] = useState<HTMLDivElement | null>(null)
   const [toast, setToast] = useState('')
   const [pull, setPull] = useState<null | { dist: number; refreshing: boolean }>(null)
   const [drag, setDrag] = useState<null | { id: number; clientName: string; color: string; x: number; y: number; newMin: number; durMin: number; colIndex: number }>(null)
@@ -1215,6 +1216,7 @@ export function SchedulePage() {
       )}
 
       <div className="sched-page">
+        <div ref={setRecoverySlot} className="sched-recovery-slot" />
         <div className="sched-dock">
           <div className="sched-stepper">
             <button onClick={() => shiftPeriod(-1)} aria-label="Предыдущая дата"><ChevronLeft size={17} /></button>
@@ -1354,7 +1356,7 @@ export function SchedulePage() {
             <ScheduleVoiceButton
               key={`${businessId}:${viewMode}:${viewMode === 'day' ? formatDateISO(dayDate) : weekOffset}:${selectedEmployeeId}:${online}`}
               businessId={businessId} date={viewMode === 'day' ? formatDateISO(dayDate) : null}
-              employeeId={selectedEmployeeId} online={online} onRefresh={() => { void fetchBookings() }} onManual={() => {
+              employeeId={selectedEmployeeId} online={online} recoverySlot={recoverySlot} onRefresh={() => { void fetchBookings() }} onManual={() => {
                 const date = viewMode === 'week' ? new Date() : dayDate
                 const isToday = formatDateISO(date) === todayISO
                 const rounded = Math.ceil(nowMin / 5) * 5
