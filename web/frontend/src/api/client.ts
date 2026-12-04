@@ -749,12 +749,19 @@ export type ScheduleDispatchBlock =
   | { type: 'table'; columns: string[]; rows: string[][] }
   | { type: 'confirm'; confirmation_id: string; revision: number; title: string; details: string[];
       confirm_label: string; state: 'pending' | 'confirmed' | 'declined'; paid: boolean }
+  | { type: 'admin_booking_draft'; params: Record<string, string>; missing: string[];
+      availability?: 'incomplete' | 'available' | 'unavailable' | 'choose_time' | 'unknown'; suggested_times?: string[];
+      contacts: { key: string; name: string; phone_hint: string | null }[];
+      services: { id: number; name: string }[]; resources: { id: number; name: string }[] }
   | { type: 'new_booking_contact' }
-export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; blocks: ScheduleDispatchBlock[] }
+export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; intent?: string | null; blocks: ScheduleDispatchBlock[] }
 export type ScheduleDispatchResponse = { messages: ScheduleDispatchMessage[]; replayed?: boolean }
 export type ScheduleDispatchSurface = { session_id: string; selected_date: string | null; employee_id: number | null }
 
 export const api = {
+  adminScheduleContact: (businessId: number, name: string, phone: string, signal: AbortSignal) =>
+    request<{ business_id: number; contact_key: string; phone_hint: string }>(`/admin/schedule/dispatch/contact?business_id=${businessId}`,
+      { method: 'POST', body: JSON.stringify({ name, phone }), signal, cache: 'no-store' }),
   adminScheduleDispatch: (businessId: number, operation: 'messages' | 'confirm' | 'state',
     surface: ScheduleDispatchSurface, values: Record<string, unknown>, signal: AbortSignal) =>
     request<ScheduleDispatchResponse>(`/admin/schedule/dispatch/${operation}?business_id=${businessId}`,
