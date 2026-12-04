@@ -55,10 +55,11 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const [pendingApproval, setPendingApproval] = useState(() => readPendingApproval(businessId))
   const [recoveryBusy, setRecoveryBusy] = useState(false)
   const [recoveryText, setRecoveryText] = useState('')
+  const [canAbandon, setCanAbandon] = useState(false)
   const recoveryRequest = useRef<AbortController | null>(null)
   useEffect(() => {
     const refresh = () => setPendingApproval(readPendingApproval(businessId))
-    const invalidate = () => { recoveryRequest.current?.abort(); recoveryRequest.current = null; setRecoveryBusy(false); setRecoveryText(''); refresh() }
+    const invalidate = () => { recoveryRequest.current?.abort(); recoveryRequest.current = null; setRecoveryBusy(false); setRecoveryText(''); setCanAbandon(false); refresh() }
     window.addEventListener('servgo-booking-pending-changed', refresh)
     window.addEventListener('storage', refresh)
     window.addEventListener('servgo-account-changed', invalidate)
@@ -72,15 +73,25 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       window.removeEventListener('servgo-logout', invalidate)
     }
   }, [businessId])
-  async function recoverApproval() {
+  async function recoverApproval(abandon = false) {
     const pending = readPendingApproval(businessId)
     if (!pending || recoveryRequest.current || !online) return
     const controller = new AbortController()
     recoveryRequest.current = controller
-    setRecoveryBusy(true); setRecoveryText('')
+    setRecoveryBusy(true); setRecoveryText(''); setCanAbandon(false)
     try {
-      const result = await api.adminScheduleReceipt(businessId, pending.surface, pending.confirmationId, controller.signal)
+      const result = await api.adminScheduleReceipt(businessId, pending.surface, pending.confirmationId, controller.signal, abandon)
       if (controller.signal.aborted) return
+      if (!result.ok && result.booking_receipt === null && result.recovery_state === 'declined') {
+        clearPendingApproval(businessId, pending.confirmationId)
+        setRecoveryText('Неподтверждённая операция отменена. Можно создать новую запись.')
+        return
+      }
+      if (!result.ok && result.booking_receipt === null && result.recovery_state === 'not_accepted') {
+        setCanAbandon(true)
+        setRecoveryText('Подтверждение не принято. Можно отменить неподтверждённую операцию.')
+        return
+      }
       if (!result.ok || !validPendingReceipt(businessId, pending, result.booking_receipt)) throw new Error('Unverified receipt')
       clearPendingApproval(businessId, pending.confirmationId)
       setRecoveryText('Операция подтверждена. Расписание обновлено.'); onRefresh()
@@ -381,6 +392,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     {recoverySlot && !active && (pendingApproval || recoveryText) && createPortal(
       <div className="sched-recovery-panel">
         {pendingApproval && <button type="button" className="ds-btn ds-btn--ghost" disabled={!online || recoveryBusy} onClick={() => void recoverApproval()}>{recoveryBusy ? 'Проверяем…' : 'Проверить незавершённую запись'}</button>}
+        {pendingApproval && canAbandon && <button type="button" className="ds-btn ds-btn--ghost" disabled={!online || recoveryBusy} onClick={() => void recoverApproval(true)}>Отменить неподтверждённую операцию</button>}
         {recoveryText && <p className="sched-booking-recovery" role="status">{recoveryText}</p>}
       </div>, recoverySlot)}
 
