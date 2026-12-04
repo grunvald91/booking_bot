@@ -226,7 +226,7 @@ def check_admin_voice(p, url):
                     dispatches.append(("confirm", body))
                     if structured_mode:
                         if lose_confirmation:
-                            route.abort("failed")
+                            route.fulfill(status=502,json={"detail":"Ответ о выполнении потерян"})
                         else:
                             route.fulfill(json={"messages":[],"booking_receipt":receipt})
                         return
