@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic } from 'lucide-react'
+import { BookingSdkPicker } from './BookingSdkPicker'
 import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
 
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
@@ -38,20 +39,18 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
   return <section className="sched-dispatch-card" aria-label="Черновик записи">
     <div className="sched-dispatch-head"><h3>Новая запись</h3></div>
     <div className="sched-dispatch-fields">
-      <div className="sched-dispatch-field"><label htmlFor="draft-contact">Клиент</label>
-        {block.contacts.length > 0 ? <select id="draft-contact" className="ds-input" value={values.contact_key ?? ''} disabled={busy}
-          onChange={event => update('contact_key', event.target.value)}>
-          <option value="">Выберите клиента</option>
-          {block.contacts.map(contact => <option key={contact.key} value={contact.key}>{contact.name} {contact.phone_hint ?? ''}</option>)}
-        </select> : <strong>{block.params.client_name || 'Не указан'}</strong>}
+      <div className="sched-dispatch-field">
+        {block.contacts.length > 0 ? <BookingSdkPicker id="draft-contact" label="Клиент" value={values.contact_key ?? ''} disabled={busy}
+          choices={block.contacts.map(contact => ({ value: contact.key, label: [contact.name, contact.phone_hint].filter(Boolean).join(' ') }))}
+          onChange={value => update('contact_key', value)} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
       </div>
       {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
-      <div className="sched-dispatch-field"><label htmlFor="draft-service">Услуга</label><select id="draft-service" className="ds-input" value={values.service_id ?? ''} disabled={busy}
-        onChange={event => update('service_id', event.target.value)}><option value="">Выберите услугу</option>
-        {block.services.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
-      <div className="sched-dispatch-field"><label htmlFor="draft-resource">Мастер</label><select id="draft-resource" className="ds-input" value={values.resource_id ?? ''} disabled={busy}
-        onChange={event => update('resource_id', event.target.value)}><option value="">Выберите мастера</option>
-        {block.resources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+      <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
+        choices={block.services.map(item => ({ value: item.id, label: item.name }))}
+        onChange={value => update('service_id', value)} /></div>
+      <div className="sched-dispatch-field"><BookingSdkPicker id="draft-resource" label="Мастер" value={values.resource_id ?? ''} disabled={busy}
+        choices={block.resources.map(item => ({ value: item.id, label: item.name }))}
+        onChange={value => update('resource_id', value)} /></div>
       <div className="sched-dispatch-field"><label htmlFor="draft-day">Дата (Москва)</label><input id="draft-day" className="ds-input" type="date" disabled={busy}
         value={values.day ?? ''} onChange={event => update('day', event.target.value)} /></div>
       <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
