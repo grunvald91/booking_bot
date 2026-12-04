@@ -1,5 +1,5 @@
 export type BookingPickerChoice = { value: string | number; label: string }
-export function mountBookingPicker(container: HTMLElement, options: {
+export type BookingPickerOptions = {
   label: string
   choices: BookingPickerChoice[]
   value?: string | number
@@ -7,4 +7,8 @@ export function mountBookingPicker(container: HTMLElement, options: {
   id?: string
   placeholderText?: string
   onSelect: (value: string | number) => void
-}): { destroy(): void }
+}
+export function mountBookingPicker(container: HTMLElement, options: BookingPickerOptions): {
+  update(options: BookingPickerOptions): void
+  destroy(): void
+}
