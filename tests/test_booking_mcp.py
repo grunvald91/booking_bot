@@ -226,14 +226,15 @@ class BookingMCPTest(unittest.TestCase):
                  "duration_minutes":60,"status":"confirmed","version":1}
         preview = op.output_model.model_validate({"business_id":17,"timezone":"Europe/Moscow",
             "expires_at":int(time.time())+600,"fingerprint":"f"*64,"old":visit,"new_status":"cancelled"})
-        ref = seal_preview(op,7,17,args,preview)["operation_ref"]
+        displayed = seal_preview(op,7,17,args,preview)
+        ref = displayed["operation_ref"]
         _, commit = resolve_preview(ref,7,17)
         receipt = {"business_id":17,"request_id":commit.request_id,"booking_id":9,"cancelled":True}
         url = "/internal/booking-approval/"
         def post(action, token, reference=ref):
             return self.client.post(url+action,headers={"Authorization":"Bearer "+token},
                                     json={"operation_ref":reference})
-        confirm = booking_mcp.mint_approval_token(self.scope,ref,"confirm")
+        confirm = booking_mcp.mint_approval_token(self.scope,ref,"confirm",displayed=displayed)
         result = booking_mcp.mint_approval_token(self.scope,ref,"result")
         with mock.patch.object(booking_mcp.studio_schedule,"studio_cancel_confirm",
                                new_callable=mock.AsyncMock,return_value=JSONResponse(receipt)) as write, \
@@ -242,8 +243,12 @@ class BookingMCPTest(unittest.TestCase):
             self.assertEqual(post("confirm",self.token).status_code,401)
             self.assertEqual(post("confirm",result).status_code,403)
             self.assertEqual(post("confirm",confirm,ref+"x").status_code,403)
-            foreign = booking_mcp.mint_approval_token(booking_mcp.ActorScope(8,17),ref,"confirm")
+            foreign = booking_mcp.mint_approval_token(booking_mcp.ActorScope(8,17),ref,"confirm",displayed=displayed)
             self.assertEqual(post("confirm",foreign).status_code,403)
+            with self.assertRaises(ValueError):
+                booking_mcp.mint_approval_token(self.scope,ref,"confirm")
+            altered = booking_mcp.mint_approval_token(self.scope,ref,"confirm",displayed={**displayed,"new_status":"confirmed"})
+            self.assertEqual(post("confirm",altered).status_code,403)
             write.assert_not_awaited()
             response = post("confirm",confirm)
             self.assertEqual(response.status_code,200,response.text)
@@ -255,6 +260,22 @@ class BookingMCPTest(unittest.TestCase):
             self.role.side_effect = lambda *a: None
             self.assertEqual(post("confirm",confirm).status_code,403)
             self.assertEqual(write.await_count,1)
+
+    def test_unexpected_error_is_redacted_and_integer_coercion_rejected(self):
+        self.initialize()
+        with mock.patch.object(booking_mcp.studio_schedule,"studio_booking_options",new_callable=mock.AsyncMock) as read:
+            for bad in (True, "4", 4.0):
+                reply = self.request("tools/call",{"name":"booking_options","arguments":{"service_id":bad}}).json()
+                self.assertTrue("error" in reply or reply["result"]["isError"])
+            read.assert_not_awaited()
+            read.side_effect = RuntimeError("private database data 79990000001")
+            reply = self.request("tools/call",{"name":"booking_options","arguments":{}}).json()
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn("79990000001",json.dumps(reply))
+
+    def test_secrets_must_be_distinct(self):
+        with mock.patch.dict(os.environ, {"BOOKING_MCP_APPROVAL_KEY":SIGNING}):
+            self.assertEqual(self.request("tools/list").status_code,503)
 
     def test_token_is_scoped_and_expires(self):
         with mock.patch.object(booking_mcp.time,"time",return_value=100):
