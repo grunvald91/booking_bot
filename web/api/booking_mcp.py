@@ -4,6 +4,8 @@ Run separately from the public booking API; never expose this private service
 through the public reverse proxy. The trusted host supplies a short-lived,
 actor-and-tenant-bound service token, not a model argument.
 """
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -16,15 +18,25 @@ from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAn
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
+from starlette.requests import Request
 
 from .booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
 from .database import Business, async_session
-from .booking_mcp_preview import seal_preview, public_preview_schema
+from .booking_mcp_preview import seal_preview, public_preview_schema, resolve_preview, MAX_REFERENCE_LENGTH
 from .routes import studio_schedule
 
 AUDIENCE = "servgo-booking-mcp"
 ISSUER = "servgo-trusted-host"
 MAX_TTL = 120
+APPROVAL_AUDIENCE = "servgo-booking-approval"
+APPROVAL_PATHS = {"/internal/booking-approval/confirm": "confirm",
+                  "/internal/booking-approval/result": "result"}
+CONFIRM_HANDLERS = {
+    "confirm_booking": ("studio_booking_confirm", "studio_booking_result", "booking_result"),
+    "confirm_reschedule": ("studio_move_confirm", "studio_move_result", "reschedule_result"),
+    "confirm_cancellation": ("studio_cancel_confirm", "studio_cancel_result", "cancellation_result"),
+    "confirm_service_change": ("studio_service_confirm", "studio_service_result", "service_change_result"),
+}
 AGENT_OPERATIONS = {op.name: op for op in BOOKING_OPERATIONS
                     if op.audience == "agent" and op.phase in ("read", "prepare")}
 READ_OPERATIONS = {name: op for name, op in AGENT_OPERATIONS.items() if op.phase == "read"}
@@ -61,6 +73,40 @@ def _signing_key():
     return key
 
 
+def _approval_key():
+    key = os.getenv("BOOKING_MCP_APPROVAL_KEY", "")
+    if len(key) < 32 or key in (os.getenv("BOOKING_MCP_SIGNING_KEY"),
+                                os.getenv("BOOKING_MCP_PREVIEW_KEY"),
+                                os.getenv("STUDIO_INTERNAL_KEY"), os.getenv("JWT_SECRET")):
+        raise HTTPException(503, "Approval service is not configured")
+    return key
+
+
+def _reference_digest(reference):
+    if not isinstance(reference, str) or not 1 <= len(reference) <= MAX_REFERENCE_LENGTH:
+        raise ValueError("Invalid reference")
+    return hashlib.sha256(reference.encode("utf-8")).hexdigest()
+
+
+def mint_approval_token(scope: ActorScope, reference: str, action: str, ttl: int = 60):
+    """Private host helper. Call only after verified user interaction for confirm.
+
+    Model/tool tokens cannot mint or substitute for this credential.
+    The host must authenticate the user and bind the actual displayed card to
+    this reference; this helper does not establish that a click occurred.
+    """
+    if (type(scope.user_id) is not int or scope.user_id <= 0
+            or type(scope.business_id) is not int or scope.business_id <= 0
+            or type(ttl) is not int or not 1 <= ttl <= MAX_TTL
+            or action not in ("confirm", "result")):
+        raise ValueError("Invalid approval scope")
+    now = int(time.time())
+    return jwt.encode({"iss": ISSUER, "aud": APPROVAL_AUDIENCE, "sub": str(scope.user_id),
+                       "biz": scope.business_id, "iat": now, "exp": now + ttl,
+                       "action": action, "ref": _reference_digest(reference)},
+                      _approval_key(), algorithm="HS256")
+
+
 def mint_token(scope: ActorScope, ttl: int = 60) -> str:
     """Trusted server-side helper only; no HTTP endpoint exposes token minting."""
     if (type(scope.user_id) is not int or scope.user_id <= 0
@@ -73,14 +119,14 @@ def mint_token(scope: ActorScope, ttl: int = 60) -> str:
                       _signing_key(), algorithm="HS256")
 
 
-def actor_scope(headers: Headers) -> ActorScope:
-    key = _signing_key()
+def _decode_scope(headers: Headers, key: str, audience: str):
+
     auth = headers.getlist("authorization")
     if len(auth) != 1 or not auth[0].startswith("Bearer ") or len(auth[0]) > 4096:
         raise HTTPException(401, "MCP authentication required")
     try:
         claims = jwt.decode(auth[0][7:], key, algorithms=["HS256"],
-                            audience=AUDIENCE, issuer=ISSUER,
+                            audience=audience, issuer=ISSUER,
                             options={"require_exp": True, "require_iat": True,
                                      "require_sub": True, "require_aud": True, "require_iss": True})
         now = int(time.time())
@@ -90,9 +136,13 @@ def actor_scope(headers: Headers) -> ActorScope:
                 or type(iat) is not int or type(exp) is not int
                 or not iat <= now < exp <= iat + MAX_TTL):
             raise ValueError
-        return ActorScope(uid, biz)
+        return ActorScope(uid, biz), claims
     except (JWTError, ValueError, TypeError, KeyError, OverflowError):
-        raise HTTPException(401, "Invalid MCP token") from None
+        raise HTTPException(401, "Invalid service token") from None
+
+
+def actor_scope(headers: Headers) -> ActorScope:
+    return _decode_scope(headers, _signing_key(), AUDIENCE)[0]
 
 
 def _request_actor(ctx):
@@ -166,6 +216,53 @@ async def call_tool(ctx, params):
         return _failure(code, "BookingBot could not complete this operation. Check access or parameters.")
 
 
+async def _approval_response(request: Request, action: str):
+    """Separate trusted host route; never registered as an MCP tool."""
+    if request.method != "POST":
+        raise HTTPException(405, "POST required")
+    if request.headers.get("host") not in ("127.0.0.1:8091", "localhost:8091", "[::1]:8091"):
+        raise HTTPException(421, "Invalid private service host")
+    scope, claims = _decode_scope(request.headers, _approval_key(), APPROVAL_AUDIENCE)
+    if claims.get("action") != action:
+        raise HTTPException(403, "Approval action mismatch")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/json":
+        raise HTTPException(415, "JSON required")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 8192:
+            raise HTTPException(413, "Approval request too large")
+        body.extend(chunk)
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or set(payload) != {"operation_ref"}:
+            raise ValueError
+        reference = payload["operation_ref"]
+        digest = _reference_digest(reference)
+        if not isinstance(claims.get("ref"), str) or not hmac.compare_digest(claims["ref"], digest):
+            raise HTTPException(403, "Approval reference mismatch")
+    except (ValueError, TypeError, UnicodeError):
+        raise HTTPException(422, "Invalid approval request") from None
+    operation, commit = resolve_preview(reference, scope.user_id, scope.business_id)
+    confirm_handler, result_handler, result_name = CONFIRM_HANDLERS[operation.name]
+    async with async_session() as db:
+        key = await _check_actor(db, scope)
+        kwargs = {"business_id": scope.business_id, "user_id": scope.user_id,
+                  "x_studio_key": key, "db": db}
+        if action == "confirm":
+            response = await getattr(studio_schedule, confirm_handler)(body=commit, **kwargs)
+            model = operation.output_model
+        else:
+            response = await getattr(studio_schedule, result_handler)(request_id=commit.request_id, **kwargs)
+            model = next(op.output_model for op in BOOKING_OPERATIONS if op.name == result_name)
+        if response.status_code != 200:
+            raise HTTPException(502, "Booking operation not confirmed")
+        receipt = model.model_validate_json(response.body)
+        if (receipt.business_id != scope.business_id or receipt.request_id != commit.request_id
+                or (hasattr(commit, "booking_id") and receipt.booking_id != commit.booking_id)):
+            raise HTTPException(502, "Unexpected booking receipt")
+    return JSONResponse(receipt.model_dump(mode="json"), headers={"Cache-Control": "private, no-store"})
+
+
 def create_app():
     server = Server("ServGo Booking", version=BOOKING_CONTRACT_VERSION,
                     on_list_tools=list_tools, on_call_tool=call_tool)
@@ -180,7 +277,15 @@ def create_app():
             # This private service is not a browser endpoint.
             if headers.get("origin") is not None:
                 raise HTTPException(403, "Browser origins are not allowed")
+            if scope.get("path") in APPROVAL_PATHS:
+                result = await _approval_response(Request(scope, receive), APPROVAL_PATHS[scope["path"]])
+                await result(scope, receive, send)
+                return
             actor_scope(headers)
+        except ValidationError:
+            await JSONResponse({"error": "Invalid booking receipt; check operation state"}, status_code=502,
+                               headers={"Cache-Control": "no-store"})(scope, receive, send)
+            return
         except HTTPException as exc:
             await JSONResponse({"error": exc.detail}, status_code=exc.status_code,
                 headers={"Cache-Control": "no-store", **({"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else {})})(scope, receive, send)
