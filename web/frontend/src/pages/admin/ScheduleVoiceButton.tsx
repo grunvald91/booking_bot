@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
 import { readPendingApproval, clearPendingApproval, validPendingReceipt } from './bookingPendingApproval'
@@ -42,11 +43,12 @@ function discard(capture: Capture) {
 
 // The parent keys this component by the selected company/date/master and
 // connectivity. No recording or late result can survive a context switch.
-export function ScheduleVoiceButton({ businessId, date, employeeId, online, onManual, onRefresh }: {
+export function ScheduleVoiceButton({ businessId, date, employeeId, online, recoverySlot, onManual, onRefresh }: {
   businessId: number
   date: string | null
   employeeId: number | null
   online: boolean
+  recoverySlot: HTMLDivElement | null
   onManual: () => void
   onRefresh: () => void
 }) {
@@ -376,8 +378,12 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
 
   return <>
-    {!active && pendingApproval && <button type="button" className="sched-voice-hint" disabled={!online || recoveryBusy} onClick={() => void recoverApproval()}>{recoveryBusy ? 'Проверяем…' : 'Проверить незавершённую запись'}</button>}
-    {!active && recoveryText && <p className="sched-booking-recovery" role="status">{recoveryText}</p>}
+    {recoverySlot && !active && (pendingApproval || recoveryText) && createPortal(
+      <div className="sched-recovery-panel">
+        {pendingApproval && <button type="button" className="ds-btn ds-btn--ghost" disabled={!online || recoveryBusy} onClick={() => void recoverApproval()}>{recoveryBusy ? 'Проверяем…' : 'Проверить незавершённую запись'}</button>}
+        {recoveryText && <p className="sched-booking-recovery" role="status">{recoveryText}</p>}
+      </div>, recoverySlot)}
+
     {configured && !active && !pendingApproval && <button type="button" className="sched-voice-hint" onClick={() => void start(false)}>
       <Mic size={14} /> Удерживайте «+» — голос
     </button>}
