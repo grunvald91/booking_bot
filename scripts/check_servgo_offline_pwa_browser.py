@@ -321,6 +321,8 @@ def check_admin_voice(p, url):
             page.mouse.up()
             draft = page.get_by_label("Черновик записи")
             draft.wait_for(timeout=10000)
+            draft.locator('[data-booking-sdk-picker="draft-service"] select').wait_for()
+            assert draft.locator('[data-booking-sdk-picker="draft-resource"] select').count() == 1
             assert draft.locator("#draft-resource").input_value() == "22"
             assert draft.locator("#draft-time").input_value() == "12:00"
             assert draft.locator("#draft-day").input_value() == "2099-12-01"
@@ -331,6 +333,7 @@ def check_admin_voice(p, url):
             draft.locator("#draft-service").select_option("11")
             draft.get_by_role("button", name="Добавить клиента", exact=True).click()
             page.wait_for_function("() => document.querySelector('#draft-contact')?.value === 'm:3'")
+            assert draft.locator('[data-booking-sdk-picker="draft-contact"] select').count() == 1
             assert dispatches[-2] == ("private_contact", {"name":"Марина","phone":"+79000000001"})
             assert dispatches[-1][1]["chip"]["params"]["service_id"] == "11"
             assert "phone" not in dispatches[-1][1]["chip"]["params"]
