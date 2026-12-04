@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
+import { readPendingApproval, clearPendingApproval, validPendingReceipt } from './bookingPendingApproval'
 import { createVoiceGlow, type VoiceGlowController } from './scheduleVoiceGlow.js'
 
 type Phase = 'idle' | 'permission' | 'recording' | 'processing' | 'result' | 'error'
@@ -49,6 +50,41 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   onManual: () => void
   onRefresh: () => void
 }) {
+  const [pendingApproval, setPendingApproval] = useState(() => readPendingApproval(businessId))
+  const [recoveryBusy, setRecoveryBusy] = useState(false)
+  const [recoveryText, setRecoveryText] = useState('')
+  const recoveryRequest = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const refresh = () => setPendingApproval(readPendingApproval(businessId))
+    const invalidate = () => { recoveryRequest.current?.abort(); recoveryRequest.current = null; setRecoveryBusy(false); setRecoveryText(''); refresh() }
+    window.addEventListener('servgo-booking-pending-changed', refresh)
+    window.addEventListener('storage', refresh)
+    window.addEventListener('servgo-account-changed', invalidate)
+    window.addEventListener('servgo-logout', invalidate)
+    refresh()
+    return () => {
+      recoveryRequest.current?.abort(); recoveryRequest.current = null
+      window.removeEventListener('servgo-booking-pending-changed', refresh)
+      window.removeEventListener('storage', refresh)
+      window.removeEventListener('servgo-account-changed', invalidate)
+      window.removeEventListener('servgo-logout', invalidate)
+    }
+  }, [businessId])
+  async function recoverApproval() {
+    const pending = readPendingApproval(businessId)
+    if (!pending || recoveryRequest.current || !online) return
+    const controller = new AbortController()
+    recoveryRequest.current = controller
+    setRecoveryBusy(true); setRecoveryText('')
+    try {
+      const result = await api.adminScheduleReceipt(businessId, pending.surface, pending.confirmationId, controller.signal)
+      if (controller.signal.aborted) return
+      if (!result.ok || !validPendingReceipt(businessId, pending, result.booking_receipt)) throw new Error('Unverified receipt')
+      clearPendingApproval(businessId, pending.confirmationId)
+      setRecoveryText('Операция подтверждена. Расписание обновлено.'); onRefresh()
+    } catch { if (!controller.signal.aborted) setRecoveryText('Квитанция пока не подтверждена. Сверьте расписание перед новой записью.') }
+    finally { if (recoveryRequest.current === controller) { recoveryRequest.current = null; setRecoveryBusy(false) } }
+  }
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
@@ -187,7 +223,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   }
 
   async function start(hold: boolean) {
-    if (!configured || capture.current || locked.current) return
+    if (!configured || capture.current || locked.current || readPendingApproval(businessId)) return
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
     setVoiceError('')
@@ -340,17 +376,19 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
   const time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
 
   return <>
-    {configured && !active && <button type="button" className="sched-voice-hint" onClick={() => void start(false)}>
+    {!active && pendingApproval && <button type="button" className="sched-voice-hint" disabled={!online || recoveryBusy} onClick={() => void recoverApproval()}>{recoveryBusy ? 'Проверяем…' : 'Проверить незавершённую запись'}</button>}
+    {!active && recoveryText && <p className="sched-booking-recovery" role="status">{recoveryText}</p>}
+    {configured && !active && !pendingApproval && <button type="button" className="sched-voice-hint" onClick={() => void start(false)}>
       <Mic size={14} /> Удерживайте «+» — голос
     </button>}
-    <button ref={fab} type="button" className="sched-fab" disabled={!online || active && !held}
+    <button ref={fab} type="button" className="sched-fab" disabled={!online || !!pendingApproval || active && !held}
       title={!online ? 'Изменения доступны только при подключении' : configured ? 'Нажмите для записи, удерживайте для голоса' : 'Записать клиента'}
       aria-label="Записать клиента" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
       onPointerCancel={pointerCancel} onLostPointerCapture={pointerCancel}
       onContextMenu={event => { if (configured) event.preventDefault() }}
       onClick={event => {
         if (event.detail !== 0 && suppressClick.current) { suppressClick.current = false; return }
-        if (!active && !capture.current) onManual()
+        if (!active && !capture.current && !readPendingApproval(businessId)) onManual()
       }}>
       {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
@@ -375,7 +413,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, onMa
           {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span aria-hidden="true" /></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked} onClick={() => { if (!locked.current) { cancel(); onManual() } }}>Записать вручную</button>}
+              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked || !!pendingApproval} onClick={() => { if (!locked.current && !readPendingApproval(businessId)) { cancel(); onManual() } }}>Записать вручную</button>}
               {phase === 'error' && configured && <button className="ds-btn ds-btn--primary" type="button" onClick={() => void start(false)}>Повторить голосом</button>}
               {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (epoch > 0 && transient) failCapture('Уточнение отменено.') ; else cancel() }}>Отмена</button>}
             </>}
