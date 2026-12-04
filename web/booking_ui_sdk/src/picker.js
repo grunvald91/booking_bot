@@ -33,8 +33,9 @@ export function mountBookingPicker(container,{label,choices,value,onSelect,disab
   mounted.get(container)?.destroy();
   wrapper.append(select);container.replaceChildren(wrapper);
   let destroyed=false;
-  select.addEventListener("change",event=>{
-    if(!event.isTrusted||destroyed)return;
+  select.addEventListener("change",()=>{
+    // Selection changes local draft state only, not a booking mutation.
+    if(destroyed||select.disabled)return;
     const picked=snapshot.find(c=>String(c.value)===select.value);
     if(picked)onSelect(picked.value);
   });
