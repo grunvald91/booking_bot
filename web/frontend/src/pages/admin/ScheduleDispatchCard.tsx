@@ -217,7 +217,11 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       void send('messages', { chip: { label: 'Клиент выбран', capability: 'prepare_admin_booking_draft', params: next }, mode: 'text', client_key: crypto.randomUUID() })
     }
   }
-  const currentCard = latest?.blocks.find(isConfirmation) ?? (latest?.blocks.some(b => b.type === 'admin_booking_draft') ? undefined : [...messages].reverse().flatMap(m => m.blocks.filter(isConfirmation)).find(b => b.state !== 'pending'))
+  // The shared dispatcher returns an edited card followed by its acknowledgement.
+  // Show that exact revision, not an arbitrary older pending card.
+  const revised = latest?.intent === 'edit_card' && messages.length >= 2
+    ? messages[messages.length - 2].blocks.find(isConfirmation) : undefined
+  const currentCard = latest?.blocks.find(isConfirmation) ?? revised ?? (latest?.blocks.some(b => b.type === 'admin_booking_draft') ? undefined : [...messages].reverse().flatMap(m => m.blocks.filter(isConfirmation)).find(b => b.state !== 'pending'))
   // A state fetch after an unacknowledged commit must not permit clicking a
   // previously pending card. The server state is the source of truth.
   const blocks = latest?.blocks ?? []
