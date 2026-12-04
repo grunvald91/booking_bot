@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'web/api/booking_mcp.py'
+      - 'web/api/booking_mcp_preview.py'
       - 'web/api/booking_contract.py'
       - 'web/api/requirements-booking-mcp.txt'
       - 'web/api/requirements.txt'
