@@ -9,6 +9,10 @@ os.environ.setdefault("BOT_TOKEN", "test-token")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from starlette.testclient import TestClient
+try:
+    import mcp
+except ImportError:
+    raise unittest.SkipTest('Optional MCP SDK is tested in Booking MCP protocol CI') from None
 from web.api import booking_mcp
 
 SIGNING = "m" * 40
