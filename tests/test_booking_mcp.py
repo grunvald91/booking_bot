@@ -25,6 +25,7 @@ class BookingMCPTest(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ, {"BOOKING_MCP_SIGNING_KEY": SIGNING,
                                            "STUDIO_INTERNAL_KEY": STUDIO,
+                                           "BOOKING_MCP_APPROVAL_KEY": "a" * 40,
                                            "BOOKING_MCP_PREVIEW_KEY": Fernet.generate_key().decode()})
         env.start()
         self.addCleanup(env.stop)
@@ -213,6 +214,47 @@ class BookingMCPTest(unittest.TestCase):
                 bad = op.output_model.model_validate({**base,**details,"business_id":18})
                 with self.assertRaises(HTTPException):
                     seal_preview(op,7,17,args,bad)
+
+    def test_trusted_approval_requires_separate_bound_credential(self):
+        from web.api.booking_mcp_preview import seal_preview
+        from starlette.responses import JSONResponse
+        import time
+        op = booking_mcp.AGENT_OPERATIONS["prepare_cancellation"]
+        args = op.input_model.model_validate({"booking_id":9})
+        visit = {"booking_id":9,"client_name":"Марина","service_id":4,"service_name":"Стрижка",
+                 "resource_id":5,"resource_name":"Алексей","day":"2026-12-05","time":"12:00",
+                 "duration_minutes":60,"status":"confirmed","version":1}
+        preview = op.output_model.model_validate({"business_id":17,"timezone":"Europe/Moscow",
+            "expires_at":int(time.time())+600,"fingerprint":"f"*64,"old":visit,"new_status":"cancelled"})
+        ref = seal_preview(op,7,17,args,preview)["operation_ref"]
+        _, commit = resolve_preview(ref,7,17)
+        receipt = {"business_id":17,"request_id":commit.request_id,"booking_id":9,"cancelled":True}
+        url = "/internal/booking-approval/"
+        def post(action, token, reference=ref):
+            return self.client.post(url+action,headers={"Authorization":"Bearer "+token},
+                                    json={"operation_ref":reference})
+        confirm = booking_mcp.mint_approval_token(self.scope,ref,"confirm")
+        result = booking_mcp.mint_approval_token(self.scope,ref,"result")
+        with mock.patch.object(booking_mcp.studio_schedule,"studio_cancel_confirm",
+                               new_callable=mock.AsyncMock,return_value=JSONResponse(receipt)) as write, \
+             mock.patch.object(booking_mcp.studio_schedule,"studio_cancel_result",
+                               new_callable=mock.AsyncMock,return_value=JSONResponse(receipt)) as read:
+            self.assertEqual(post("confirm",self.token).status_code,401)
+            self.assertEqual(post("confirm",result).status_code,403)
+            self.assertEqual(post("confirm",confirm,ref+"x").status_code,403)
+            foreign = booking_mcp.mint_approval_token(booking_mcp.ActorScope(8,17),ref,"confirm")
+            self.assertEqual(post("confirm",foreign).status_code,403)
+            write.assert_not_awaited()
+            response = post("confirm",confirm)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json(),receipt)
+            self.assertEqual(write.await_args.kwargs["body"],commit)
+            self.assertEqual(post("result",result).json(),receipt)
+            self.assertEqual(read.await_args.kwargs["request_id"],commit.request_id)
+            self.assertEqual(write.await_count,1)
+            self.role.side_effect = lambda *a: None
+            self.assertEqual(post("confirm",confirm).status_code,403)
+            self.assertEqual(write.await_count,1)
 
     def test_token_is_scoped_and_expires(self):
         with mock.patch.object(booking_mcp.time,"time",return_value=100):
