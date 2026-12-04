@@ -180,6 +180,40 @@ class BookingMCPTest(unittest.TestCase):
             self.assertTrue(invalid["isError"])
             write.assert_not_awaited()
 
+    def test_other_prepare_operations_preserve_exact_payload(self):
+        from web.api.booking_mcp_preview import seal_preview
+        from fastapi import HTTPException
+        import time
+        visit = {"booking_id":9,"client_name":"Марина","service_id":4,"service_name":"Стрижка",
+                 "resource_id":5,"resource_name":"Алексей","day":"2026-12-05","time":"12:00",
+                 "duration_minutes":60,"status":"confirmed","version":1}
+        base = {"business_id":17,"timezone":"Europe/Moscow",
+                "expires_at":int(time.time())+600,"fingerprint":"f"*64}
+        cases = [
+            ("prepare_reschedule", "confirm_reschedule",
+             {"booking_id":9,"resource_id":6,"day":"2026-12-06","time":"14:00"},
+             {"old":visit,"new":{"booking_id":9,"resource_id":6,"resource_name":"Иван","day":"2026-12-06","time":"14:00"}}),
+            ("prepare_cancellation", "confirm_cancellation",
+             {"booking_id":9}, {"old":visit,"new_status":"cancelled"}),
+            ("prepare_service_change", "confirm_service_change",
+             {"booking_id":9,"service_id":8},
+             {"old":{**visit,"price":1500,"estimated_price":1500},
+              "new":{"booking_id":9,"service_id":8,"service_name":"Массаж","duration_minutes":30,"price":900}}),
+        ]
+        for name,expected,selection,details in cases:
+            with self.subTest(operation=name):
+                op = booking_mcp.AGENT_OPERATIONS[name]
+                args = op.input_model.model_validate(selection)
+                preview = op.output_model.model_validate({**base,**details})
+                public = seal_preview(op,7,17,args,preview)
+                self.assertNotIn("fingerprint",public)
+                commit_op,commit = resolve_preview(public["operation_ref"],7,17)
+                self.assertEqual(commit_op.name,expected)
+                self.assertEqual(commit.model_dump(mode="json",exclude={"request_id","fingerprint","expires_at"}),selection)
+                bad = op.output_model.model_validate({**base,**details,"business_id":18})
+                with self.assertRaises(HTTPException):
+                    seal_preview(op,7,17,args,bad)
+
     def test_token_is_scoped_and_expires(self):
         with mock.patch.object(booking_mcp.time,"time",return_value=100):
             token = booking_mcp.mint_token(self.scope,ttl=1)
