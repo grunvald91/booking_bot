@@ -481,6 +481,10 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
 
 /* Semantic draft fields: same compact schedule sheet, no nested modal. */
 .sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field { gap:8px; }
+.sched-dispatch-field > [data-booking-sdk-picker] { flex:1; min-width:0; width:100%; }
+.sched-dispatch-field [data-booking-sdk-picker] .sg-booking-picker { display:grid; grid-template-columns:94px minmax(0,1fr); align-items:center; gap:8px; --sg-card-bg:var(--s-surface-2); --sg-card-text:var(--s-text); --sg-card-border:var(--s-grid); }
+.sched-dispatch-field [data-booking-sdk-picker] .sg-booking-picker > span { font-size:12px; color:var(--s-muted); }
+.sched-dispatch-field [data-booking-sdk-picker] select { min-width:0; width:100%; min-height:44px; font-size:14px; }
 .sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field > label { flex:0 0 94px; font-size:12px; color:var(--s-muted); }
 .sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-field > .ds-input { flex:1; min-width:0; width:0; min-height:40px; }
 .sched-dispatch-card[aria-label="Черновик записи"] .sched-dispatch-followup { grid-template-columns:1fr; }
