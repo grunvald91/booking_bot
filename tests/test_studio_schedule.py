@@ -766,6 +766,13 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["booking_receipt"],receipt)
             self.assertEqual(relay.await_args.args[0],"receipt")
             self.assertEqual(relay.await_args.args[1]["confirmation_id"],"a"*32)
+            # Receipt recovery must not depend on the old schedule filter.
+            relay.return_value={"booking_receipt":None,"ok":False,"recovery_state":"declined","text":"Отменено"}
+            response=self.client.post(root+"receipt",params=params,headers=owner,
+                                      json={**recovery,"employee_id":999999,"abandon":True})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertTrue(relay.await_args.args[1]["abandon"])
+            self.assertEqual(response.json()["recovery_state"],"declined")
         async with self.sessions() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
 
