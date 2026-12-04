@@ -61,13 +61,21 @@ try {
  await page.getByRole("button",{name:"Изменить параметры"}).click();
  assert.equal(await page.locator(".sg-booking-card").count(),0);
  assert.deepEqual(await page.evaluate(()=>window.calls),[["edit"]]);
- await page.evaluate(()=>window.sdk.mountBookingPicker(document.querySelector("#root"),{
+ await page.evaluate(()=>window.picker=window.sdk.mountBookingPicker(document.querySelector("#root"),{
   label:"Мастер",choices:[{value:5,label:"Алексей"},{value:6,label:"Иван"}],value:5,onSelect:v=>window.calls.push(v)
  }));
  await page.getByLabel("Мастер").focus();
  await page.getByLabel("Мастер").press("ArrowDown");
  await page.waitForFunction(()=>window.calls.at(-1)===6);
  assert.equal((await page.evaluate(()=>window.calls)).at(-1),6);
+ await page.evaluate(()=>{
+  const select=document.querySelector("select");
+  window.picker.update({label:"Мастер",choices:[{value:5,label:"Алексей"},{value:6,label:"Иван"}],value:6,onSelect:v=>window.calls.push(v)});
+  if(document.querySelector("select")!==select||document.activeElement!==select)throw Error("Picker lost focus or DOM identity");
+  window.picker.update({label:"Мастер",choices:[{value:5,label:"Алексей"}],value:6,disabled:true,onSelect:()=>{throw Error("Disabled picker callback")}});
+  if(!select.disabled||select.value!=="")throw Error("Invalid picker state");
+  select.value="5";select.dispatchEvent(new Event("change"));
+ });
  assert.deepEqual(errors,[]);
  console.log("Booking UI SDK browser checks passed");
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
