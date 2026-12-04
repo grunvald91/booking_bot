@@ -202,7 +202,9 @@ async def _dispatch(operation, body, business_id, user, db, response):
     key = os.getenv("STUDIO_INTERNAL_KEY", "")
     if len(key) < 32:
         raise HTTPException(503, "Диспетчер расписания ещё не настроен")
-    payload = {**body.model_dump(mode="json", exclude_none=True), "business_id": business_id, "user_id": user.id}
+    payload = {**body.model_dump(mode="json"), "business_id": business_id, "user_id": user.id}
+    if payload.get("booking_display") is None:
+        payload.pop("booking_display", None)
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 64_000:
         raise HTTPException(413, "Карточка слишком большая")
     result = await _dispatch_call(operation, payload, key)
