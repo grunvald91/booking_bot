@@ -330,7 +330,13 @@ def check_admin_voice(p, url):
             assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
             assert draft.get_by_label("Телефон нового клиента").input_value() == "+79000000001"
             assert dispatches[-1][0] == "message" and "8 900 000 00 01" not in dispatches[-1][1]["text"]
-            draft.locator("#draft-service").select_option("11")
+            service = draft.locator("#draft-service")
+            service.focus()
+            service.evaluate("(node) => { window.__sdkPickerBefore = node }")
+            service.select_option("11")
+            page.wait_for_function("() => document.querySelector('#draft-service')?.value === '11'")
+            assert service.evaluate("(node) => node === window.__sdkPickerBefore && document.activeElement === node")
+            assert draft.evaluate("(node) => node.scrollWidth <= node.clientWidth + 1")
             draft.get_by_role("button", name="Добавить клиента", exact=True).click()
             page.wait_for_function("() => document.querySelector('#draft-contact')?.value === 'm:3'")
             assert draft.locator('[data-booking-sdk-picker="draft-contact"] select').count() == 1
