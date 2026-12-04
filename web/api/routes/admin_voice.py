@@ -8,6 +8,7 @@ from datetime import date
 from uuid import UUID
 import json
 import os
+import re
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -150,10 +151,15 @@ class DispatchConfirm(DispatchSurface):
     confirmation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     revision: int = Field(ge=0)
     accept: bool
+    booking_display: dict | None = Field(default=None, max_length=20)
+
+
+class DispatchReceipt(DispatchSurface):
+    confirmation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
-    if operation not in {"messages", "confirm", "state"}:
+    if operation not in {"messages", "confirm", "state", "receipt"}:
         raise ValueError("Invalid dispatcher operation")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(75, connect=8), follow_redirects=False) as client:
@@ -169,9 +175,23 @@ async def _dispatch_call(operation: str, payload: dict, key: str) -> dict:
         if len(upstream.content) > 1_000_000:
             raise ValueError("Oversized response")
         result = upstream.json()
-        if (not isinstance(result, dict) or not isinstance(result.get("messages"), list)
-                or len(result["messages"]) > 60 or any(not isinstance(m, dict) for m in result["messages"])):
+        if not isinstance(result, dict):
             raise ValueError("Invalid dispatcher response")
+        if operation != "receipt" and (not isinstance(result.get("messages"), list)
+                or len(result["messages"]) > 60 or any(not isinstance(m, dict) for m in result["messages"])):
+            raise ValueError("Invalid dispatcher messages")
+        if operation == "receipt" and (type(result.get("ok")) is not bool or not isinstance(result.get("text"), str)
+                or "booking_receipt" not in result or result["ok"] != (result["booking_receipt"] is not None)):
+            raise ValueError("Invalid receipt response")
+        receipt = result.get("booking_receipt")
+        if receipt is not None:
+            flags = {"created", "moved", "cancelled", "service_changed"}
+            if (not isinstance(receipt, dict) or len(receipt) != 4
+                    or type(receipt.get("business_id")) is not int or receipt["business_id"] != payload["business_id"]
+                    or type(receipt.get("booking_id")) is not int or receipt["booking_id"] <= 0
+                    or not isinstance(receipt.get("request_id"), str) or not re.fullmatch(r"[0-9a-f]{32}",receipt["request_id"])
+                    or sum(receipt.get(flag) is True for flag in flags) != 1):
+                raise ValueError("Invalid booking receipt")
         return result
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Не удалось получить ответ диспетчера. Проверьте расписание перед повтором.") from None
@@ -182,7 +202,9 @@ async def _dispatch(operation, body, business_id, user, db, response):
     key = os.getenv("STUDIO_INTERNAL_KEY", "")
     if len(key) < 32:
         raise HTTPException(503, "Диспетчер расписания ещё не настроен")
-    payload = {**body.model_dump(mode="json"), "business_id": business_id, "user_id": user.id}
+    payload = {**body.model_dump(mode="json", exclude_none=True), "business_id": business_id, "user_id": user.id}
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > 64_000:
+        raise HTTPException(413, "Карточка слишком большая")
     result = await _dispatch_call(operation, payload, key)
     await _scope(db, user, business_id, body.employee_id)
     response.headers["Cache-Control"] = "private, no-store"
@@ -205,6 +227,12 @@ async def dispatch_confirm(business_id: int, body: DispatchConfirm, response: Re
 async def dispatch_state(business_id: int, body: DispatchSurface, response: Response,
                          user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
     return await _dispatch("state", body, business_id, user, db, response)
+
+
+@router.post("/dispatch/receipt")
+async def dispatch_receipt(business_id: int, body: DispatchReceipt, response: Response,
+                           user: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
+    return await _dispatch("receipt", body, business_id, user, db, response)
 
 
 class PrivateBookingContact(BaseModel):
