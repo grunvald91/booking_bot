@@ -100,6 +100,58 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             del params['user_id']
         return self.client.get('/internal/studio/schedule', headers={'X-Studio-Key': key}, params=params)
 
+    async def test_mcp_real_prepare_approval_and_replay(self):
+        try:
+            import mcp
+        except ImportError:
+            self.skipTest("MCP protocol CI installs the optional SDK")
+        from cryptography.fernet import Fernet
+        from web.api import booking_mcp
+        from database.models import StudioBookingRequest
+        async with self.sessions() as db:
+            client = await db.scalar(select(User).where(User.telegram_id==3))
+            service = await db.scalar(select(Service).where(Service.business_id==self.business_id))
+            selection = {"contact_key":f"u:{client.id}","service_id":service.id,
+                         "resource_id":self.master_id,"day":self.day.isoformat(),"time":"11:00"}
+        with mock.patch.dict(os.environ, {"BOOKING_MCP_SIGNING_KEY":"m"*40,
+                "BOOKING_MCP_APPROVAL_KEY":"a"*40,"BOOKING_MCP_PREVIEW_KEY":Fernet.generate_key().decode()}), \
+             mock.patch.object(booking_mcp,"async_session",self.sessions), \
+             mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
+            scope = booking_mcp.ActorScope(self.owner_id,self.business_id)
+            headers = {"Authorization":"Bearer "+booking_mcp.mint_token(scope),
+                       "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25"}
+            with TestClient(booking_mcp.create_app(),base_url="http://127.0.0.1:8091") as transport:
+                init = transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":1,
+                    "method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},
+                    "clientInfo":{"name":"integration","version":"1"}}})
+                self.assertEqual(init.status_code,200,init.text)
+                transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","method":"notifications/initialized"})
+                prepared = transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":2,
+                    "method":"tools/call","params":{"name":"prepare_booking","arguments":selection}})
+                self.assertEqual(prepared.status_code,200,prepared.text)
+                result = prepared.json()["result"]
+                self.assertFalse(result.get("isError",False),result)
+                displayed = result["structuredContent"]
+                ref = displayed["operation_ref"]
+                self.assertNotIn("fingerprint",displayed)
+                async with self.sessions() as db:
+                    self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),0)
+                    self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
+                token = booking_mcp.mint_approval_token(scope,ref,"confirm",displayed=displayed)
+                approval = {"Authorization":"Bearer "+token}
+                body = {"operation_ref":ref}
+                url = "/internal/booking-approval/confirm"
+                response = transport.post(url,headers=approval,json=body)
+                self.assertEqual(response.status_code,200,response.text)
+                self.assertEqual(transport.post(url,headers=approval,json=body).json(),response.json())
+                receipt = transport.post("/internal/booking-approval/result",headers={
+                    "Authorization":"Bearer "+booking_mcp.mint_approval_token(scope,ref,"result")},json=body)
+                self.assertEqual(receipt.json(),response.json())
+                self.assertEqual(notify.await_count,1)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),5)
+
     async def test_booking_contract_registry_matches_live_routes(self):
         from web.api.booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
         from pydantic import ValidationError
