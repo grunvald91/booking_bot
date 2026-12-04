@@ -54,6 +54,12 @@ def _display_digest(data):
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def displayed_digest(reference, displayed):
+    if not isinstance(displayed, dict) or displayed.get("operation_ref") != reference:
+        raise ValueError("The exact displayed preview is required")
+    return _display_digest({k: v for k, v in displayed.items() if k != "operation_ref"})
+
+
 def seal_preview(op, user_id, business_id, selection, preview):
     if op.name not in PREPARE_TO_CONFIRM or preview.business_id != business_id:
         raise HTTPException(409, "Unexpected booking preview")
@@ -83,7 +89,7 @@ def seal_preview(op, user_id, business_id, selection, preview):
     return {**public, "operation_ref": reference}
 
 
-def resolve_preview(reference, user_id, business_id, *, displayed=None):
+def resolve_preview(reference, user_id, business_id, *, display_digest=None):
     """Private host-side decoding only, not a permission check or a write.
 
     The separate approval endpoint must authenticate the user independently,
@@ -100,11 +106,8 @@ def resolve_preview(reference, user_id, business_id, *, displayed=None):
         if (data["v"] != 1 or data["actor"] != user_id or data["business"] != business_id
                 or data["operation"] not in PREPARE_TO_CONFIRM):
             raise ValueError
-        if displayed is not None:
-            if not isinstance(displayed, dict) or displayed.get("operation_ref") != reference:
-                raise ValueError
-            public = {k: v for k, v in displayed.items() if k != "operation_ref"}
-            if not hmac.compare_digest(data["display_digest"], _display_digest(public)):
+        if display_digest is not None:
+            if not isinstance(display_digest, str) or not hmac.compare_digest(data["display_digest"], display_digest):
                 raise ValueError
         operation = OPERATIONS[PREPARE_TO_CONFIRM[data["operation"]]]
         commit = operation.input_model.model_validate(data["commit"])
