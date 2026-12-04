@@ -3,6 +3,7 @@ import {parsePreview,cardView,verifiedReceipt} from "./contract.js";
 import "./booking.css";
 export {parsePreview,cardView,verifiedReceipt} from "./contract.js";
 
+const mounted = new WeakMap();
 function el(tag, cls, text) {
   const node=document.createElement(tag);
   if(cls) node.className=cls;
@@ -56,6 +57,7 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
   article.append(status,controls,explanation());
   controls.append(confirm,receipt);
   if(typeof onEdit==="function") controls.append(edit);
+  mounted.get(container)?.destroy();
   container.replaceChildren(article);
   let state="ready",destroyed=false,timer;
   const expired=()=>Date.now()>=p.expires_at*1000;
@@ -102,10 +104,13 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
   function destroy() {
     if(destroyed)return;
     destroyed=true;clearTimeout(timer);article.remove();
+    if(mounted.get(container)===controller)mounted.delete(container);
   }
   timer=setTimeout(paint,Math.max(0,Math.min(p.expires_at*1000-Date.now(),2147483647)));
   paint();
-  return Object.freeze({destroy});
+  const controller=Object.freeze({destroy});
+  mounted.set(container,controller);
+  return controller;
 }
 
 // Simple shared picker for the draft workflow. Only IDs returned by the host
@@ -113,8 +118,9 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
 export function mountBookingPicker(container,{label,choices,value,onSelect}) {
   if(!(container instanceof HTMLElement)||typeof label!=="string"||
      !Array.isArray(choices)||typeof onSelect!=="function")throw new TypeError("Invalid picker");
+  const snapshot=structuredClone(choices);
   const ids=new Set();
-  for(const choice of choices) {
+  for(const choice of snapshot) {
     if(!choice||typeof choice.label!=="string"||
        !((typeof choice.value==="string"&&choice.value.length>0)||
          (Number.isSafeInteger(choice.value)&&choice.value>0))||
@@ -126,16 +132,23 @@ export function mountBookingPicker(container,{label,choices,value,onSelect}) {
   const select=el("select","");
   const placeholder=el("option","","Выберите");placeholder.value="";placeholder.disabled=true;
   select.append(placeholder);
-  for(const choice of choices) {
+  for(const choice of snapshot) {
     const option=el("option","",choice.label);option.value=String(choice.value);select.append(option);
   }
   select.value=ids.has(String(value))?String(value):"";
-  select.disabled=choices.length===0;
+  select.disabled=snapshot.length===0;
+  mounted.get(container)?.destroy();
   wrapper.append(select);container.replaceChildren(wrapper);
+  let destroyed=false;
   select.addEventListener("change",event=>{
-    if(!event.isTrusted)return;
-    const picked=choices.find(c=>String(c.value)===select.value);
+    if(!event.isTrusted||destroyed)return;
+    const picked=snapshot.find(c=>String(c.value)===select.value);
     if(picked)onSelect(picked.value);
   });
-  return Object.freeze({destroy(){wrapper.remove();}});
+  const controller=Object.freeze({destroy(){
+    destroyed=true;wrapper.remove();
+    if(mounted.get(container)===controller)mounted.delete(container);
+  }});
+  mounted.set(container,controller);
+  return controller;
 }
