@@ -757,7 +757,7 @@ export type ScheduleDispatchBlock =
   | { type: 'new_booking_contact' }
 export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; intent?: string | null; blocks: ScheduleDispatchBlock[] }
 export type ScheduleDispatchResponse = { messages: ScheduleDispatchMessage[]; replayed?: boolean; booking_receipt?: unknown }
-export type ScheduleBookingReceiptResponse = { booking_receipt: unknown; ok: boolean; text: string }
+export type ScheduleBookingReceiptResponse = { booking_receipt: unknown; ok: boolean; text: string; recovery_state?: 'not_accepted' | 'declined' | 'completed' | 'unknown' }
 export type ScheduleDispatchSurface = { session_id: string; selected_date: string | null; employee_id: number | null }
 
 export const api = {
@@ -769,9 +769,9 @@ export const api = {
     request<ScheduleDispatchResponse>(`/admin/schedule/dispatch/${operation}?business_id=${businessId}`,
       { method: 'POST', body: JSON.stringify({ ...surface, ...values }), signal, cache: 'no-store' }),
 
-  adminScheduleReceipt: (businessId: number, surface: ScheduleDispatchSurface, confirmationId: string, signal: AbortSignal) =>
+  adminScheduleReceipt: (businessId: number, surface: ScheduleDispatchSurface, confirmationId: string, signal: AbortSignal, abandon = false) =>
     request<ScheduleBookingReceiptResponse>(`/admin/schedule/dispatch/receipt?business_id=${businessId}`,
-      { method: 'POST', body: JSON.stringify({ ...surface, confirmation_id: confirmationId }), signal, cache: 'no-store' }),
+      { method: 'POST', body: JSON.stringify({ ...surface, confirmation_id: confirmationId, ...(abandon ? { abandon: true } : {}) }), signal, cache: 'no-store' }),
   adminVoiceCapability: (businessId: number, signal?: AbortSignal) =>
     request<{ configured: boolean; max_duration_ms: number }>(`/admin/schedule/voice/capability?business_id=${businessId}`, { cache: 'no-store', signal }),
   adminVoiceDictate: (businessId: number, audio: Blob, durationMs: number, date: string | null, employeeId: number | null, signal: AbortSignal) => {
