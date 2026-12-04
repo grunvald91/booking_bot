@@ -1,0 +1,28 @@
+name: Booking UI SDK
+on:
+  pull_request:
+    paths:
+      - 'web/booking_ui_sdk/**'
+      - 'web/api/booking_contract.py'
+      - 'web/api/booking_mcp_preview.py'
+      - '.github/workflows/booking-ui-sdk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web/booking_ui_sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser.mjs
