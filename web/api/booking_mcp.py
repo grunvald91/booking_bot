@@ -23,7 +23,7 @@ from starlette.requests import Request
 
 from .booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
 from .database import Business, async_session
-from .booking_mcp_preview import seal_preview, public_preview_schema, resolve_preview, MAX_REFERENCE_LENGTH
+from .booking_mcp_preview import seal_preview, public_preview_schema, resolve_preview, displayed_digest, MAX_REFERENCE_LENGTH
 from .routes import studio_schedule
 
 logger = logging.getLogger(__name__)
@@ -104,14 +104,11 @@ def mint_approval_token(scope: ActorScope, reference: str, action: str, ttl: int
             or type(ttl) is not int or not 1 <= ttl <= MAX_TTL
             or action not in ("confirm", "result")):
         raise ValueError("Invalid approval scope")
-    if action == "confirm":
-        if displayed is None:
-            raise ValueError("The exact displayed preview is required for approval")
-        resolve_preview(reference, scope.user_id, scope.business_id, displayed=displayed)
+    display_claim = {"display": displayed_digest(reference, displayed)} if action == "confirm" else {}
     now = int(time.time())
     return jwt.encode({"iss": ISSUER, "aud": APPROVAL_AUDIENCE, "sub": str(scope.user_id),
                        "biz": scope.business_id, "iat": now, "exp": now + ttl,
-                       "action": action, "ref": _reference_digest(reference)},
+                       "action": action, "ref": _reference_digest(reference), **display_claim},
                       _approval_key(), algorithm="HS256")
 
 
@@ -262,7 +259,10 @@ async def _approval_response(request: Request, action: str):
             raise HTTPException(403, "Approval reference mismatch")
     except (ValueError, TypeError, UnicodeError):
         raise HTTPException(422, "Invalid approval request") from None
-    operation, commit = resolve_preview(reference, scope.user_id, scope.business_id)
+    display = claims.get("display") if action == "confirm" else None
+    if action == "confirm" and (not isinstance(display, str) or len(display) != 64):
+        raise HTTPException(403, "Missing displayed preview attestation")
+    operation, commit = resolve_preview(reference, scope.user_id, scope.business_id, display_digest=display)
     confirm_handler, result_handler, result_name = CONFIRM_HANDLERS[operation.name]
     async with async_session() as db:
         key = await _check_actor(db, scope)
