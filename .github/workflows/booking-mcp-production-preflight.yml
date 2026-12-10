@@ -1,0 +1,30 @@
+name: Booking MCP production preflight (read only)
+on:
+  push:
+    branches: [integration/booking-mcp-release-20261205]
+    paths:
+      - 'scripts/booking_mcp_deploy_preflight.py'
+      - '.github/workflows/booking-mcp-production-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: booking-mcp-production-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.actor == github.repository_owner && (github.ref == 'refs/heads/integration/booking-mcp-release-20261205' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'paramiko==3.5.1'
+      - name: Read-only host topology and runtime dependency inventory
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: python -m scripts.booking_mcp_deploy_preflight
