@@ -22,17 +22,58 @@ PREFIX = "/tmp/servgo-booking-mcp-stage."
 TEMP_RE = re.compile(r"/tmp/servgo-booking-mcp-stage\.[a-zA-Z0-9]{10}")
 PREFLIGHT = """import os, stat, subprocess
 from pathlib import Path
-assert os.geteuid() == 0
-p = Path('/opt/ai_growth_os/deploy/booking_mcp.env')
-i = p.lstat()
-if not stat.S_ISREG(i.st_mode) or i.st_uid != 0 or stat.S_IMODE(i.st_mode) != 0o600:
-    raise RuntimeError('Expected root-only handoff')
-for unit in ('servgo-booking-mcp.socket', 'servgo-booking-mcp.service'):
-    state = subprocess.run(['systemctl', 'is-active', unit], capture_output=True, text=True)
-    if state.stdout.strip() not in ('inactive', 'unknown'):
-        raise RuntimeError('MCP unit is not inactive')
-print('booking_mcp_stage_host_preflight=ok')
+
+def probe():
+    if os.geteuid() != 0:
+        return 'not_root'
+    p = Path('/opt/ai_growth_os/deploy/booking_mcp.env')
+    try:
+        i = p.lstat()
+    except FileNotFoundError:
+        return 'handoff_missing'
+    except OSError:
+        return 'handoff_stat_failed'
+    if not stat.S_ISREG(i.st_mode):
+        return 'handoff_not_regular'
+    if i.st_uid != 0:
+        return 'handoff_not_root_owned'
+    if stat.S_IMODE(i.st_mode) != 0o600:
+        return 'handoff_mode_not_0600'
+    for label, unit in (('socket', 'servgo-booking-mcp.socket'),
+                        ('service', 'servgo-booking-mcp.service')):
+        try:
+            state = subprocess.run(['systemctl', 'is-active', unit],
+                                   capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return label + '_query_failed'
+        if state.stdout.strip() not in ('inactive', 'unknown'):
+            return label + '_not_inactive'
+    return 'ok'
+
+print('booking_mcp_stage_host_preflight=' + probe())
 """
+PREFLIGHT_CODES = frozenset({
+    "not_root", "handoff_missing", "handoff_stat_failed",
+    "handoff_not_regular", "handoff_not_root_owned", "handoff_mode_not_0600",
+    "socket_query_failed", "service_query_failed",
+    "socket_not_inactive", "service_not_inactive",
+})
+PREFLIGHT_PREFIX = "booking_mcp_stage_host_preflight="
+
+
+def verify_host(client, phase):
+    # The remote probe emits only fixed codes. Never echo arbitrary stdout/stderr.
+    try:
+        response = run(client, "python3 -B -c " + shlex.quote(PREFLIGHT))
+    except Exception:
+        raise RuntimeError("MCP " + phase + " preflight: remote_probe_failed") from None
+    if response == PREFLIGHT_PREFIX + "ok":
+        return
+    if response.startswith(PREFLIGHT_PREFIX):
+        code = response[len(PREFLIGHT_PREFIX):]
+        if code in PREFLIGHT_CODES:
+            raise RuntimeError("MCP " + phase + " preflight: " + code)
+    raise RuntimeError("MCP " + phase + " preflight: invalid_probe_response")
 
 
 def apply_requested(env):
@@ -71,8 +112,7 @@ def verify_live(sftp, desired):
 
 def stage(client, sftp, desired, apply):
     verify_live(sftp, desired)
-    if run(client, "python3 -B -c " + shlex.quote(PREFLIGHT)) != "booking_mcp_stage_host_preflight=ok":
-        raise RuntimeError("Unexpected staging preflight response")
+    verify_host(client, "before-stage")
     print("booking_mcp_stage_preflight=ok", flush=True)
     if not apply:
         return
@@ -97,8 +137,7 @@ def stage(client, sftp, desired, apply):
         # Pip and systemd may emit operational details. Never relay raw output.
         if "booking_mcp_stage=installed_not_started" not in output.splitlines():
             raise RuntimeError("Staging completion marker absent")
-        if run(client, "python3 -B -c " + shlex.quote(PREFLIGHT)) != "booking_mcp_stage_host_preflight=ok":
-            raise RuntimeError("Post-stage inactive-service check failed")
+        verify_host(client, "after-stage")
     finally:
         run(client, "rm -rf -- " + shlex.quote(temp))
     print("booking_mcp_stage=installed_not_started flags_unchanged=yes", flush=True)
