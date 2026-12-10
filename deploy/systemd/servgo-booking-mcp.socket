@@ -1,0 +1,14 @@
+[Unit]
+Description=ServGo private Booking MCP socket
+
+[Socket]
+ListenStream=/run/servgo-booking-mcp/mcp.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+Service=servgo-booking-mcp.service
+
+[Install]
+WantedBy=sockets.target

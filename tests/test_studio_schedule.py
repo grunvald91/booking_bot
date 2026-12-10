@@ -74,6 +74,21 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
                 yield db
         app.dependency_overrides[get_db] = session
         self.client = TestClient(app)
+        from web.api.booking_contract import BOOKING_OPERATIONS
+        contracts = {(op.method, op.path): op for op in BOOKING_OPERATIONS}
+
+        def check_contract(response):
+            # Validate the actual HTTP JSON, even for JSONResponse endpoints
+            # that bypass FastAPI's automatic response validation.
+            operation = contracts.get((response.request.method, response.request.url.path))
+            if operation is not None and response.status_code == 200:
+                response.read()
+                data = response.json()
+                checked = operation.output_model.model_validate(data)
+                self.assertEqual(checked.model_dump(mode="json"), data)
+                self.assertEqual(response.headers["cache-control"], "private, no-store")
+
+        self.client.event_hooks["response"].append(check_contract)
 
     async def asyncTearDown(self):
         self.client.close(); await self.engine.dispose(); self.env.stop()
@@ -84,6 +99,87 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         if user_id == 0:
             del params['user_id']
         return self.client.get('/internal/studio/schedule', headers={'X-Studio-Key': key}, params=params)
+
+    async def test_mcp_real_prepare_approval_and_replay(self):
+        try:
+            import mcp
+        except ImportError:
+            self.skipTest("MCP protocol CI installs the optional SDK")
+        from cryptography.fernet import Fernet
+        from web.api import booking_mcp
+        from database.models import StudioBookingRequest
+        async with self.sessions() as db:
+            client = await db.scalar(select(User).where(User.telegram_id==3))
+            service = await db.scalar(select(Service).where(Service.business_id==self.business_id))
+            selection = {"contact_key":f"u:{client.id}","service_id":service.id,
+                         "resource_id":self.master_id,"day":self.day.isoformat(),"time":"11:00"}
+        with mock.patch.dict(os.environ, {"BOOKING_MCP_SIGNING_KEY":"m"*40,
+                "BOOKING_MCP_APPROVAL_KEY":"a"*40,"BOOKING_MCP_PREVIEW_KEY":Fernet.generate_key().decode()}), \
+             mock.patch.object(booking_mcp,"async_session",self.sessions), \
+             mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
+            scope = booking_mcp.ActorScope(self.owner_id,self.business_id)
+            headers = {"Authorization":"Bearer "+booking_mcp.mint_token(scope),
+                       "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25"}
+            with TestClient(booking_mcp.create_app(),base_url="http://127.0.0.1:8091") as transport:
+                init = transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":1,
+                    "method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},
+                    "clientInfo":{"name":"integration","version":"1"}}})
+                self.assertEqual(init.status_code,200,init.text)
+                transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","method":"notifications/initialized"})
+                prepared = transport.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":2,
+                    "method":"tools/call","params":{"name":"prepare_booking","arguments":selection}})
+                self.assertEqual(prepared.status_code,200,prepared.text)
+                result = prepared.json()["result"]
+                self.assertFalse(result.get("isError",False),result)
+                displayed = result["structuredContent"]
+                ref = displayed["operation_ref"]
+                self.assertNotIn("fingerprint",displayed)
+                async with self.sessions() as db:
+                    self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),0)
+                    self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
+                token = booking_mcp.mint_approval_token(scope,ref,"confirm",displayed=displayed)
+                approval = {"Authorization":"Bearer "+token}
+                body = {"operation_ref":ref}
+                url = "/internal/booking-approval/confirm"
+                response = transport.post(url,headers=approval,json=body)
+                self.assertEqual(response.status_code,200,response.text)
+                self.assertEqual(transport.post(url,headers=approval,json=body).json(),response.json())
+                receipt = transport.post("/internal/booking-approval/result",headers={
+                    "Authorization":"Bearer "+booking_mcp.mint_approval_token(scope,ref,"result")},json=body)
+                self.assertEqual(receipt.json(),response.json())
+                self.assertEqual(notify.await_count,1)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),5)
+
+    async def test_booking_contract_registry_matches_live_routes(self):
+        from web.api.booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
+        from pydantic import ValidationError
+        self.assertEqual(BOOKING_CONTRACT_VERSION, "1.0")
+        schema = self.client.get("/openapi.json").json()
+        self.assertEqual(len({op.name for op in BOOKING_OPERATIONS}), 16)
+        self.assertEqual(len({(op.method,op.path) for op in BOOKING_OPERATIONS}), 16)
+        for op in BOOKING_OPERATIONS:
+            route = schema["paths"][op.path][op.method.lower()]
+            ref = route["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+            self.assertTrue(ref.endswith("/" + op.output_model.__name__), ref)
+            if op.method == "POST":
+                ref = route["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+                self.assertTrue(ref.endswith("/" + op.input_model.__name__), ref)
+            else:
+                params = {p["name"] for p in route["parameters"] if p["in"] == "query"}
+                self.assertEqual(params, set(op.input_model.model_fields) | {"user_id","business_id"})
+            self.assertNotIn("user_id", op.input_model.model_fields)
+            self.assertNotIn("business_id", op.input_model.model_fields)
+            with self.assertRaises(ValidationError):
+                op.input_model.model_validate({"business_id": 999})
+            if op.audience == "agent":
+                self.assertIn(op.phase, ("read", "prepare"))
+                self.assertFalse({"request_id","fingerprint","expires_at","phone"} & set(op.input_model.model_fields))
+            else:
+                self.assertIn(op.phase, ("private_contact","confirm","receipt"))
+        self.assertNotIn(("GET","/internal/studio/schedule"),
+                         {(op.method,op.path) for op in BOOKING_OPERATIONS})
 
     async def test_returns_the_days_bookings_with_client_contacts(self):
         body = self.ask().json()
@@ -277,10 +373,17 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual(post("booking-confirm",admin_commit,admin_params).status_code,403)
 
+        # A second card was prepared while the same slot was free. Its different
+        # request ID must not permit a second visit after the first commit.
+        competing_preview=post("booking-preview",choice)
+        self.assertEqual(competing_preview.status_code,200,competing_preview.text)
+        competing={**choice,"fingerprint":competing_preview.json()["fingerprint"],
+                   "expires_at":competing_preview.json()["expires_at"],"request_id":"f"*32}
         with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock) as notify:
             confirmed=post("booking-confirm",commit)
             self.assertEqual(confirmed.status_code,200,confirmed.text)
             self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
+            self.assertEqual(post("booking-confirm",competing).status_code,409)
             self.assertEqual(post("booking-confirm",{**commit,"time":"13:00"}).status_code,409)
             with mock.patch("web.api.routes.studio_schedule.clock.time",return_value=commit["expires_at"]):
                 self.assertEqual(post("booking-confirm",commit).json(),confirmed.json())
@@ -624,6 +727,54 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["session_id"], surface["session_id"])
         async with self.sessions() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)), 4)
+
+
+    async def test_structured_dispatch_approval_and_receipt_relay(self):
+        from uuid import uuid4
+        from web.api.deps import create_token
+        from web.api.routes import admin_voice
+        owner = {"Authorization": "Bearer " + create_token(self.owner_id)}
+        stranger = {"Authorization": "Bearer " + create_token(self.stranger_id)}
+        root = "/admin/schedule/dispatch/"
+        params = {"business_id": self.business_id}
+        surface = {"session_id": str(uuid4()), "selected_date": self.day.isoformat(),
+                   "employee_id": self.master_id}
+        card = {"operation_ref": "sealed_ref", "business_id": self.business_id,
+                "time": "12:00", "day": self.day.isoformat()}
+        receipt = {"business_id": self.business_id, "booking_id": 9,
+                   "request_id": "b"*32, "created": True}
+        confirm = {**surface, "confirmation_id": "a"*32, "revision": 0,
+                   "accept": True, "booking_display": card}
+        recovery = {**surface, "confirmation_id": "a"*32}
+        with mock.patch.object(admin_voice, "_dispatch_call", new_callable=mock.AsyncMock,
+                               return_value={"messages": [], "booking_receipt": receipt}) as relay:
+            self.assertEqual(self.client.post(root+"confirm", params=params, headers=stranger, json=confirm).status_code,403)
+            self.assertEqual(self.client.post(root+"receipt", params=params, headers=stranger, json=recovery).status_code,403)
+            self.assertEqual(self.client.post(root+"receipt", params=params, headers=owner,
+                                             json={**recovery,"user_id":self.stranger_id}).status_code,422)
+            relay.assert_not_awaited()
+            response=self.client.post(root+"confirm",params=params,headers=owner,json=confirm)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()["booking_receipt"],receipt)
+            op,payload,key=relay.await_args.args
+            self.assertEqual((op,payload["user_id"],payload["business_id"]),("confirm",self.owner_id,self.business_id))
+            self.assertEqual(payload["booking_display"],card)
+            relay.return_value={"booking_receipt":receipt,"ok":True,"text":"Проверено"}
+            response=self.client.post(root+"receipt",params=params,headers=owner,json=recovery)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.headers["cache-control"],"private, no-store")
+            self.assertEqual(response.json()["booking_receipt"],receipt)
+            self.assertEqual(relay.await_args.args[0],"receipt")
+            self.assertEqual(relay.await_args.args[1]["confirmation_id"],"a"*32)
+            # Receipt recovery must not depend on the old schedule filter.
+            relay.return_value={"booking_receipt":None,"ok":False,"recovery_state":"declined","text":"Отменено"}
+            response=self.client.post(root+"receipt",params=params,headers=owner,
+                                      json={**recovery,"employee_id":999999,"abandon":True})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertTrue(relay.await_args.args[1]["abandon"])
+            self.assertEqual(response.json()["recovery_state"],"declined")
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),4)
 
 
 if __name__ == '__main__':

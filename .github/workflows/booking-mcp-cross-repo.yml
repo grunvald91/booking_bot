@@ -1,0 +1,47 @@
+name: Booking MCP cross-repository
+on:
+  pull_request:
+    paths:
+      - 'scripts/check_booking_mcp_cross_repo.py'
+      - 'web/api/booking_mcp*.py'
+      - 'web/api/booking_contract.py'
+      - 'web/api/routes/studio_schedule.py'
+      - 'tests/test_studio_schedule.py'
+      - '.github/workflows/booking-mcp-cross-repo.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: booking
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: grunvald91/Ai_growth_os
+          ref: 671878cc93ad62355616aa35d5f2a809b1f79341
+          path: growth
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated BookingBot and Growth environments
+        run: |
+          python -m venv "$RUNNER_TEMP/booking-venv"
+          python -m venv "$RUNNER_TEMP/growth-venv"
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" -m pip install -r requirements.txt -r web/api/requirements.txt -r web/api/requirements-booking-mcp.txt aiosqlite pytest pytest-asyncio
+          cd ../growth
+          "$RUNNER_TEMP/growth-venv/bin/python" -m pip install -e .
+      - name: Actual MCP server and Growth dispatcher, disposable booking fixture
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python"
+      - name: Same real dispatcher and trusted approval over a private Unix socket
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python" --unix-socket

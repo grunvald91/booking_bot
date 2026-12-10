@@ -19,6 +19,29 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
+from ..booking_contract import (
+    StudioBookingSelection,
+    StudioBookingCommit,
+    StudioNewContact,
+    StudioMoveSelection,
+    StudioMoveCommit,
+    StudioCancelSelection,
+    StudioCancelCommit,
+    StudioServiceSelection,
+    StudioServiceCommit,
+    BookingOptionsResult,
+    BookingContactsResult,
+    BookingNewContactResult,
+    BookingCreatePreview,
+    BookingCreateReceipt,
+    BookingListResult,
+    BookingMovePreview,
+    BookingMoveReceipt,
+    BookingCancelPreview,
+    BookingCancelReceipt,
+    BookingServicePreview,
+    BookingServiceReceipt,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -235,7 +258,7 @@ async def studio_schedule(
         bookings=bookings, paused_client_ids=paused_client_ids, free_slots=free_slots)
 
 
-@router.get("/internal/studio/booking-options")
+@router.get("/internal/studio/booking-options", response_model=BookingOptionsResult)
 async def studio_booking_options(
     business_id: int, user_id: int,
     day: date | None = None,
@@ -306,7 +329,7 @@ async def studio_booking_options(
     },headers={"Cache-Control":"private, no-store"})
 
 
-@router.get("/internal/studio/booking-contacts")
+@router.get("/internal/studio/booking-contacts", response_model=BookingContactsResult)
 async def studio_booking_contacts(
     business_id: int, user_id: int,
     q: str = Query("", max_length=100),
@@ -346,19 +369,8 @@ async def studio_booking_contacts(
         headers={"Cache-Control":"private, no-store"})
 
 
-class StudioBookingSelection(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    contact_key: str = Field(pattern=r"^[um]:[1-9][0-9]{0,17}$")
-    service_id: int = Field(gt=0)
-    resource_id: int = Field(gt=0)
-    day: date
-    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
-class StudioBookingCommit(StudioBookingSelection):
-    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expires_at: int = Field(gt=0)
 
 
 async def _booking_actor(db,business_id,user_id,key):
@@ -387,13 +399,9 @@ async def _duplicate_contact(db,business_id,phone,except_key=None):
         row["key"]!=except_key for row in result["items"])
 
 
-class StudioNewContact(BaseModel):
-    model_config=ConfigDict(extra="forbid")
-    name: str = Field(min_length=1,max_length=160)
-    phone: str = Field(min_length=10,max_length=32)
 
 
-@router.post("/internal/studio/booking-contacts/new")
+@router.post("/internal/studio/booking-contacts/new", response_model=BookingNewContactResult)
 async def studio_new_booking_contact(body: StudioNewContact,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     from .crm import ContactCreateIn,insert_contact
@@ -474,7 +482,7 @@ async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
     return {**preview,"fingerprint":fingerprint},user,service,meta
 
 
-@router.post("/internal/studio/booking-preview")
+@router.post("/internal/studio/booking-preview", response_model=BookingCreatePreview)
 async def studio_booking_preview(body: StudioBookingSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
@@ -487,7 +495,7 @@ def _booking_receipt(row):
             "booking_id":row.booking_id,"created":True}
 
 
-@router.post("/internal/studio/booking-confirm")
+@router.post("/internal/studio/booking-confirm", response_model=BookingCreateReceipt)
 async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     from database.models import StudioBookingRequest
@@ -574,7 +582,7 @@ async def studio_booking_confirm(body: StudioBookingCommit,business_id: int,user
     return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
 
 
-@router.get("/internal/studio/booking-result")
+@router.get("/internal/studio/booking-result", response_model=BookingCreateReceipt)
 async def studio_booking_result(business_id: int,user_id: int,
     request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
@@ -586,18 +594,8 @@ async def studio_booking_result(business_id: int,user_id: int,
     return JSONResponse(_booking_receipt(row),headers={"Cache-Control":"private, no-store"})
 
 
-class StudioMoveSelection(BaseModel):
-    model_config=ConfigDict(extra="forbid")
-    booking_id: int = Field(gt=0)
-    resource_id: int = Field(gt=0)
-    day: date
-    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
-class StudioMoveCommit(StudioMoveSelection):
-    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expires_at: int = Field(gt=0)
 
 
 async def _move_booking(db,business_id,booking_id,lock=False):
@@ -621,7 +619,7 @@ def _move_summary(b):
             "duration_minutes":b.resource_duration_minutes,"status":b.status,"version":b.version}
 
 
-@router.get("/internal/studio/booking-move-list")
+@router.get("/internal/studio/booking-move-list", response_model=BookingListResult)
 async def studio_move_list(business_id: int,user_id: int,
     day: date | None=None,contact_key: str | None=Query(None,pattern=r"^[um]:[1-9][0-9]{0,17}$"),
     booking_id: int | None=Query(None,ge=1),x_studio_key: str=Header(default=""),
@@ -708,7 +706,7 @@ async def _move_preview(db,business_id,user_id,choice,key,expires_at,booking=Non
     return {**result,"fingerprint":fp}
 
 
-@router.post("/internal/studio/booking-move-preview")
+@router.post("/internal/studio/booking-move-preview", response_model=BookingMovePreview)
 async def studio_move_preview(body: StudioMoveSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
@@ -721,7 +719,7 @@ def _move_receipt(row):
             "booking_id":row.booking_id,"moved":True}
 
 
-@router.post("/internal/studio/booking-move-confirm")
+@router.post("/internal/studio/booking-move-confirm", response_model=BookingMoveReceipt)
 async def studio_move_confirm(body: StudioMoveCommit,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     from database.models import StudioBookingRequest
@@ -778,7 +776,7 @@ async def studio_move_confirm(body: StudioMoveCommit,business_id: int,user_id: i
     return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
 
 
-@router.get("/internal/studio/booking-move-result")
+@router.get("/internal/studio/booking-move-result", response_model=BookingMoveReceipt)
 async def studio_move_result(business_id: int,user_id: int,
     request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
@@ -790,15 +788,8 @@ async def studio_move_result(business_id: int,user_id: int,
     return JSONResponse(_move_receipt(row),headers={"Cache-Control":"private, no-store"})
 
 
-class StudioCancelSelection(BaseModel):
-    model_config=ConfigDict(extra="forbid")
-    booking_id: int = Field(gt=0)
 
 
-class StudioCancelCommit(StudioCancelSelection):
-    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expires_at: int = Field(gt=0)
 
 
 async def _cancel_preview(db,business_id,user_id,choice,key,expires_at,booking=None):
@@ -818,7 +809,7 @@ async def _cancel_preview(db,business_id,user_id,choice,key,expires_at,booking=N
     return {**result,"fingerprint":fp}
 
 
-@router.post("/internal/studio/booking-cancel-preview")
+@router.post("/internal/studio/booking-cancel-preview", response_model=BookingCancelPreview)
 async def studio_cancel_preview(body: StudioCancelSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
@@ -831,7 +822,7 @@ def _cancel_receipt(row):
             "booking_id":row.booking_id,"cancelled":True}
 
 
-@router.post("/internal/studio/booking-cancel-confirm")
+@router.post("/internal/studio/booking-cancel-confirm", response_model=BookingCancelReceipt)
 async def studio_cancel_confirm(body: StudioCancelCommit,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     from database.models import StudioBookingRequest
@@ -881,7 +872,7 @@ async def studio_cancel_confirm(body: StudioCancelCommit,business_id: int,user_i
     return JSONResponse(result,headers={"Cache-Control":"private, no-store"})
 
 
-@router.get("/internal/studio/booking-cancel-result")
+@router.get("/internal/studio/booking-cancel-result", response_model=BookingCancelReceipt)
 async def studio_cancel_result(business_id: int,user_id: int,
     request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
@@ -893,16 +884,8 @@ async def studio_cancel_result(business_id: int,user_id: int,
     return JSONResponse(_cancel_receipt(row),headers={"Cache-Control":"private, no-store"})
 
 
-class StudioServiceSelection(BaseModel):
-    model_config=ConfigDict(extra="forbid")
-    booking_id: int = Field(gt=0)
-    service_id: int = Field(gt=0)
 
 
-class StudioServiceCommit(StudioServiceSelection):
-    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expires_at: int = Field(gt=0)
 
 
 def _fixed_service(s):
@@ -958,7 +941,7 @@ async def _service_preview(db,business_id,user_id,choice,key,expires_at,booking=
     return {**result,"fingerprint":fp}
 
 
-@router.post("/internal/studio/booking-service-preview")
+@router.post("/internal/studio/booking-service-preview", response_model=BookingServicePreview)
 async def studio_service_preview(body: StudioServiceSelection,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     await _booking_actor(db,business_id,user_id,x_studio_key)
@@ -971,7 +954,7 @@ def _service_receipt(row):
             "booking_id":row.booking_id,"service_changed":True}
 
 
-@router.post("/internal/studio/booking-service-confirm")
+@router.post("/internal/studio/booking-service-confirm", response_model=BookingServiceReceipt)
 async def studio_service_confirm(body: StudioServiceCommit,business_id: int,user_id: int,
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
     from database.models import StudioBookingRequest
@@ -1025,7 +1008,7 @@ async def studio_service_confirm(body: StudioServiceCommit,business_id: int,user
     return JSONResponse(_service_receipt(receipt),headers={"Cache-Control":"private, no-store"})
 
 
-@router.get("/internal/studio/booking-service-result")
+@router.get("/internal/studio/booking-service-result", response_model=BookingServiceReceipt)
 async def studio_service_result(business_id: int,user_id: int,
     request_id: str=Query(...,pattern=r"^[0-9a-f]{32}$"),
     x_studio_key: str=Header(default=""),db: AsyncSession=Depends(get_db)):
