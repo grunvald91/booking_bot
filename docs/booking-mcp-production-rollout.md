@@ -28,3 +28,20 @@ Installing the service, keys and compatible base image, releasing Booking API
 backend files (the frontend workflow alone does not deploy them), and actual
 production smoke are separate remaining steps. Do not merge simply to trigger
 an uncoordinated frontend deployment.
+
+## Staging assets
+
+Production preflight confirmed both existing processes use UID/GID 0.
+The new socket unit owns a 0700 root directory and 0600 root socket; the
+service accepts that listener via Uvicorn --fd 3. It reads a whitelist
+of required runtime settings from the existing Booking API process at startup.
+Signing and approval keys come from the Growth root-only handoff; the preview
+key is independent and stored only in BookingBot's root-only directory.
+The separate .mcp-venv avoids modifying the live API environment.
+
+After the reviewed backend release and explicit Growth key provisioning,
+run scripts/stage_booking_mcp.py on the host from the reviewed checkout.
+Without --apply it verifies only; --apply installs the private environment,
+units and preview key without starting or enabling either unit. Do not start
+the units until CI, backend release, credentials and permissions are verified.
+Actual host installation and activation remain separate.

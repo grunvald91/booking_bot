@@ -1,0 +1,19 @@
+[Unit]
+Description=ServGo private Booking MCP service
+Requires=booking-web-api.service servgo-booking-mcp.socket
+After=booking-web-api.service servgo-booking-mcp.socket
+PartOf=booking-web-api.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/booking_bot
+EnvironmentFile=/opt/ai_growth_os/deploy/booking_mcp.env
+EnvironmentFile=/etc/servgo-booking-mcp/preview.env
+ExecStart=/opt/booking_bot/.mcp-venv/bin/python -B /opt/booking_bot/scripts/booking_mcp_service.py
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+Restart=on-failure
+RestartSec=3
