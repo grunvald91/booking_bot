@@ -4,6 +4,9 @@ on:
     branches: [integration/booking-mcp-release-20261205]
     paths:
       - 'scripts/release_booking_mcp_backend.py'
+      - 'web/api/routes/studio_sso.py'
+      - 'scripts/stage_booking_mcp.py'
+      - 'tests/test_booking_mcp_backend_release.py'
       - '.github/workflows/booking-mcp-backend-release.yml'
   workflow_dispatch:
     inputs:

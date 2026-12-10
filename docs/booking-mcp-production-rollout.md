@@ -64,3 +64,12 @@ The guard now permits only this one unchanged dependency when the complete
 ordered Python AST (including type comments) and compilation checks agree;
 the server file is preserved, not uploaded. All other unchanged dependencies
 still require exact bytes. A new preflight must confirm the complete check.
+
+The live order diagnostic established that the existing production SSO module
+places _businesses_for_studio and studio_accessible_businesses at the end.
+The candidate aligns these two unchanged definitions with that order. The
+static route /internal/studio/businesses has no competing parameterized route
+in this module, and the helper is resolved at request time, after module import.
+No function body or authorization rule is changed. The complete ordered AST
+check remains mandatory for nonidentical source bytes; the deployed file is
+not overwritten by the MCP release.
