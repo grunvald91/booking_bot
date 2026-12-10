@@ -1,0 +1,39 @@
+name: Booking MCP guarded backend release
+on:
+  push:
+    branches: [integration/booking-mcp-release-20261205]
+    paths:
+      - 'scripts/release_booking_mcp_backend.py'
+      - '.github/workflows/booking-mcp-backend-release.yml'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Apply reviewed backend only (false = read-only preflight)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  backend:
+    if: github.actor == github.repository_owner && (github.ref == 'refs/heads/integration/booking-mcp-release-20261205' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'paramiko==3.5.1' pytest
+      - name: Validate release guard
+        run: python -m pytest -q tests/test_booking_mcp_backend_release.py
+      - name: Backend release or read-only preflight
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: ${{ github.event_name == 'workflow_dispatch' && inputs.apply && 'true' || 'false' }}
+        run: python -m scripts.release_booking_mcp_backend

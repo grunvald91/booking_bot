@@ -45,3 +45,14 @@ Without --apply it verifies only; --apply installs the private environment,
 units and preview key without starting or enabling either unit. Do not start
 the units until CI, backend release, credentials and permissions are verified.
 Actual host installation and activation remain separate.
+
+## Coordinated backend release
+Use Booking MCP guarded backend release (read-only by default). It checks the
+six changed backend files and five unchanged shared dependencies against
+reviewed bytes and refuses drift. Apply is restricted to main; it backs up
+only changed files, checks Growth receipt route readiness, restarts the
+existing API, checks health and anonymous relay protection, and rolls back
+on failure. Do not merge the Booking PR without the existing
+[defer-servgo-frontend-release] merge marker; the regular frontend release
+must wait for both backend components. Growth needs its existing manual
+prepare=true dependency path before the new runtime deploys.
