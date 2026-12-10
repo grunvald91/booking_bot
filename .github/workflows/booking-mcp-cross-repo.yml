@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: grunvald91/Ai_growth_os
-          ref: 203b3ed5cfcd3c1eadfa125709e441f54092fa7b
+          ref: 63aed2cab3e53368cd64f91c247619662e4001cc
           path: growth
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -41,3 +41,7 @@ jobs:
         run: |
           cd booking
           "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python"
+      - name: Same real dispatcher and trusted approval over a private Unix socket
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python" --unix-socket

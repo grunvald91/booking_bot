@@ -1,7 +1,7 @@
 """Run the actual Growth dispatcher against a disposable BookingBot MCP server.
 
 Requires two local checkouts, their separately installed dependencies and
-an unused loopback port 8091. Never point this runner at production.
+an unused loopback port 8091 or a disposable Unix socket. Never point this runner at production.
 """
 import argparse
 import asyncio
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 from unittest import mock
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -26,11 +27,11 @@ from database.models import User, Service, Booking, StudioBookingRequest
 from test_studio_schedule import StudioScheduleTest
 
 
-async def run(growth_root, growth_python):
+async def run(growth_root, growth_python, socket_path=None):
     # Bind ourselves before the fixture starts. An existing service must
     # never accidentally receive the test client's signed approval.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1",8091))
+    with socket.socket(socket.AF_UNIX if socket_path else socket.AF_INET) as sock:
+        sock.bind(socket_path if socket_path else ("127.0.0.1",8091))
         fixture=StudioScheduleTest("test_mcp_real_prepare_approval_and_replay")
         await fixture.asyncSetUp()
         try:
@@ -38,6 +39,7 @@ async def run(growth_root, growth_python):
                 client=await db.scalar(select(User).where(User.telegram_id==3))
                 svc=await db.scalar(select(Service).where(Service.business_id==fixture.business_id))
                 descriptor={"user_id":fixture.owner_id,"business_id":fixture.business_id,
+                    "socket_path":socket_path,
                     "selection":{"contact_key":f"u:{client.id}","service_id":svc.id,
                                  "resource_id":fixture.master_id,"day":fixture.day.isoformat(),"time":"11:00"}}
             with mock.patch.dict(os.environ,{"BOOKING_MCP_SIGNING_KEY":"fixture-read-"+"r"*40,
@@ -84,5 +86,8 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--growth-root",required=True,type=Path)
     parser.add_argument("--growth-python",required=True,type=Path)
+    parser.add_argument("--unix-socket",action="store_true")
     args=parser.parse_args()
-    asyncio.run(run(args.growth_root.resolve(),args.growth_python.absolute()))
+    with tempfile.TemporaryDirectory(prefix="servgo-mcp-") as directory:
+        socket_path=str(Path(directory)/"mcp.sock") if args.unix_socket else None
+        asyncio.run(run(args.growth_root.resolve(),args.growth_python.absolute(),socket_path))

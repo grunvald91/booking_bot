@@ -35,4 +35,4 @@ deployment/network/secret setup and cross-repository tests are verified.
 
 ## P4 architecture review gate
 
-The dispatcher still uses its typed structured JSON decision layer; it is not native model function calling. The host invokes MCP tools independently of the model. The two services must be tested together on the actual private deployment topology with separate credentials, including live role, original preview, confirmation and durable receipt. No production activation is implied by isolated CI success.
+The default dispatcher uses its typed structured JSON decision layer. P4.4 adds opt-in native model function calling; the host invokes authorized MCP tools independently of the model. The two services must be tested together on the actual private deployment topology with separate credentials, including live role, original preview, confirmation and durable receipt. No production activation is implied by isolated CI success.

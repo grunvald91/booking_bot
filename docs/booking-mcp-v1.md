@@ -29,6 +29,10 @@ A production host integration, private transport/network boundary and
 external OAuth flow (if needed) are subsequent work. Do not connect external
 clients directly to this pilot.
 
+## Production transport gate
+
+The host TCP port 8091 is already used by Growth. Do not start a second listener on that port. The coordinated candidate tests the same Streamable HTTP and trusted approval endpoints over a private Unix socket as well as local TCP. For the host-to-container topology, provision a dedicated systemd MCP service with Uvicorn `--uds /run/servgo-booking-mcp/mcp.sock` and mount only its restricted directory into Growth API. Keep the existing logical HTTP Host, distinct signing keys, and no public proxy. Verify socket ownership/mode and access from the actual container before activation. The production unit, secret provisioning, mount and deployment smoke are not provided by this test-only change.
+
 ## Available MCP tools
 
 - booking_options: catalogue, resources, service-specific available slots;
