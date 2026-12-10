@@ -4,6 +4,7 @@ Default mode reads production only. Apply uploads an allowlisted temporary
 review bundle, runs the existing staging script, and removes the bundle.
 No service start, feature flag change, model request or booking write.
 """
+import inspect
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -11,7 +12,7 @@ import shlex
 import stat
 
 from scripts.deploy_business_creation_and_reminders import connect, run
-from scripts.stage_booking_mcp import SHARED, reviewed_source_equal
+from scripts.stage_booking_mcp import SHARED, reviewed_source_equal, unit_stage_state
 
 ROOT = "/opt/booking_bot"
 BUNDLE = (*SHARED, "scripts/stage_booking_mcp.py",
@@ -20,10 +21,10 @@ BUNDLE = (*SHARED, "scripts/stage_booking_mcp.py",
           "deploy/systemd/servgo-booking-mcp.service")
 PREFIX = "/tmp/servgo-booking-mcp-stage."
 TEMP_RE = re.compile(r"/tmp/servgo-booking-mcp-stage\.[a-zA-Z0-9]{10}")
-PREFLIGHT = """import os, stat, subprocess
+PREFLIGHT = inspect.getsource(unit_stage_state) + """\nimport os, stat, subprocess
 from pathlib import Path
 
-def probe():
+def probe(allow_missing=True):
     if os.geteuid() != 0:
         return 'not_root'
     p = Path('/opt/ai_growth_os/deploy/booking_mcp.env')
@@ -41,13 +42,9 @@ def probe():
         return 'handoff_mode_not_0600'
     for label, unit in (('socket', 'servgo-booking-mcp.socket'),
                         ('service', 'servgo-booking-mcp.service')):
-        try:
-            state = subprocess.run(['systemctl', 'is-active', unit],
-                                   capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            return label + '_query_failed'
-        if state.stdout.strip() not in ('inactive', 'unknown'):
-            return label + '_not_inactive'
+        state = unit_stage_state(unit)
+        if state != 'inactive' and not (allow_missing and state == 'missing'):
+            return label + '_' + state
     return 'ok'
 
 print('booking_mcp_stage_host_preflight=' + probe())
@@ -55,8 +52,10 @@ print('booking_mcp_stage_host_preflight=' + probe())
 PREFLIGHT_CODES = frozenset({
     "not_root", "handoff_missing", "handoff_stat_failed",
     "handoff_not_regular", "handoff_not_root_owned", "handoff_mode_not_0600",
-    "socket_query_failed", "service_query_failed",
-    "socket_not_inactive", "service_not_inactive",
+    *(label + "_" + state for label in ("socket", "service")
+      for state in ("query_failed", "invalid_state", "missing", "active", "activating",
+                    "deactivating", "reloading", "failed", "maintenance", "refreshing",
+                    "load_masked", "load_error", "load_bad_setting")),
 })
 PREFLIGHT_PREFIX = "booking_mcp_stage_host_preflight="
 
@@ -64,7 +63,8 @@ PREFLIGHT_PREFIX = "booking_mcp_stage_host_preflight="
 def verify_host(client, phase):
     # The remote probe emits only fixed codes. Never echo arbitrary stdout/stderr.
     try:
-        response = run(client, "python3 -B -c " + shlex.quote(PREFLIGHT))
+        source = PREFLIGHT if phase == "before-stage" else PREFLIGHT.replace("probe())", "probe(False))")
+        response = run(client, "python3 -B -c " + shlex.quote(source))
     except Exception:
         raise RuntimeError("MCP " + phase + " preflight: remote_probe_failed") from None
     if response == PREFLIGHT_PREFIX + "ok":
