@@ -125,9 +125,9 @@ def test_unexpected_temp_path_is_never_used(monkeypatch):
     (0, stat.S_IFLNK | 0o600, 0, [], "handoff_not_regular"),
     (0, stat.S_IFREG | 0o600, 1000, [], "handoff_not_root_owned"),
     (0, stat.S_IFREG | 0o644, 0, [], "handoff_mode_not_0600"),
-    (0, stat.S_IFREG | 0o600, 0, ["active"], "socket_not_inactive"),
-    (0, stat.S_IFREG | 0o600, 0, ["inactive", "failed"], "service_not_inactive"),
-    (0, stat.S_IFREG | 0o600, 0, ["unknown", "inactive"], "ok"),
+    (0, stat.S_IFREG | 0o600, 0, ["active"], "socket_active"),
+    (0, stat.S_IFREG | 0o600, 0, ["inactive", "failed"], "service_failed"),
+    (0, stat.S_IFREG | 0o600, 0, ["missing", "inactive"], "ok"),
 ])
 def test_remote_probe_emits_only_fixed_codes(monkeypatch, capsys, uid, mode, owner, states, expected):
     import os
@@ -142,7 +142,15 @@ def test_remote_probe_emits_only_fixed_codes(monkeypatch, capsys, uid, mode, own
     responses = iter(states)
     monkeypatch.setattr(os, "geteuid", lambda: uid)
     monkeypatch.setattr(Path, "lstat", fake_stat)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=next(responses), stderr="sensitive data"))
+    def systemctl(*args, **kwargs):
+        assert args[0][1] == "show"
+        state = next(responses)
+        load = "not-found" if state == "missing" else "loaded"
+        active = "inactive" if state == "missing" else state
+        return SimpleNamespace(stdout=f"LoadState={load}\nActiveState={active}\n",
+                               stderr="sensitive data", returncode=4 if state == "missing" else 0)
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
     exec(compile(stage.PREFLIGHT, "<probe>", "exec"), {})
     assert capsys.readouterr().out == stage.PREFLIGHT_PREFIX + expected + "\n"
 
@@ -166,7 +174,7 @@ def test_stat_failure_is_redacted(monkeypatch, capsys, failure, expected):
 
 @pytest.mark.parametrize("response, expected", [
     ("booking_mcp_stage_host_preflight=handoff_missing", "handoff_missing"),
-    ("booking_mcp_stage_host_preflight=service_not_inactive", "service_not_inactive"),
+    ("booking_mcp_stage_host_preflight=service_failed", "service_failed"),
     ("booking_mcp_stage_host_preflight=ok\nsecret", "invalid_probe_response"),
     ("secret", "invalid_probe_response"),
 ])
@@ -187,3 +195,62 @@ def test_remote_transport_failure_is_redacted(monkeypatch):
     with pytest.raises(RuntimeError, match="after-stage preflight: remote_probe_failed") as caught:
         stage.verify_host(None, "after-stage")
     assert caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize("load, active, rc, expected", [
+    ("not-found", "inactive", 0, "missing"),
+    ("not-found", "inactive", 4, "missing"),
+    ("not-found", "inactive", 1, "query_failed"),
+    ("loaded", "inactive", 0, "inactive"),
+    ("loaded", "inactive", 1, "query_failed"),
+    ("loaded", "active", 0, "active"),
+    ("not-found", "active", 0, "active"),
+    ("loaded", "failed", 0, "failed"),
+    ("loaded", "activating", 0, "activating"),
+    ("loaded", "deactivating", 0, "deactivating"),
+    ("loaded", "reloading", 0, "reloading"),
+    ("masked", "inactive", 0, "load_masked"),
+    ("error", "inactive", 0, "load_error"),
+    ("bad-setting", "inactive", 0, "load_bad_setting"),
+    ("loaded", "unknown", 0, "invalid_state"),
+    ("unrecognized", "inactive", 0, "invalid_state"),
+])
+def test_shared_systemd_classifier(monkeypatch, load, active, rc, expected):
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout=f"LoadState={load}\nActiveState={active}\n", returncode=rc))
+    assert stage.unit_stage_state("servgo-booking-mcp.socket") == expected
+
+
+@pytest.mark.parametrize("stdout", ["", "LoadState=loaded", "LoadState=loaded\nActiveState=inactive\nActiveState=active", "secret"])
+def test_malformed_systemd_output_is_rejected(monkeypatch, stdout):
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0))
+    assert stage.unit_stage_state("servgo-booking-mcp.socket") == "invalid_state"
+
+
+def test_systemctl_timeout_is_redacted(monkeypatch):
+    import subprocess
+    def fail(*a, **k):
+        raise subprocess.TimeoutExpired("sensitive", 10)
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert stage.unit_stage_state("servgo-booking-mcp.socket") == "query_failed"
+
+
+def test_post_stage_requires_loaded_units(monkeypatch, capsys):
+    import os
+    from pathlib import Path
+    import subprocess
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout="LoadState=not-found\nActiveState=inactive\n", returncode=4))
+    def run(client, command):
+        import shlex
+        source = shlex.split(command)[-1]
+        exec(compile(source, "<probe>", "exec"), {})
+        return capsys.readouterr().out.strip()
+    monkeypatch.setattr(stage, "run", run)
+    stage.verify_host(None, "before-stage")
+    with pytest.raises(RuntimeError, match="after-stage preflight: socket_missing"):
+        stage.verify_host(None, "after-stage")
