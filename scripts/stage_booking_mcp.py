@@ -24,6 +24,41 @@ SHARED = ("web/api/booking_mcp.py", "web/api/booking_mcp_preview.py", "web/api/b
           "requirements.txt", "web/api/requirements.txt", "web/api/requirements-booking-mcp.txt")
 
 
+
+def unit_stage_state(unit):
+    """Classify only explicitly reported systemd states, never raw output."""
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", "--no-pager", "--all",
+             "--property=LoadState", "--property=ActiveState", unit],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "query_failed"
+    fields = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in ("LoadState", "ActiveState") or key in fields:
+            return "invalid_state"
+        fields[key] = value
+    if set(fields) != {"LoadState", "ActiveState"}:
+        return "invalid_state"
+    load, active = fields["LoadState"], fields["ActiveState"]
+    if load == "not-found" and active == "inactive" and result.returncode in (0, 4):
+        return "missing"
+    if result.returncode != 0:
+        return "query_failed"
+    if active in ("active", "activating", "deactivating", "reloading", "failed", "maintenance", "refreshing"):
+        return active
+    if active != "inactive":
+        return "invalid_state"
+    if load == "loaded":
+        return "inactive"
+    if load in ("masked", "error", "bad-setting"):
+        return "load_" + load.replace("-", "_")
+    return "invalid_state"
+
+
 def reviewed_source_equal(path: str, current: bytes | None, desired: bytes) -> bool:
     if current == desired:
         return True
@@ -91,9 +126,9 @@ def main():
             raise RuntimeError("Backend must first match the reviewed release: " + name)
     check_private(HANDOFF)
     for unit in UNITS:
-        state = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
-        if state.stdout.strip() not in ("inactive", "unknown"):
-            raise RuntimeError("MCP unit is not inactive: " + unit)
+        state = unit_stage_state(unit)
+        if state not in ("inactive", "missing"):
+            raise RuntimeError("MCP unit cannot be staged: " + unit + ": " + state)
     print("booking_mcp_stage_preflight=ok", flush=True)
     if not args.apply:
         return
