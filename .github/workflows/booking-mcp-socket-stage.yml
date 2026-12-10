@@ -1,0 +1,39 @@
+name: Booking MCP private socket staging
+on:
+  push:
+    branches: [ops/booking-mcp-stage-20261210]
+    paths:
+      - '.github/workflows/booking-mcp-socket-stage.yml'
+      - 'scripts/activate_booking_mcp_socket.py'
+      - 'scripts/run_booking_mcp_socket_stage.py'
+      - 'scripts/smoke_booking_mcp_socket.py'
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/ops/booking-mcp-stage-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate reviewed socket contract
+        env:
+          BOT_TOKEN: test-token
+          DATABASE_URL: 'sqlite+aiosqlite:///:memory:'
+        run: |
+          python -m pip install -r requirements.txt -r web/api/requirements.txt -r web/api/requirements-booking-mcp.txt aiosqlite pytest pytest-asyncio 'paramiko==3.5.1'
+          python -m py_compile scripts/activate_booking_mcp_socket.py scripts/run_booking_mcp_socket_stage.py scripts/smoke_booking_mcp_socket.py
+          python -m pytest -q tests/test_booking_mcp.py tests/test_booking_mcp_deployment.py
+      - name: Stage private socket (explicit one-time release)
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: ${{ contains(github.event.head_commit.message, '[stage-private-booking-mcp]') && 'true' || 'false' }}
+        run: python -m scripts.run_booking_mcp_socket_stage
