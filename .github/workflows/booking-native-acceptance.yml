@@ -29,7 +29,7 @@ jobs:
           cd booking
           "$RUNNER_TEMP/booking-venv/bin/python" -m pip install -r requirements.txt -r web/api/requirements.txt -r web/api/requirements-booking-mcp.txt aiosqlite pytest pytest-asyncio
           cd ../growth
-          "$RUNNER_TEMP/growth-venv/bin/python" -m pip install -e .
+          "$RUNNER_TEMP/growth-venv/bin/python" -m pip install -e '.[test]'
       - name: Actual MCP server and Growth dispatcher, disposable booking fixture
         run: |
           cd booking
@@ -74,7 +74,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
       - run: python -m pytest -q tests/test_admin_voice_live_smoke.py
-      - run: python -m py_compile scripts/admin_voice_live_smoke.py
+      - run: python -m py_compile scripts/admin_voice_native_acceptance.py
   live:
     needs: contract
     if: github.actor == github.repository_owner && github.ref == 'refs/heads/ops/booking-native-e2e-20261210'

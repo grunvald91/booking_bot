@@ -149,49 +149,58 @@ def remote_smoke():
         ids = [int(explicit)]
     if not ids:
         raise RuntimeError("No authorized owner company")
-    # Prefer an explicitly configured test business. Otherwise use the first
-    # owner company with a nonempty catalogue, bounded to five read-only checks.
+    # Select only an owner-authorized company with a catalogue AND an
+    # unambiguous Growth link. Do not repair or create links implicitly.
+    # An explicitly configured company must pass; never substitute it.
+    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     business = None
     catalogue = None
+    previous = None
     for candidate in ids[:5]:
         code, result = call(api, "/internal/studio/booking-options",
                             query={"user_id": actor, "business_id": candidate}, headers=internal)
-        if code == 200 and isinstance(result, dict) and result.get("services") and result.get("resources"):
-            if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
-                raise RuntimeError("Unexpected catalogue scope")
-            business, catalogue = candidate, result
-            break
+        if code != 200 or not isinstance(result, dict) or not result.get("services") or not result.get("resources"):
+            print("voice_candidate=unusable_catalogue", flush=True)
+            continue
+        if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
+            raise RuntimeError("Unexpected catalogue scope")
+        session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-native-acceptance-20261210:" + today.isoformat() + ":" + str(candidate)))
+        surface = {"session_id": session, "selected_date": today.isoformat()}
+        if token:
+            origin = public
+            dispatch = "/api/admin/schedule/dispatch/"
+            dispatch_headers = {"Authorization": "Bearer " + token}
+            query = {"business_id": candidate}
+            capability = require("booking_capability", public, "/api/admin/schedule/voice/capability",
+                                 query=query, headers=dispatch_headers)
+            if capability.get("configured") is not True:
+                raise RuntimeError("Booking voice capability disabled")
+        else:
+            origin = public
+            dispatch = "/studio/admin-schedule/service/"
+            dispatch_headers = internal
+            query = None
+            surface.update(user_id=actor, business_id=candidate)
+        state_code, state_result = call(origin, dispatch + "state", query=query,
+                                        headers=dispatch_headers, body=surface, timeout=30)
+        print("voice_candidate_state_http="+str(state_code), flush=True)
+        if state_code == 409:
+            print("voice_candidate=missing_or_ambiguous_growth_link", flush=True)
+            continue
+        if state_code != 200 or not isinstance(state_result, dict) or not isinstance(state_result.get("messages"),list):
+            raise RuntimeError("Unexpected dispatcher state response")
+        business, catalogue, previous = candidate, result, state_result
+        break
     if business is None:
-        raise RuntimeError("No eligible catalogue in bounded owner scope")
+        raise RuntimeError("No eligible linked company in bounded owner scope; no links or bookings changed")
     print("voice_catalogue_scope=verified explicit_business=" + str(bool(explicit)).lower(), flush=True)
-    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
-    session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-native-acceptance-20261210:" + today.isoformat()))
-    surface = {"session_id": session, "selected_date": today.isoformat()}
-    # A configured existing browser token is optional, never mint a JWT or
-    # bypass normal user authentication. Otherwise verify actual Growth service
-    # endpoints with the existing server-to-server identity.
-    if token:
-        origin = public
-        dispatch = "/api/admin/schedule/dispatch/"
-        dispatch_headers = {"Authorization": "Bearer " + token}
-        query = {"business_id": business}
-        capability = require("booking_capability", public, "/api/admin/schedule/voice/capability",
-                             query=query, headers=dispatch_headers)
-        if capability.get("configured") is not True:
-            raise RuntimeError("Booking voice capability disabled")
-    else:
-        origin = public
-        dispatch = "/studio/admin-schedule/service/"
-        dispatch_headers = internal
-        query = None
-        surface.update(user_id=actor, business_id=business)
     print("voice_browser_relay=" + ("authenticated" if token else "not_tested_no_smoke_bearer"), flush=True)
 
     def dispatch_call(stage, operation, values):
         return require(stage, origin, dispatch + operation, query=query,
                        headers=dispatch_headers, body={**surface, **values}, timeout=90)
 
-    previous = dispatch_call("state", "state", {})
+    print("voice_smoke_stage=state http=200", flush=True)
     messages = previous.get("messages")
     if not isinstance(messages, list):
         raise RuntimeError("Invalid dispatcher state")
