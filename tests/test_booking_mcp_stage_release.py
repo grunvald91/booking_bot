@@ -117,3 +117,73 @@ def test_unexpected_temp_path_is_never_used(monkeypatch):
     with pytest.raises(RuntimeError, match="Unexpected staging directory"):
         stage.stage(None, sftp, desired, True)
     assert len(calls) == 2 and not sftp.writes
+
+
+@pytest.mark.parametrize("uid, mode, owner, states, expected", [
+    (1000, stat.S_IFREG | 0o600, 0, [], "not_root"),
+    (0, None, 0, [], "handoff_missing"),
+    (0, stat.S_IFLNK | 0o600, 0, [], "handoff_not_regular"),
+    (0, stat.S_IFREG | 0o600, 1000, [], "handoff_not_root_owned"),
+    (0, stat.S_IFREG | 0o644, 0, [], "handoff_mode_not_0600"),
+    (0, stat.S_IFREG | 0o600, 0, ["active"], "socket_not_inactive"),
+    (0, stat.S_IFREG | 0o600, 0, ["inactive", "failed"], "service_not_inactive"),
+    (0, stat.S_IFREG | 0o600, 0, ["unknown", "inactive"], "ok"),
+])
+def test_remote_probe_emits_only_fixed_codes(monkeypatch, capsys, uid, mode, owner, states, expected):
+    import os
+    from pathlib import Path
+    import subprocess
+
+    def fake_stat(self):
+        if mode is None:
+            raise FileNotFoundError("sensitive path")
+        return SimpleNamespace(st_mode=mode, st_uid=owner)
+
+    responses = iter(states)
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+    monkeypatch.setattr(Path, "lstat", fake_stat)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=next(responses), stderr="sensitive data"))
+    exec(compile(stage.PREFLIGHT, "<probe>", "exec"), {})
+    assert capsys.readouterr().out == stage.PREFLIGHT_PREFIX + expected + "\n"
+
+
+@pytest.mark.parametrize("failure,expected", [
+    (PermissionError("sensitive path"), "handoff_stat_failed"),
+    (TimeoutError("sensitive path"), "handoff_stat_failed"),
+])
+def test_stat_failure_is_redacted(monkeypatch, capsys, failure, expected):
+    import os
+    from pathlib import Path
+
+    def fail(self):
+        raise failure
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(Path, "lstat", fail)
+    exec(compile(stage.PREFLIGHT, "<probe>", "exec"), {})
+    assert capsys.readouterr().out == stage.PREFLIGHT_PREFIX + expected + "\n"
+
+
+@pytest.mark.parametrize("response, expected", [
+    ("booking_mcp_stage_host_preflight=handoff_missing", "handoff_missing"),
+    ("booking_mcp_stage_host_preflight=service_not_inactive", "service_not_inactive"),
+    ("booking_mcp_stage_host_preflight=ok\nsecret", "invalid_probe_response"),
+    ("secret", "invalid_probe_response"),
+])
+def test_failed_host_probe_blocks_upload_and_redacts(monkeypatch, response, expected):
+    desired = {p: b"reviewed" for p in stage.BUNDLE}
+    sftp = FakeSftp(desired)
+    monkeypatch.setattr(stage, "run", lambda *a, **k: response)
+    with pytest.raises(RuntimeError, match="before-stage preflight: " + expected) as caught:
+        stage.stage(None, sftp, desired, True)
+    assert "secret" not in str(caught.value)
+    assert not sftp.writes
+
+
+def test_remote_transport_failure_is_redacted(monkeypatch):
+    def fail(*a, **k):
+        raise RuntimeError("sensitive output")
+    monkeypatch.setattr(stage, "run", fail)
+    with pytest.raises(RuntimeError, match="after-stage preflight: remote_probe_failed") as caught:
+        stage.verify_host(None, "after-stage")
+    assert caught.value.__suppress_context__
