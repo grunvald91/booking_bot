@@ -4,6 +4,7 @@ Default is read-only. Apply only from main, after CI and Growth preparation.
 No MCP activation or frontend upload. No database changes.
 """
 from pathlib import Path
+import ast
 import os
 import shlex
 import stat
@@ -29,6 +30,50 @@ def plan(current, baseline, desired):
     actions = {p: classify(current[p], baseline[p], desired[p]) for p in FILES}
     actions.update({p: "already" if current[p] == desired[p] else "conflict" for p in UNCHANGED})
     return actions
+
+
+def sso_drift_summary(current: bytes, desired: bytes) -> dict:
+    """Compare syntax without sending production source or literals to logs."""
+    def parts(source):
+        tree = ast.parse(source)
+        definitions = {}
+        context = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                definitions.setdefault(node.name, []).append(ast.dump(node, include_attributes=False))
+            else:
+                context.append(ast.dump(node, include_attributes=False))
+        return definitions, context
+    old, old_context = parts(current)
+    new, new_context = parts(desired)
+    return {
+        "module_context_equal": old_context == new_context,
+        "changed_known_definitions": sorted(name for name in new if name in old and new[name] != old[name]),
+        "missing_known_definitions": sorted(name for name in new if name not in old),
+        "extra_definition_count": len(set(old) - set(new)),
+    }
+
+
+def diagnose_sso(checkout, current, desired):
+    import json
+    if current is None:
+        print("studio_sso_missing=true", flush=True)
+        return
+    path = "web/api/routes/studio_sso.py"
+    refs = subprocess.check_output(["git", "log", "--all", "--format=%H", "-n", "200", "--", path],
+                                   cwd=checkout, text=True).splitlines()
+    matches = []
+    for ref in refs:
+        result = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=checkout, capture_output=True)
+        if result.returncode == 0 and result.stdout == current:
+            matches.append(ref)
+    print("studio_sso_history_matches=" + json.dumps(matches), flush=True)
+    try:
+        summary = sso_drift_summary(current, desired)
+    except (SyntaxError, ValueError):
+        print("studio_sso_ast_invalid=true", flush=True)
+    else:
+        print("studio_sso_ast_summary=" + json.dumps(summary, sort_keys=True), flush=True)
 
 
 def safe_read(sftp, target):
@@ -69,6 +114,8 @@ def main():
         actions = plan(old, baseline, desired)
         for p, action in actions.items():
             print(f"backend_file={p} action={action} current_sha256={sha(old[p])[:16]} intended_sha256={sha(desired[p])[:16]}", flush=True)
+        if actions["web/api/routes/studio_sso.py"] == "conflict":
+            diagnose_sso(checkout, old["web/api/routes/studio_sso.py"], desired["web/api/routes/studio_sso.py"])
         if "conflict" in actions.values():
             raise RuntimeError("Backend drift: reviewed baseline or explicit reconciliation required")
         todo = [p for p in FILES if actions[p] != "already"]

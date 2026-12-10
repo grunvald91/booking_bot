@@ -14,3 +14,15 @@ def test_backend_release_accepts_only_reviewed_baseline_or_candidate():
     current[FILES[-1]] = b"live only"
     assert plan(current, before, desired)[UNCHANGED[0]] == "conflict"
     assert plan(current, before, desired)[FILES[-1]] == "conflict"
+
+
+def test_sso_drift_summary_never_prints_live_literals_or_unknown_names():
+    from scripts.release_booking_mcp_backend import sso_drift_summary
+    old = b"SECRET = 'private'\ndef role(): return 'old-private'\ndef hidden_name(): pass\n"
+    new = b"SECRET = 'public'\ndef role(): return 'new'\ndef route(): pass\n"
+    assert sso_drift_summary(old, new) == {
+        "module_context_equal": False,
+        "changed_known_definitions": ["role"],
+        "missing_known_definitions": ["route"],
+        "extra_definition_count": 1,
+    }
