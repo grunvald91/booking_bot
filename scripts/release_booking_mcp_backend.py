@@ -97,6 +97,24 @@ def safe_read(sftp, target):
     return read(sftp, target), stat.S_IMODE(info.st_mode)
 
 
+def verify_growth_receipt(client):
+    code = run(client, "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8091/studio/admin-schedule/service/receipt -X POST -H 'Content-Type: application/json' -d '{}'")
+    if code != "401":
+        raise RuntimeError("Growth receipt route is not ready or not protected")
+
+
+def verify_booking_routes(client):
+    # No real business/customer/booking ID or authenticated writes.
+    # A 422 is input validation, not evidence that authentication is enforced.
+    for path in ("/admin/schedule/dispatch/messages", "/admin/schedule/dispatch/confirm",
+                 "/admin/schedule/dispatch/receipt", "/admin/schedule/dispatch/state",
+                 "/admin/schedule/dispatch/contact"):
+        status = run(client, "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' " +
+                     shlex.quote("http://127.0.0.1:8000" + path + "?business_id=0"))
+        if status not in ("401", "403"):
+            raise RuntimeError("Unexpected anonymous relay response: " + path)
+
+
 def main():
     checkout = Path(__file__).resolve().parents[1]
     apply = os.environ.get("APPLY", "false") == "true"
@@ -131,13 +149,13 @@ def main():
             raise RuntimeError("Backend drift: reviewed baseline or explicit reconciliation required")
         todo = [p for p in FILES if actions[p] != "already"]
         print("booking_mcp_backend_preflight=ok changes=" + str(len(todo)), flush=True)
-        if not apply or not todo:
+        if not apply:
             return
-        # The frontend remains deferred. Require compatible Growth receipt
-        # route before changing the relay, using only anonymous HTTP checks.
-        code = run(client, "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8091/studio/admin-schedule/service/receipt -X POST -H 'Content-Type: application/json' -d '{}' ")
-        if code not in ("401", "403", "422"):
-            raise RuntimeError("Growth receipt route is not ready")
+        verify_growth_receipt(client)
+        if not todo:
+            verify_booking_routes(client)
+            print("booking_mcp_backend_release=already_ready flags_unchanged=yes", flush=True)
+            return
         backup = ROOT + "/.booking-mcp-api-backups/" + str(time.time_ns())
         run(client, "install -d -m 0700 " + shlex.quote(backup))
         changed = []
@@ -158,13 +176,7 @@ def main():
                 " ".join(shlex.quote(p) for p in FILES if p.endswith(".py")))
             run(client, "systemctl restart " + WEB_SERVICE, timeout=70)
             wait_web_ready(client)
-            # No real business/customer/booking ID or authenticated writes.
-            for path in ("/admin/schedule/dispatch/messages", "/admin/schedule/dispatch/confirm",
-                         "/admin/schedule/dispatch/receipt", "/admin/schedule/dispatch/state"):
-                status = run(client, "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' " +
-                             shlex.quote("http://127.0.0.1:8000" + path + "?business_id=0"))
-                if status not in ("401", "403", "422"):
-                    raise RuntimeError("Unexpected anonymous relay response: " + path)
+            verify_booking_routes(client)
             print("booking_mcp_backend_release=ok flags_unchanged=yes", flush=True)
         except Exception:
             for p in reversed(changed):

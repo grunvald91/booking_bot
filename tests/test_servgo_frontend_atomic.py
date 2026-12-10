@@ -15,3 +15,16 @@ def test_versioned_release_name_cannot_target_arbitrary_directory():
     ]:
         with pytest.raises(ValueError):
             release_name(commit, stamp)
+
+
+def test_frontend_requires_every_mcp_backend_file_and_strict_sso_contract():
+    from scripts.deploy_servgo_frontend_atomic import required_backend_files, frontend_backend_equivalent
+    from scripts.release_booking_mcp_backend import FILES, UNCHANGED
+    required = required_backend_files()
+    assert set(FILES + UNCHANGED) <= set(required)
+    assert len(required) == len(set(required))
+    for path in FILES + UNCHANGED:
+        assert not frontend_backend_equivalent(path, None, b"expected")
+    path = "web/api/routes/studio_sso.py"
+    assert frontend_backend_equivalent(path, b"# format\ndef role(): return 'owner'\n", b"def role():\n    return 'owner'\n")
+    assert not frontend_backend_equivalent(path, b"def role(): return 'admin'\n", b"def role(): return 'owner'\n")

@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.deploy_business_creation_and_reminders import ROOT, connect, run  # noqa: E402
 from scripts.servgo_unified_api_release import FILES  # noqa: E402
+from scripts.release_booking_mcp_backend import FILES as MCP_FILES, UNCHANGED as MCP_DEPENDENCIES, verify_growth_receipt, verify_booking_routes  # noqa: E402
+from scripts.stage_booking_mcp import reviewed_source_equal  # noqa: E402
 
 FRONT = ROOT + "/web/frontend"
 DIST = FRONT + "/dist"
@@ -108,6 +110,18 @@ def backend_equivalent(path: str, current: bytes | None, candidate: bytes) -> bo
         return False
 
 
+def required_backend_files():
+    return tuple(dict.fromkeys((*FILES, *MCP_FILES, *MCP_DEPENDENCIES)))
+
+
+def frontend_backend_equivalent(path, server, candidate):
+    # The MCP release has stronger invariants than the older frontend guard.
+    # Do not silently relax them when a file belongs to both contracts.
+    if path in MCP_FILES or path in MCP_DEPENDENCIES:
+        return reviewed_source_equal(path, server, candidate)
+    return backend_equivalent(path, server, candidate)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     local = root / "web/frontend/dist"
@@ -156,10 +170,10 @@ def main():
         # The backend must be deployed independently FIRST. Never publish a
         # frontend linked to API handlers that are not present on the server.
         mismatches = []
-        for path in FILES:
+        for path in required_backend_files():
             server = read_file(sftp, ROOT + "/" + path)
             candidate = (root / path).read_bytes()
-            if not backend_equivalent(path, server, candidate):
+            if not frontend_backend_equivalent(path, server, candidate):
                 mismatches.append(path)
             elif server != candidate:
                 print("backend_sso_ast_equivalent=true; preserving_server_studio_sso=yes", flush=True)
@@ -180,6 +194,8 @@ def main():
             return
         if mismatches:
             raise RuntimeError("Backend release must be applied first; refusing frontend switch")
+        verify_growth_receipt(client)
+        verify_booking_routes(client)
 
         run(client, "install -d -m 0755 " + sh(RELEASES) +
             " && install -d -m 0755 " + sh(new_release))

@@ -47,3 +47,22 @@ def test_only_sso_formatting_drift_with_identical_ordered_ast_is_accepted():
     candidate[path] = desired
     live = {**before, **{p: candidate[p] for p in UNCHANGED}, path: equivalent}
     assert plan(live, before, candidate)[path] == "equivalent"
+
+
+def test_release_requires_authentication_not_only_validation(monkeypatch):
+    import pytest
+    from scripts import release_booking_mcp_backend as release
+    for status in ("404", "422", "200", "503"):
+        monkeypatch.setattr(release, "run", lambda *_: status)
+        with pytest.raises(RuntimeError):
+            release.verify_growth_receipt(None)
+        with pytest.raises(RuntimeError):
+            release.verify_booking_routes(None)
+    calls = []
+    def protected(client, command):
+        calls.append(command)
+        return "401"
+    monkeypatch.setattr(release, "run", protected)
+    release.verify_growth_receipt(None)
+    release.verify_booking_routes(None)
+    assert len(calls) == 6 and "/dispatch/contact" in calls[-1]
