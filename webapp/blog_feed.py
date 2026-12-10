@@ -12,7 +12,8 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -24,6 +25,9 @@ GROWTH_FEED_BASE = os.getenv(
 FEED_TTL_SECONDS = int(os.getenv("BLOG_FEED_TTL", "300"))
 FEED_TIMEOUT_SECONDS = 5
 _SLUG = re.compile(r"^[a-z0-9-]{1,120}$")
+_COVER_DIGEST = re.compile(r"[0-9a-f]{64}")
+_COVER_BASE = "https://growth.servgo.ru/public/blog/servgo/articles"
+_BOLD = re.compile(r"(?<!\*)\*\*([^*\n]{1,180})\*\*(?!\*)")
 _MONTHS = (
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
@@ -36,7 +40,8 @@ _lock = asyncio.Lock()
 
 def _date(value: str) -> tuple[str, str]:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return parsed.date().isoformat(), f"{parsed.day} {_MONTHS[parsed.month - 1]} {parsed.year}"
+    local = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("Europe/Moscow"))
+    return local.date().isoformat(), f"{local.day} {_MONTHS[local.month - 1]} {local.year}"
 
 
 _SPAN_STYLES = frozenset({"text", "strong", "em", "strong_em"})
@@ -57,18 +62,48 @@ def _safe_spans(value: object) -> list[dict]:
     return result
 
 
+def _cover_version(value: object) -> str | None:
+    return value if isinstance(value, str) and _COVER_DIGEST.fullmatch(value) else None
+
+
+def _reader_lead_spans(text: str) -> list[dict]:
+    # Only basic emphasis for introductions; raw feed HTML is never trusted.
+    if len(text) > 4000:
+        return []
+    parts = []
+    end = 0
+    for match in _BOLD.finditer(text):
+        if match.start() > end:
+            parts.append({"text": text[end:match.start()], "style": "text"})
+        parts.append({"text": match.group(1), "style": "strong"})
+        end = match.end()
+    if not parts:
+        return []
+    if end < len(text):
+        parts.append({"text": text[end:], "style": "text"})
+    return parts
+
+
+def _cover_theme(raw: dict) -> str:
+    subject = f"{raw.get('primary_query') or ''} {raw.get('title') or ''}".casefold()
+    if any(term in subject for term in ("запис", "брони", "календар", "расписан", "слот", "аренд")):
+        return "calendar"
+    if any(term in subject for term in ("crm", "база", "лояльност", "удержан")):
+        return "clients"
+    return "growth"
+
+
 def normalize(raw: dict) -> dict | None:
     """Приводит запись ленты к форме встроенных статей; битые записи отбрасывает."""
     try:
         slug = str(raw["slug"])
-        if not _SLUG.match(slug):
+        if not _SLUG.fullmatch(slug):
             return None
         title, lead = str(raw["title"]).strip(), str(raw["lead"]).strip()
         published_stamp = str(raw["published_at"])
         updated_stamp = str(raw.get("updated_at") or published_stamp)
         updated, label = _date(updated_stamp)
         published, published_label = _date(published_stamp)
-        from datetime import timezone
         def utc_value(stamp):
             value = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
             return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -112,9 +147,14 @@ def normalize(raw: dict) -> dict | None:
                          if isinstance(facts, list) else [])
         if not title or not lead or not sections:
             return None
+        cover = _cover_version(raw.get("cover_version"))
         return {
             "slug": slug,
             "from_feed": True,
+            "cover_version": cover,
+            "cover_url": f"{_COVER_BASE}/{slug}/cover/{cover}.webp" if cover else None,
+            "cover_theme": _cover_theme(raw),
+            "lead_spans": _reader_lead_spans(lead),
             "title": title,
             "description": str(raw.get("description") or lead)[:300],
             "lead": lead,
@@ -149,16 +189,22 @@ async def _download(session: aiohttp.ClientSession) -> list[dict]:
     articles = []
     for item in items:
         slug = str(item.get("slug", ""))
-        if not _SLUG.match(slug):
+        if not _SLUG.fullmatch(slug):
             continue
-        version = (slug, str(item.get("updated_at")))
+        # A late cover does not change the editorial publication date.
+        version = (slug, str(item.get("updated_at")), _cover_version(item.get("cover_version")))
         article = known.get(version)
         if article is None:
             async with session.get(f"{GROWTH_FEED_BASE}/{slug}") as response:
                 if response.status != 200:
                     continue
                 article = normalize(await response.json())
-        if article:
+        if article and article["slug"] == slug:
+            if article.get("cover_version") != version[2]:
+                # During a concurrent cover change prefer the page and its
+                # fallback, and check detail again on the next refresh.
+                articles.append({**article, "cover_version": None, "cover_url": None})
+                continue
             fresh[version] = article
             articles.append(article)
     _cache["details"] = fresh

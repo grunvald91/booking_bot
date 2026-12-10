@@ -47,6 +47,19 @@ class NormalizeTest(unittest.TestCase):
         self.assertFalse(result["modified_since_published"])
         self.assertEqual(result["updated_timestamp"], result["published_timestamp"])
 
+    def test_cover_is_versioned_and_same_service_only(self):
+        digest = "f" * 64
+        result = blog_feed.normalize({**RAW, "cover_version": digest, "cover_url": "https://untrusted.invalid"})
+        self.assertEqual(result["cover_url"],
+            f"https://growth.servgo.ru/public/blog/servgo/articles/{RAW['slug']}/cover/{digest}.webp")
+        self.assertIsNone(blog_feed.normalize({**RAW, "cover_version": "../bad"})["cover_url"])
+
+    def test_display_dates_follow_moscow_without_changing_source(self):
+        stamp = "2026-12-05T21:00:00+00:00"
+        result = blog_feed.normalize({**RAW, "published_at": stamp, "updated_at": stamp})
+        self.assertEqual(result["published_label"], "6 декабря 2026")
+        self.assertEqual(result["published_timestamp"], stamp)
+
     def test_verified_company_facts_pass_through_without_html(self):
         raw = {**RAW, "company_facts": [
             "Собственная база клиентов.", "<script>alert(1)</script>", "", 17]}
@@ -136,7 +149,36 @@ class BlogFeedPagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(article["datePublished"], RAW["published_at"])
         self.assertEqual(article["dateModified"], RAW["updated_at"])
         self.assertIn('Опубликовано 28 октября 2026', body)
-        self.assertIn('Обновлено 28 октября 2026', body)
+        self.assertNotIn('Обновлено 28 октября 2026', body)
+
+    async def test_fallback_cover_mobile_toc_and_safe_lead(self):
+        raw = {**RAW, "lead": "Сначала **проверьте <script>** в одном месте.",
+               "sections": RAW["sections"] * 2}
+        async def sample(*a, **kw):
+            return [blog_feed.normalize(raw)]
+        with patch("webapp.blog_feed.feed_articles", sample):
+            async with TestClient(TestServer(create_webapp())) as c:
+                body = await (await c.get("/blog/kak-vybrat-crm")).text()
+        self.assertIn("blog-article-cover--fallback", body)
+        self.assertIn('<details class="blog-mobile-toc">', body)
+        self.assertIn('<strong>проверьте &lt;script&gt;</strong>', body)
+        self.assertLess(body.index('aria-label="О платформе ServGo"'), body.index('class="blog-related"')
+                        if 'class="blog-related"' in body else len(body))
+
+    async def test_raster_cover_present_in_hero_and_search_metadata(self):
+        digest = "b" * 64
+        async def sample(*a, **kw):
+            return [blog_feed.normalize({**RAW, "cover_version": digest})]
+        with patch("webapp.blog_feed.feed_articles", sample):
+            async with TestClient(TestServer(create_webapp())) as c:
+                article = await (await c.get("/blog/kak-vybrat-crm")).text()
+                index = await (await c.get("/blog")).text()
+        ref = f"https://growth.servgo.ru/public/blog/servgo/articles/{RAW['slug']}/cover/{digest}.webp"
+        self.assertIn(f'<img src="{ref}" width="1200" height="675" alt=""', article)
+        self.assertIn(f'<meta property="og:image" content="{ref}">', article)
+        self.assertIn(f'"image": "{ref}"', article)
+        self.assertIn(f'<img src="{ref}"', index)
+        self.assertNotIn("blog-article-cover--fallback", article)
 
     async def test_live_article_renders_verified_facts_as_escaped_text(self):
         raw = {**RAW, "company_facts": [
@@ -275,14 +317,24 @@ class IncrementalFeedTest(unittest.IsolatedAsyncioTestCase):
                     return Resp({"articles": [{"slug": RAW["slug"], "updated_at": RAW["updated_at"]}]})
                 return Resp(RAW)
 
+        class UpdateCover(Session):
+            def get(self, url):
+                calls.append(url)
+                update = {**RAW, "cover_version": "a" * 64}
+                return Resp({"articles": [update]} if url.endswith("/articles") else update)
+
         blog_feed.reset_cache()
         with patch('webapp.blog_feed.GROWTH_FEED_BASE', 'https://feed.test/articles'):
             first = await blog_feed._download(Session())
             second = await blog_feed._download(Session())
+            updated = await blog_feed._download(UpdateCover())
+            await blog_feed._download(UpdateCover())
         blog_feed.reset_cache()
         self.assertEqual([a["slug"] for a in second], [RAW["slug"]])
         self.assertEqual(len(first), 1)
-        self.assertEqual(sum(1 for u in calls if u.endswith(RAW["slug"])), 1)
+        self.assertEqual(sum(1 for u in calls if u.endswith(RAW["slug"])), 2)
+        self.assertEqual(updated[0]["published_timestamp"], first[0]["published_timestamp"])
+        self.assertTrue(updated[0]["cover_url"].endswith(".webp"))
 
 
 if __name__ == '__main__':

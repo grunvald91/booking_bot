@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: grunvald91/Ai_growth_os
-          ref: 6760d92336a3a3547cf57f6b9e045e55f245f6a4
+          ref: 203b3ed5cfcd3c1eadfa125709e441f54092fa7b
           path: growth
           persist-credentials: false
       - uses: actions/setup-python@v5
