@@ -250,8 +250,18 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     try {
       if (action === 'confirm') {
         const old = payload.preview.old as { booking_id?: number } | undefined
-        savePendingApproval(businessId, { surface, confirmationId: id, operation: payload.operation,
-          ...(old ? { bookingId: old.booking_id } : {}) })
+        try {
+          savePendingApproval(businessId, { surface, confirmationId: id, operation: payload.operation,
+            ...(old ? { bookingId: old.booking_id } : {}) })
+        } catch {
+          // No confirmation HTTP request has been issued. Keep the card
+          // usable only when there is no persisted operation to recover.
+          if (!readPendingApproval(businessId)) {
+            setError('Не удалось сохранить данные для восстановления. Запрос не отправлен.')
+            return { not_sent: true }
+          }
+          throw new Error('Pending recovery storage requires review')
+        }
         blockedConfirm.current = id
       }
       setUncertain(true); setStructuredUnknown(true)

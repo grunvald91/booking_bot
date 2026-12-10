@@ -93,7 +93,12 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
     try {
       const result=await (action==="confirm"?onConfirm:onReceipt)({operation,preview:p});
       if(destroyed)return;
-      state=verifiedReceipt(operation,p,result)?"done":"unknown";
+      // Only a trusted host can explicitly report that no request was sent.
+      // A receipt check or any ambiguous network response never re-enables
+      // confirmation. The host must not forward arbitrary network responses.
+      if(action==="confirm"&&result&&typeof result==="object"&&Object.keys(result).length===1&&result.not_sent===true)state="ready";
+      else state=verifiedReceipt(operation,p,result)?"done":"unknown";
+      if(state==="ready")timer=setTimeout(paint,Math.max(0,Math.min(p.expires_at*1000-Date.now(),2147483647)));
     } catch { if(!destroyed)state="unknown"; }
     paint();
   }

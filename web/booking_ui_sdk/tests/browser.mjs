@@ -27,6 +27,7 @@ try {
     operation,preview,businessId:17,onConfirm:async payload=>{
      window.calls.push(["confirm",payload.preview.operation_ref]);
      if(mode==="unknown")throw Error("connection lost");
+     if(mode==="not_sent"&&window.calls.length===1)return {not_sent:true};
      return receipt;
     },onReceipt:async payload=>{window.calls.push(["receipt",payload.preview.operation_ref]);return receipt;},
     onEdit:()=>window.calls.push(["edit"])
@@ -54,6 +55,14 @@ try {
  await page.getByRole("button",{name:"Проверить результат"}).click();
  await page.locator('[data-state="done"]').waitFor();
  assert.deepEqual((await page.evaluate(()=>window.calls)).map(x=>x[0]),["confirm","receipt"]);
+ await mount("prepare_booking",makePreview(),"not_sent");
+ await page.locator(".sg-booking-primary").click();
+ await page.locator('[data-state="ready"]').waitFor();
+ assert.equal(await page.locator(".sg-booking-primary").isEnabled(),true);
+ assert.equal(await page.getByRole("button",{name:"Проверить результат"}).isVisible(),false);
+ await page.locator(".sg-booking-primary").click();
+ await page.locator('[data-state="done"]').waitFor();
+ assert.deepEqual((await page.evaluate(()=>window.calls)).map(x=>x[0]),["confirm","confirm"]);
  await mount("prepare_booking",{...makePreview(),expires_at:Math.floor(Date.now()/1000)-1});
  await page.locator('[data-state="expired"]').waitFor();
  assert.equal(await page.locator(".sg-booking-primary").isVisible(),false);
