@@ -56,3 +56,11 @@ on failure. Do not merge the Booking PR without the existing
 [defer-servgo-frontend-release] merge marker; the regular frontend release
 must wait for both backend components. Growth needs its existing manual
 prepare=true dependency path before the new runtime deploys.
+
+
+The December 10 read-only preflight found SSO source-byte drift without
+differences in the diagnostic top-level definitions or module context.
+The guard now permits only this one unchanged dependency when the complete
+ordered Python AST (including type comments) and compilation checks agree;
+the server file is preserved, not uploaded. All other unchanged dependencies
+still require exact bytes. A new preflight must confirm the complete check.

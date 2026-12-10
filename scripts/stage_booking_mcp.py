@@ -5,6 +5,7 @@ Default is a read-only preflight. --apply is explicit and does not change any
 existing Booking API/Growth service, config flags or database.
 """
 import argparse
+import ast
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,24 @@ SHARED = ("web/api/booking_mcp.py", "web/api/booking_mcp_preview.py", "web/api/b
           "web/api/routes/studio_schedule.py", "web/api/routes/admin_voice.py",
           "web/api/routes/admin.py", "web/api/routes/studio_sso.py", "database/models.py",
           "requirements.txt", "web/api/requirements.txt", "web/api/requirements-booking-mcp.txt")
+
+
+def reviewed_source_equal(path: str, current: bytes | None, desired: bytes) -> bool:
+    if current == desired:
+        return True
+    # Only the observed SSO formatting drift may be accepted, and only if
+    # the complete ordered AST (including type comments) is identical.
+    # Never replace the live file on this basis.
+    if path != "web/api/routes/studio_sso.py" or current is None:
+        return False
+    try:
+        a = ast.parse(current, filename=path, type_comments=True)
+        b = ast.parse(desired, filename=path, type_comments=True)
+        compile(current, path, "exec")
+        compile(desired, path, "exec")
+    except (SyntaxError, ValueError, TypeError):
+        return False
+    return ast.dump(a, include_attributes=False) == ast.dump(b, include_attributes=False)
 
 
 def check_private(path: Path):
@@ -68,7 +87,7 @@ def main():
     if os.geteuid() != 0:
         raise RuntimeError("Run as root on the verified production host")
     for name in SHARED:
-        if not (ROOT / name).is_file() or (ROOT / name).read_bytes() != (checkout / name).read_bytes():
+        if not (ROOT / name).is_file() or not reviewed_source_equal(name, (ROOT / name).read_bytes(), (checkout / name).read_bytes()):
             raise RuntimeError("Backend must first match the reviewed release: " + name)
     check_private(HANDOFF)
     for unit in UNITS:

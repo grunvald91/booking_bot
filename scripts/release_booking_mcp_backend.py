@@ -13,6 +13,7 @@ import time
 
 from scripts.deploy_business_creation_and_reminders import ROOT, WEB_SERVICE, connect, put, run, wait_web_ready
 from scripts.servgo_unified_api_release import classify, read, sha
+from scripts.stage_booking_mcp import reviewed_source_equal
 
 BASE_SHA = "f6fc1f2c0f8807e83d53ecc75a32e14905dc3178"
 FILES = (
@@ -28,7 +29,9 @@ UNCHANGED = ("web/api/routes/admin.py", "web/api/routes/studio_sso.py",
 
 def plan(current, baseline, desired):
     actions = {p: classify(current[p], baseline[p], desired[p]) for p in FILES}
-    actions.update({p: "already" if current[p] == desired[p] else "conflict" for p in UNCHANGED})
+    actions.update({p: "already" if current[p] == desired[p] else
+                    "equivalent" if reviewed_source_equal(p, current[p], desired[p]) else "conflict"
+                    for p in UNCHANGED})
     return actions
 
 
@@ -48,6 +51,7 @@ def sso_drift_summary(current: bytes, desired: bytes) -> dict:
     new, new_context = parts(desired)
     return {
         "module_context_equal": old_context == new_context,
+        "complete_ordered_ast_equal": reviewed_source_equal("web/api/routes/studio_sso.py", current, desired),
         "changed_known_definitions": sorted(name for name in new if name in old and new[name] != old[name]),
         "missing_known_definitions": sorted(name for name in new if name not in old),
         "extra_definition_count": len(set(old) - set(new)),

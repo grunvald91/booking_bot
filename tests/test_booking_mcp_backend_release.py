@@ -22,7 +22,25 @@ def test_sso_drift_summary_never_prints_live_literals_or_unknown_names():
     new = b"SECRET = 'public'\ndef role(): return 'new'\ndef route(): pass\n"
     assert sso_drift_summary(old, new) == {
         "module_context_equal": False,
+        "complete_ordered_ast_equal": False,
         "changed_known_definitions": ["role"],
         "missing_known_definitions": ["route"],
         "extra_definition_count": 1,
     }
+
+
+def test_only_sso_formatting_drift_with_identical_ordered_ast_is_accepted():
+    from scripts.stage_booking_mcp import reviewed_source_equal
+    path = "web/api/routes/studio_sso.py"
+    desired = b"def role():\n    return 'owner'\ndef check():\n    return role()\n"
+    equivalent = b"# live formatting\ndef role(): return 'owner'\n\ndef check(): return role()\n"
+    assert reviewed_source_equal(path, equivalent, desired)
+    assert not reviewed_source_equal("web/api/routes/admin.py", equivalent, desired)
+    assert not reviewed_source_equal(path, equivalent.replace(b"owner", b"admin"), desired)
+    assert not reviewed_source_equal(path, b"def check(): return role()\ndef role(): return 'owner'\n", desired)
+    assert not reviewed_source_equal(path, None, desired)
+    before = {p: None if p in NEW else b"old" for p in FILES}
+    candidate = {p: b"candidate" for p in FILES + UNCHANGED}
+    candidate[path] = desired
+    live = {**before, **{p: candidate[p] for p in UNCHANGED}, path: equivalent}
+    assert plan(live, before, candidate)[path] == "equivalent"
