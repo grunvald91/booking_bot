@@ -23,6 +23,9 @@ def test_sso_drift_summary_never_prints_live_literals_or_unknown_names():
     assert sso_drift_summary(old, new) == {
         "module_context_equal": False,
         "complete_ordered_ast_equal": False,
+        "ordered_ast_without_type_comments_equal": False,
+        "live_order": ["context:0", "role", "<unrecognized>"],
+        "reviewed_order": ["context:0", "role", "route"],
         "changed_known_definitions": ["role"],
         "missing_known_definitions": ["route"],
         "extra_definition_count": 1,

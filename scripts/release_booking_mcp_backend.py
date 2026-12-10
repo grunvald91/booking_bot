@@ -41,16 +41,22 @@ def sso_drift_summary(current: bytes, desired: bytes) -> dict:
         tree = ast.parse(source)
         definitions = {}
         context = []
+        order = []
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 definitions.setdefault(node.name, []).append(ast.dump(node, include_attributes=False))
+                order.append(("definition", node.name))
             else:
+                order.append(("context", len(context)))
                 context.append(ast.dump(node, include_attributes=False))
-        return definitions, context
-    old, old_context = parts(current)
-    new, new_context = parts(desired)
+        return definitions, context, order
+    old, old_context, old_order = parts(current)
+    new, new_context, new_order = parts(desired)
     return {
         "module_context_equal": old_context == new_context,
+        "ordered_ast_without_type_comments_equal": ast.dump(ast.parse(current), include_attributes=False) == ast.dump(ast.parse(desired), include_attributes=False),
+        "live_order": [value if kind == "definition" and value in new else "<unrecognized>" if kind == "definition" else f"context:{value}" for kind, value in old_order],
+        "reviewed_order": [value if kind == "definition" else f"context:{value}" for kind, value in new_order],
         "complete_ordered_ast_equal": reviewed_source_equal("web/api/routes/studio_sso.py", current, desired),
         "changed_known_definitions": sorted(name for name in new if name in old and new[name] != old[name]),
         "missing_known_definitions": sorted(name for name in new if name not in old),
@@ -72,6 +78,7 @@ def diagnose_sso(checkout, current, desired):
         if result.returncode == 0 and result.stdout == current:
             matches.append(ref)
     print("studio_sso_history_matches=" + json.dumps(matches), flush=True)
+    print("studio_sso_live_sha256=" + sha(current), flush=True)
     try:
         summary = sso_drift_summary(current, desired)
     except (SyntaxError, ValueError):
