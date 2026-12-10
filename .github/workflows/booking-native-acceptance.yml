@@ -1,0 +1,102 @@
+name: Booking native production acceptance
+on:
+  push:
+    branches: [ops/booking-native-e2e-20261210]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: booking
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: grunvald91/Ai_growth_os
+          ref: 069f771ae081c9a05d7664cf34d230ed301788b3
+          path: growth
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated BookingBot and Growth environments
+        run: |
+          python -m venv "$RUNNER_TEMP/booking-venv"
+          python -m venv "$RUNNER_TEMP/growth-venv"
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" -m pip install -r requirements.txt -r web/api/requirements.txt -r web/api/requirements-booking-mcp.txt aiosqlite pytest pytest-asyncio
+          cd ../growth
+          "$RUNNER_TEMP/growth-venv/bin/python" -m pip install -e .
+      - name: Actual MCP server and Growth dispatcher, disposable booking fixture
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python"
+      - name: Same real dispatcher and trusted approval over a private Unix socket
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" scripts/check_booking_mcp_cross_repo.py --growth-root ../growth --growth-python "$RUNNER_TEMP/growth-venv/bin/python" --unix-socket
+      - name: Booking real database lifecycle, MCP authorization and receipts
+        run: |
+          cd booking
+          "$RUNNER_TEMP/booking-venv/bin/python" -m pytest -q tests/test_studio_schedule.py tests/test_booking_mcp.py tests/test_booking_mcp_deployment.py
+      - name: Growth native tools, approval and admin dispatcher regression
+        run: |
+          cd growth
+          "$RUNNER_TEMP/growth-venv/bin/python" -m pytest -q tests/test_booking_native_tools.py tests/test_booking_mcp_client.py tests/test_booking_mcp_actions.py tests/test_admin_schedule_dispatch.py
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web/booking_ui_sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser.mjs
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
+      - run: python -m pytest -q tests/test_admin_voice_live_smoke.py
+      - run: python -m py_compile scripts/admin_voice_live_smoke.py
+  live:
+    needs: contract
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/ops/booking-native-e2e-20261210'
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+      - name: Install local speech synthesizer (no external TTS service)
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq espeak-ng
+      - name: Verify live frontend, service keys, synthetic dictation and catalogue/slots
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: python -m scripts.admin_voice_native_acceptance
