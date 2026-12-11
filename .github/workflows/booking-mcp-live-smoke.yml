@@ -3,12 +3,17 @@ on:
   pull_request:
     paths:
       - 'scripts/check_booking_mcp_live.py'
+      - 'scripts/resolve_booking_mcp_scope.py'
       - 'tests/test_booking_mcp_live_smoke.py'
       - '.github/workflows/booking-mcp-live-smoke.yml'
       - 'scripts/release_booking_mcp_stage.py'
       - 'scripts/stage_booking_mcp.py'
   workflow_dispatch:
     inputs:
+      verify_servgo:
+        description: 'Resolve linked ServGo owner; verify seven tools and read options (IDs must be blank)'
+        type: boolean
+        default: true
       smoke_user_id:
         description: 'Optional authorized test actor ID (leave both blank for initialize only)'
         type: string
@@ -32,7 +37,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
       - run: python -m pytest -q tests/test_booking_mcp_live_smoke.py tests/test_booking_mcp_stage_release.py tests/test_booking_mcp_backend_release.py
-      - run: python -m py_compile scripts/check_booking_mcp_live.py
+      - run: python -m py_compile scripts/check_booking_mcp_live.py scripts/resolve_booking_mcp_scope.py
   smoke:
     needs: contract
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
@@ -53,6 +58,7 @@ jobs:
       - name: Verify active private socket and Growth client
         env:
           SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          SMOKE_VERIFY_SERVGO: ${{ inputs.verify_servgo && 'true' || 'false' }}
           SMOKE_USER_ID: ${{ inputs.smoke_user_id }}
           SMOKE_BUSINESS_ID: ${{ inputs.smoke_business_id }}
         run: python -m scripts.check_booking_mcp_live
