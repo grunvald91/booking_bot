@@ -94,26 +94,28 @@ def test_remote_probes_compile():
 
 def test_servgo_resolver_compiles():
     from scripts import resolve_booking_mcp_scope as resolver
-    for source in (resolver.GROWTH_SCOPE, resolver.HOST_SCOPE, resolver.BOOKING_QUERY):
+    for source in (resolver.GROWTH_SCOPE, resolver.HOST_SCOPE):
         compile(source, "<scope>", "exec")
 
 
-def test_resolve_linked_servgo_owner(monkeypatch, capsys):
+def test_resolve_linked_configured_owner(monkeypatch, capsys):
     from scripts import resolve_booking_mcp_scope as resolver
     calls = []
     def run(client, command, timeout):
         calls.append(command)
-        return resolver.PREFIX + ("34" if len(calls) == 1 else "12")
+        return resolver.PREFIX + ("12:34,56" if len(calls) == 1 else "56")
     monkeypatch.setattr(resolver, "run", run)
-    assert resolver.resolve_servgo_scope(None) == (12, 34)
+    assert resolver.resolve_servgo_scope(None) == (12, 56)
     assert len(calls) == 2
-    assert calls[0].startswith("docker exec ai-growth-os-api-1 ")
-    assert calls[1].endswith(" 34")
-    assert capsys.readouterr().out.strip() == "booking_mcp_scope=servgo_linked_owner_verified"
+    assert calls[0].startswith("python3 -B -c ")
+    assert calls[1].startswith("docker exec ai-growth-os-api-1 ")
+    assert calls[1].endswith(" 34 56")
+    assert capsys.readouterr().out.strip() == "booking_mcp_scope=configured_owner_unique_link_verified"
 
 
-@pytest.mark.parametrize("response", ["company_missing", "company_ambiguous", "company_unlinked"])
-def test_servgo_resolution_fails_closed(monkeypatch, response):
+@pytest.mark.parametrize("response", ["configured_smoke_owner_missing", "configured_smoke_business_not_owned",
+                                      "owner_companies_missing", "owner_scope_unavailable"])
+def test_owner_scope_fails_closed(monkeypatch, response):
     from scripts import resolve_booking_mcp_scope as resolver
     calls = []
     def run(*args, **kwargs):
@@ -125,11 +127,26 @@ def test_servgo_resolution_fails_closed(monkeypatch, response):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("response", ["0", "1;echo secret", "12\nsecret", "unknown_secret"])
-def test_servgo_resolution_redacts_unexpected_output(monkeypatch, response):
+@pytest.mark.parametrize("response", ["0:1", "1:0", "1:2;echo secret", "12:34\nsecret",
+                                       "unknown_secret", "1:2,3,4,5,6,7", "12:34,34"])
+def test_owner_scope_redacts_unexpected_output(monkeypatch, response):
     from scripts import resolve_booking_mcp_scope as resolver
     monkeypatch.setattr(resolver, "run", lambda *a, **k: resolver.PREFIX + response)
-    with pytest.raises(RuntimeError, match="unexpected response") as exc:
+    with pytest.raises(RuntimeError, match="unexpected owner response|duplicate owner candidates") as exc:
+        resolver.resolve_servgo_scope(None)
+    assert "secret" not in str(exc.value)
+
+
+@pytest.mark.parametrize("response,reason", [
+    ("no_uniquely_linked_owner_company", "no_uniquely_linked_owner_company"),
+    ("99", "unexpected linked company"),
+    ("34\nsecret", "unexpected linked company"),
+])
+def test_growth_selection_must_remain_in_owner_scope(monkeypatch, response, reason):
+    from scripts import resolve_booking_mcp_scope as resolver
+    results = iter(["12:34,56", response])
+    monkeypatch.setattr(resolver, "run", lambda *a, **k: resolver.PREFIX + next(results))
+    with pytest.raises(RuntimeError, match=reason) as exc:
         resolver.resolve_servgo_scope(None)
     assert "secret" not in str(exc.value)
 
