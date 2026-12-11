@@ -65,7 +65,9 @@ def resolve():
         ids = [int(explicit)]
     if not ids:
         return 'owner_companies_missing'
-    return str(int(actor)) + ':' + ','.join(map(str, ids[:5]))
+    if len(ids) > 100:
+        return 'owner_scope_requires_explicit_business'
+    return str(int(actor)) + ':' + ','.join(map(str, ids))
 
 try:
     result = resolve()
@@ -79,22 +81,40 @@ from sqlalchemy import text
 from app.db.session import SessionLocal
 
 def resolve():
-    if not 1 <= len(sys.argv[1:]) <= 5 or not all(
+    if not 1 <= len(sys.argv[1:]) <= 100 or not all(
             re.fullmatch(r'[1-9][0-9]{0,17}', value) for value in sys.argv[1:]):
         return 'growth_scope_invalid_candidates'
     candidates = list(map(int, sys.argv[1:]))
     with SessionLocal() as db:
+        # Distinguish no link, dangling link, and ambiguous product mapping.
+        # All queries are restricted to the configured owner's candidates.
+        linked = 0
+        dangling = 0
+        ambiguous = 0
         for business_id in candidates:
             rows = db.execute(text(
-                'SELECT l.servgo_business_id FROM studio_business_links l '
-                'JOIN products p ON p.id = l.product_id '
-                'WHERE l.servgo_business_id = :business_id AND '
-                '(SELECT COUNT(*) FROM studio_business_links other '
-                'WHERE other.product_id = l.product_id) = 1 LIMIT 2'
+                'SELECT p.id, (SELECT COUNT(*) FROM studio_business_links other '
+                'WHERE other.product_id = l.product_id) '
+                'FROM studio_business_links l LEFT JOIN products p ON p.id = l.product_id '
+                'WHERE l.servgo_business_id = :business_id LIMIT 2'
             ), {'business_id': business_id}).all()
-            if len(rows) == 1 and rows[0][0] == business_id:
-                return str(business_id)
-    return 'no_uniquely_linked_owner_company'
+            if not rows:
+                continue
+            linked += 1
+            if len(rows) != 1 or rows[0][1] != 1:
+                ambiguous += 1
+                continue
+            if rows[0][0] is None:
+                dangling += 1
+                continue
+            return str(business_id)
+    if not linked:
+        return 'owner_links_absent'
+    if ambiguous and dangling:
+        return 'owner_links_mixed_invalid'
+    if ambiguous:
+        return 'owner_links_ambiguous'
+    return 'owner_links_dangling'
 
 try:
     result = resolve()
@@ -109,13 +129,15 @@ BOOKING_ERRORS = frozenset({
     "configured_smoke_owner_missing", "configured_smoke_business_invalid",
     "owner_scope_unavailable", "owner_scope_invalid",
     "configured_smoke_business_not_owned", "owner_companies_missing",
-    "booking_scope_query_failed",
+    "booking_scope_query_failed", "owner_scope_requires_explicit_business",
 })
 GROWTH_ERRORS = frozenset({
-    "growth_scope_invalid_candidates", "no_uniquely_linked_owner_company",
+    "growth_scope_invalid_candidates",
     "growth_scope_query_failed",
 })
 ID_PATTERN = r"[1-9][0-9]{0,17}"
+LINK_BLOCKERS = frozenset({"owner_links_absent", "owner_links_ambiguous",
+                          "owner_links_dangling", "owner_links_mixed_invalid"})
 
 
 def scope_value(client, command, errors):
@@ -133,7 +155,7 @@ def scope_value(client, command, errors):
 
 def parse_owner_candidates(value):
     if not re.fullmatch(ID_PATTERN + ":" + ID_PATTERN +
-                        "(?:," + ID_PATTERN + "){0,4}", value):
+                        "(?:," + ID_PATTERN + "){0,99}", value):
         raise RuntimeError("MCP scope unexpected owner response")
     actor, raw_ids = value.split(":")
     candidates = tuple(map(int, raw_ids.split(",")))
@@ -142,13 +164,22 @@ def parse_owner_candidates(value):
     return int(actor), candidates
 
 
-def resolve_servgo_scope(client):
+def resolve_servgo_scope(client, *, allow_transport_only=False):
     raw = scope_value(client, "python3 -B -c " + shlex.quote(HOST_SCOPE), BOOKING_ERRORS)
     actor, candidates = parse_owner_candidates(raw)
     selected = scope_value(
         client, "docker exec ai-growth-os-api-1 python -B -c " + shlex.quote(GROWTH_SCOPE) +
         " " + " ".join(map(str, candidates)), GROWTH_ERRORS)
+    if selected in LINK_BLOCKERS:
+        print(PREFIX + selected, flush=True)
+        if allow_transport_only:
+            # This owner already has verified BookingBot access; MCP itself
+            # does not require a Growth product. Never treat this as cutover-ready.
+            return actor, candidates[0], selected
+        raise RuntimeError("MCP scope blocked: " + selected)
     if not re.fullmatch(ID_PATTERN, selected) or int(selected) not in candidates:
         raise RuntimeError("MCP scope unexpected linked company")
     print("booking_mcp_scope=configured_owner_unique_link_verified", flush=True)
+    if allow_transport_only:
+        return actor, int(selected), None
     return actor, int(selected)
