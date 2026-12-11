@@ -61,8 +61,89 @@ except Exception:
     result = 'host_probe_failed'
 print('booking_mcp_smoke=' + result)
 """
-GROWTH_PROBE = """import asyncio, importlib.metadata as md, os, stat, sys
+GROWTH_PROBE = """import asyncio, importlib.metadata as md, sys, stat
 from pathlib import Path
+
+EXPECTED = {'booking_options', 'find_contacts', 'list_bookings',
+            'prepare_booking', 'prepare_reschedule', 'prepare_cancellation',
+            'prepare_service_change'}
+
+def marker(code):
+    print('booking_mcp_smoke=' + code, flush=True)
+
+def catalogue_matches(result):
+    # Support the SDK's convenience list and explicit result envelope.
+    tools = getattr(result, 'tools', result)
+    return (isinstance(tools, (list, tuple)) and len(tools) == len(EXPECTED)
+            and {getattr(tool, 'name', None) for tool in tools} == EXPECTED)
+
+def rest_preflight(settings, user_id, business_id):
+    from app.sso.access import http_client
+    try:
+        key = settings.servgo_internal_key or ''
+        if len(key) < 32:
+            return 'growth_rest_credentials_missing'
+        with http_client(10.0) as http:
+            reply = http.get(settings.servgo_api_url.rstrip('/') + '/internal/studio/booking-options',
+                             params={'user_id': user_id, 'business_id': business_id},
+                             headers={'X-Studio-Key': key})
+        if reply.status_code in (401, 403):
+            return 'growth_rest_access_denied'
+        if reply.status_code == 409:
+            return 'growth_rest_business_inactive'
+        if reply.status_code == 422:
+            return 'growth_rest_options_rejected'
+        if reply.status_code != 200:
+            return 'growth_rest_http_failed'
+        data = reply.json()
+        if not isinstance(data, dict) or type(data.get('business_id')) is not int or data['business_id'] != business_id:
+            return 'growth_rest_scope_mismatch'
+        return 'growth_rest_catalog_ok'
+    except Exception:
+        return 'growth_rest_probe_failed'
+
+async def raw_list_diagnostic(httpx2, url, socket, token):
+    # Diagnostic only. Raw JSON-RPC is never a fallback for the dispatcher.
+    # No server error message, body, token, IDs or schema is printed.
+    try:
+        transport = httpx2.AsyncHTTPTransport(uds=socket, trust_env=False)
+        headers = {'Authorization': 'Bearer ' + token,
+                   'Accept': 'application/json, text/event-stream',
+                   'MCP-Protocol-Version': '2025-11-25'}
+        async with httpx2.AsyncClient(transport=transport, trust_env=False,
+                                      timeout=12.0, headers=headers) as http:
+            reply = await http.post(url, json={'jsonrpc': '2.0', 'id': 1,
+                                             'method': 'tools/list', 'params': {}})
+        if reply.status_code in (401, 403):
+            return 'growth_raw_auth_denied'
+        if reply.status_code != 200:
+            return 'growth_raw_http_failed'
+        payload = reply.json()
+        if not isinstance(payload, dict):
+            return 'growth_raw_shape_mismatch'
+        error = payload.get('error')
+        if isinstance(error, dict):
+            code = error.get('code')
+            message = error.get('message')
+            if message in ('403: Forbidden', '403: Business unavailable',
+                           'Forbidden', 'Business unavailable'):
+                return 'growth_raw_actor_denied'
+            if code == -32603:
+                return 'growth_raw_rpc_internal_error'
+            if code == -32602:
+                return 'growth_raw_rpc_invalid_params'
+            if code == -32601:
+                return 'growth_raw_rpc_method_missing'
+            return 'growth_raw_rpc_error'
+        result = payload.get('result')
+        tools = result.get('tools') if isinstance(result, dict) else None
+        if (isinstance(tools, list) and len(tools) == len(EXPECTED)
+                and all(isinstance(tool, dict) for tool in tools)
+                and {tool.get('name') for tool in tools} == EXPECTED):
+            return 'growth_raw_list_ok'
+        return 'growth_raw_shape_mismatch'
+    except Exception:
+        return 'growth_raw_probe_failed'
 
 async def probe():
     from app.core.config import get_settings
@@ -86,31 +167,63 @@ async def probe():
         reply = await http.get(PRIVATE_URL)
         if reply.status_code != 401:
             return 'growth_auth_boundary_failed'
-    # Initialize with a synthetic scope only: initialization validates bearer
-    # authenticity, not live tenant access. Never list or call tools with it.
+    marker('growth_auth_boundary_ok')
     user_id, business_id = map(int, sys.argv[1:3])
-    token = _token(settings, user_id or 1, business_id or 1)
-    transport = httpx2.AsyncHTTPTransport(uds=PRIVATE_SOCKET, trust_env=False)
-    async with asyncio.timeout(25):
-        async with httpx2.AsyncClient(transport=transport, trust_env=False, timeout=15.0,
-                                      headers={'Authorization': 'Bearer ' + token}) as http:
-            async with Client(streamable_http_client(PRIVATE_URL, http_client=http)) as client:
-                if user_id and business_id:
-                    tools = await client.list_tools()
-                    names = {tool.name for tool in tools}
-                    expected = {'booking_options', 'find_contacts', 'list_bookings',
-                                'prepare_booking', 'prepare_reschedule', 'prepare_cancellation',
-                                'prepare_service_change'}
-                    if names != expected or len(tools) != len(expected):
-                        return 'growth_catalog_mismatch'
-                    # Call only the non-mutating options reader; never expose its data.
-                    if len(sys.argv) > 3 and sys.argv[3] == 'servgo':
-                        status, data = await read_tool(settings, user_id, business_id, 'booking_options', {})
-                        if status != 200 or not isinstance(data, dict) or data.get('business_id') != business_id:
-                            return 'growth_options_read_failed'
-                        return 'growth_servgo_catalog_and_read_ok'
-                    return 'growth_catalog_ok'
-                return 'growth_initialize_ok'
+    authorized = bool(user_id and business_id)
+    rest = None
+    if authorized:
+        rest = await asyncio.to_thread(rest_preflight, settings, user_id, business_id)
+        marker(rest)
+    try:
+        token = _token(settings, user_id or 1, business_id or 1)
+    except Exception:
+        return 'growth_token_failed'
+    stage = 'initialize'
+    try:
+        transport = httpx2.AsyncHTTPTransport(uds=PRIVATE_SOCKET, trust_env=False)
+        async with asyncio.timeout(25):
+            async with httpx2.AsyncClient(transport=transport, trust_env=False, timeout=15.0,
+                                          headers={'Authorization': 'Bearer ' + token}) as http:
+                async with Client(streamable_http_client(PRIVATE_URL, http_client=http)) as client:
+                    marker('growth_sdk_initialize_ok')
+                    if authorized:
+                        stage = 'list'
+                        tools = await client.list_tools()
+                        if not catalogue_matches(tools):
+                            return 'growth_catalog_mismatch'
+                        marker('growth_sdk_list_ok')
+                    stage = 'close'
+    except Exception:
+        if stage == 'list':
+            diagnostic = await raw_list_diagnostic(httpx2, PRIVATE_URL, PRIVATE_SOCKET,
+                                                   _token(settings, user_id, business_id))
+            marker(diagnostic)
+            return 'growth_sdk_list_failed'
+        if stage == 'close':
+            return 'growth_sdk_close_failed'
+        return 'growth_sdk_initialize_failed'
+    if not authorized:
+        return 'growth_initialize_ok'
+    if len(sys.argv) > 3 and sys.argv[3] == 'servgo':
+        # A fresh SDK session and its own timeout, not nested in list_tools.
+        try:
+            status, data = await read_tool(settings, user_id, business_id, 'booking_options', {})
+        except Exception:
+            return 'growth_options_read_exception'
+        if status != 200:
+            return {401: 'growth_options_auth_required', 403: 'growth_options_access_denied',
+                    409: 'growth_options_conflict', 422: 'growth_options_invalid',
+                    503: 'growth_options_unavailable'}.get(status, 'growth_options_read_failed')
+        if (not isinstance(data, dict) or type(data.get('business_id')) is not int
+                or data['business_id'] != business_id):
+            return 'growth_options_scope_mismatch'
+        marker('growth_options_read_ok')
+        if rest != 'growth_rest_catalog_ok':
+            return 'growth_rest_preflight_failed'
+        return 'growth_servgo_catalog_and_read_ok'
+    if rest != 'growth_rest_catalog_ok':
+        return 'growth_rest_preflight_failed'
+    return 'growth_catalog_ok'
 
 try:
     result = asyncio.run(probe())
@@ -118,7 +231,7 @@ except FileNotFoundError:
     result = 'growth_socket_missing'
 except Exception:
     result = 'growth_probe_failed'
-print('booking_mcp_smoke=' + result)
+marker(result)
 """
 HOST_CODES = frozenset({"not_root", "unit_definition_mismatch", "socket_not_active",
     "unsafe_socket_directory", "unsafe_socket_file", "sdk_version_mismatch",
@@ -127,7 +240,19 @@ GROWTH_CODES = frozenset({"growth_sdk_version_mismatch", "growth_url_mismatch",
     "growth_uds_disabled", "growth_socket_missing", "growth_keys_missing",
     "growth_auth_boundary_failed", "growth_catalog_mismatch", "growth_probe_failed",
     "growth_catalog_ok", "growth_initialize_ok", "growth_options_read_failed",
-    "growth_servgo_catalog_and_read_ok"})
+    "growth_servgo_catalog_and_read_ok", "growth_token_failed",
+    "growth_sdk_initialize_failed", "growth_sdk_list_failed", "growth_sdk_close_failed",
+    "growth_options_read_exception", "growth_options_auth_required", "growth_options_access_denied",
+    "growth_options_conflict", "growth_options_invalid", "growth_options_unavailable",
+    "growth_options_scope_mismatch", "growth_rest_preflight_failed"})
+GROWTH_PROGRESS = frozenset({"growth_auth_boundary_ok", "growth_sdk_initialize_ok",
+    "growth_sdk_list_ok", "growth_options_read_ok", "growth_rest_credentials_missing",
+    "growth_rest_access_denied", "growth_rest_business_inactive", "growth_rest_options_rejected",
+    "growth_rest_http_failed", "growth_rest_scope_mismatch", "growth_rest_catalog_ok",
+    "growth_rest_probe_failed", "growth_raw_auth_denied", "growth_raw_http_failed",
+    "growth_raw_shape_mismatch", "growth_raw_actor_denied", "growth_raw_rpc_internal_error",
+    "growth_raw_rpc_invalid_params", "growth_raw_rpc_method_missing", "growth_raw_rpc_error",
+    "growth_raw_list_ok", "growth_raw_probe_failed"})
 PREFIX = "booking_mcp_smoke="
 
 
@@ -145,10 +270,16 @@ def check(client, command, codes, success, timeout):
         result = run(client, command, timeout=timeout)
     except Exception:
         raise RuntimeError("MCP smoke remote command failed") from None
-    if not result.startswith(PREFIX) or result[len(PREFIX):] not in codes:
+    lines = result.splitlines()
+    progress = GROWTH_PROGRESS if codes is GROWTH_CODES else frozenset()
+    if (not 1 <= len(lines) <= 8 or
+            any(not line.startswith(PREFIX) for line in lines) or
+            any(line[len(PREFIX):] not in progress for line in lines[:-1]) or
+            lines[-1][len(PREFIX):] not in codes):
         raise RuntimeError("MCP smoke unexpected probe output")
-    code = result[len(PREFIX):]
-    print(PREFIX + code, flush=True)
+    code = lines[-1][len(PREFIX):]
+    for line in lines:
+        print(line, flush=True)
     if code not in success:
         raise RuntimeError("MCP smoke blocked: " + code)
 

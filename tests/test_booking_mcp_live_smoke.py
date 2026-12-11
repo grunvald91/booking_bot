@@ -214,3 +214,45 @@ def test_transport_success_does_not_pass_dispatcher_link_gate(monkeypatch):
     with pytest.raises(RuntimeError, match="Authorized MCP read succeeded; dispatcher link blocked: owner_links_absent"):
         smoke.smoke(None, FakeSftp(desired), desired, (0,0), verify_servgo=True)
     assert len(calls) == 2
+
+
+def test_growth_progress_markers_are_visible(monkeypatch, capsys):
+    codes = ["growth_auth_boundary_ok", "growth_rest_catalog_ok",
+             "growth_sdk_initialize_ok", "growth_raw_rpc_internal_error",
+             "growth_sdk_list_failed"]
+    output = "\n".join(smoke.PREFIX + code for code in codes)
+    monkeypatch.setattr(smoke, "run", lambda *a, **k: output)
+    with pytest.raises(RuntimeError, match="growth_sdk_list_failed"):
+        smoke.check(None, "", smoke.GROWTH_CODES, {"growth_catalog_ok"}, 90)
+    assert capsys.readouterr().out.strip() == output
+
+
+@pytest.mark.parametrize("line", ["untrusted secret", "booking_mcp_smoke=secret",
+                                 "booking_mcp_smoke=growth_catalog_ok"])
+def test_growth_progress_redacts_entire_malformed_output(monkeypatch, capsys, line):
+    output = "\n".join([smoke.PREFIX + "growth_sdk_initialize_ok", line,
+                       smoke.PREFIX + "growth_sdk_list_failed"])
+    monkeypatch.setattr(smoke, "run", lambda *a, **k: output)
+    with pytest.raises(RuntimeError, match="unexpected probe output"):
+        smoke.check(None, "", smoke.GROWTH_CODES, {"growth_catalog_ok"}, 90)
+    assert not capsys.readouterr().out
+
+
+def test_catalogue_accepts_exact_sdk_list_or_envelope():
+    import ast
+    tree = ast.parse(smoke.GROWTH_PROBE)
+    selected = [node for node in tree.body if
+                (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id == "EXPECTED")
+                or (isinstance(node, ast.FunctionDef) and node.name == "catalogue_matches")]
+    namespace = {}
+    exec(compile(ast.Module(body=selected, type_ignores=[]), "<catalogue>", "exec"), namespace)
+    names = namespace["EXPECTED"]
+    matches = namespace["catalogue_matches"]
+    tools = [SimpleNamespace(name=name) for name in sorted(names)]
+    assert matches(tools)
+    assert matches(SimpleNamespace(tools=tools))
+    assert not matches(tools[:-1])
+    assert not matches(tools[:-1] + [tools[0]])
+    assert not matches(tools[:-1] + [SimpleNamespace(name="confirm_booking")])
+    assert not matches(None)
