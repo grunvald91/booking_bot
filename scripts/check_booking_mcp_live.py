@@ -1,7 +1,7 @@
 """Read-only live smoke for an already active private Booking MCP socket.
 
-No deploy, restart, flag change, model request, booking tool call or receipt
-mutation. Connecting to a socket may start its existing socket-activated unit.
+No deploy, restart, flag change, model request or booking mutation.
+The explicit ServGo mode calls only the read-only booking_options tool. Connecting to a socket may start its existing socket-activated unit.
 Only fixed diagnostic markers leave the remote host.
 """
 import os
@@ -12,6 +12,7 @@ import stat
 
 from scripts.deploy_business_creation_and_reminders import connect, run
 from scripts.release_booking_mcp_stage import reviewed_bundle, verify_live
+from scripts.resolve_booking_mcp_scope import resolve_servgo_scope
 
 ROOT = "/opt/booking_bot"
 GROWTH_CONTAINER = "ai-growth-os-api-1"
@@ -65,7 +66,7 @@ from pathlib import Path
 
 async def probe():
     from app.core.config import get_settings
-    from app.dispatcher.booking_mcp_client import PRIVATE_URL, PRIVATE_SOCKET, _token
+    from app.dispatcher.booking_mcp_client import PRIVATE_URL, PRIVATE_SOCKET, _token, read_tool
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
     import httpx2
@@ -102,6 +103,12 @@ async def probe():
                                 'prepare_service_change'}
                     if names != expected or len(tools) != len(expected):
                         return 'growth_catalog_mismatch'
+                    # Call only the non-mutating options reader; never expose its data.
+                    if len(sys.argv) > 3 and sys.argv[3] == 'servgo':
+                        status, data = await read_tool(settings, user_id, business_id, 'booking_options', {})
+                        if status != 200 or not isinstance(data, dict) or data.get('business_id') != business_id:
+                            return 'growth_options_read_failed'
+                        return 'growth_servgo_catalog_and_read_ok'
                     return 'growth_catalog_ok'
                 return 'growth_initialize_ok'
 
@@ -119,7 +126,8 @@ HOST_CODES = frozenset({"not_root", "unit_definition_mismatch", "socket_not_acti
 GROWTH_CODES = frozenset({"growth_sdk_version_mismatch", "growth_url_mismatch",
     "growth_uds_disabled", "growth_socket_missing", "growth_keys_missing",
     "growth_auth_boundary_failed", "growth_catalog_mismatch", "growth_probe_failed",
-    "growth_catalog_ok", "growth_initialize_ok"})
+    "growth_catalog_ok", "growth_initialize_ok", "growth_options_read_failed",
+    "growth_servgo_catalog_and_read_ok"})
 PREFIX = "booking_mcp_smoke="
 
 
@@ -145,7 +153,7 @@ def check(client, command, codes, success, timeout):
         raise RuntimeError("MCP smoke blocked: " + code)
 
 
-def smoke(client, sftp, desired, actor):
+def smoke(client, sftp, desired, actor, verify_servgo=False):
     verify_live(sftp, desired)
     for name, target in FILES.items():
         info = sftp.lstat(target)
@@ -155,21 +163,31 @@ def smoke(client, sftp, desired, actor):
             if stream.read() != desired[name]:
                 raise RuntimeError("MCP smoke installed file differs: " + name)
     check(client, "python3 -B -c " + shlex.quote(HOST_PROBE), HOST_CODES, {"host_ok"}, 65)
+    if verify_servgo:
+        if actor != (0, 0):
+            raise RuntimeError('Choose ServGo auto-scope or explicit IDs, not both')
+        actor = resolve_servgo_scope(client)
     uid, bid = actor
     command = ("docker exec " + GROWTH_CONTAINER + " python -B -c " +
                shlex.quote(GROWTH_PROBE) + " " + str(uid) + " " + str(bid))
     expected = {"growth_catalog_ok"} if uid and bid else {"growth_initialize_ok"}
-    check(client, command, GROWTH_CODES, expected, 60)
+    if verify_servgo:
+        command += " servgo"
+        expected = {"growth_servgo_catalog_and_read_ok"}
+    check(client, command, GROWTH_CODES, expected, 90 if verify_servgo else 60)
 
 
 def main():
     actor = scope(os.environ)
+    verify_servgo = os.environ.get("SMOKE_VERIFY_SERVGO", "false") == "true"
+    if verify_servgo and actor != (0, 0):
+        raise RuntimeError("Choose ServGo auto-scope or explicit IDs, not both")
     password = os.environ.get("SERVGO_PASSWORD")
     if not password:
         raise RuntimeError("Missing existing GitHub SSH secret")
     desired = reviewed_bundle(Path(__file__).resolve().parents[1])
     with connect(password) as client, client.open_sftp() as sftp:
-        smoke(client, sftp, desired, actor)
+        smoke(client, sftp, desired, actor, verify_servgo=verify_servgo)
 
 
 if __name__ == "__main__":
