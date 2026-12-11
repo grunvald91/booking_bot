@@ -1,32 +1,100 @@
-"""Resolve only the explicitly authorized ServGo test company.
+"""Resolve a uniquely linked company of the configured production smoke owner.
 
-No guessed actor IDs, tenant enumeration, credential logging or database writes.
-The company must be uniquely named ServGo in Growth and already linked to an
-active ServGo BookingBot business with its actual owner.
+Reuses the trusted actor selection of admin_voice_live_smoke.py (#212).
+No guessed actor IDs, cross-owner enumeration, company linking or writes.
+Only bounded candidate IDs travel over the existing authenticated SSH session;
+no IDs, credentials or customer data are printed into the CI log.
 """
 import re
 import shlex
 
 from scripts.deploy_business_creation_and_reminders import run
 
-GROWTH_SCOPE = """from sqlalchemy import text
+HOST_SCOPE = """import json, re, subprocess, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def resolve():
+    pid = subprocess.check_output(
+        ['systemctl', 'show', '-p', 'MainPID', '--value', 'booking-web-api.service'],
+        text=True, timeout=10).strip()
+    if not pid.isdecimal() or int(pid) <= 1:
+        return 'booking_api_not_running'
+    allowed = {b'STUDIO_INTERNAL_KEY', b'SERVGO_VOICE_SMOKE_USER_ID',
+               b'SERVGO_MAIL_OWNER_USER_ID', b'SERVGO_VOICE_SMOKE_BUSINESS_ID'}
+    env = {}
+    for entry in Path('/proc/' + pid + '/environ').read_bytes().split(b'\\0'):
+        name, sep, value = entry.partition(b'=')
+        if sep and name in allowed:
+            if name in env:
+                return 'booking_scope_env_duplicate'
+            env[name] = value
+    key = env.get(b'STUDIO_INTERNAL_KEY', b'').decode('ascii')
+    actor = env.get(b'SERVGO_VOICE_SMOKE_USER_ID') or env.get(b'SERVGO_MAIL_OWNER_USER_ID', b'')
+    explicit = env.get(b'SERVGO_VOICE_SMOKE_BUSINESS_ID', b'')
+    if len(key) < 32 or not re.fullmatch(rb'[1-9][0-9]{0,17}', actor):
+        return 'configured_smoke_owner_missing'
+    if explicit and not re.fullmatch(rb'[1-9][0-9]{0,17}', explicit):
+        return 'configured_smoke_business_invalid'
+    query = urllib.parse.urlencode({'user_id': int(actor)})
+    request = urllib.request.Request(
+        'http://127.0.0.1:8000/internal/studio/businesses?' + query,
+        headers={'X-Studio-Key': key, 'Accept': 'application/json', 'Cache-Control': 'no-store'})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=15) as response:
+            if response.status != 200 or response.headers.get_content_type() != 'application/json':
+                return 'owner_scope_unavailable'
+            raw = response.read(1000001)
+    except urllib.error.HTTPError:
+        return 'owner_scope_unavailable'
+    if len(raw) > 1000000:
+        return 'owner_scope_invalid'
+    rows = json.loads(raw)
+    if not isinstance(rows, list):
+        return 'owner_scope_invalid'
+    ids = sorted({row['id'] for row in rows if isinstance(row, dict)
+                  and type(row.get('id')) is int and 0 < row['id'] < 10**18
+                  and row.get('role') in ('owner', 'co_owner')})
+    if explicit:
+        if int(explicit) not in ids:
+            return 'configured_smoke_business_not_owned'
+        ids = [int(explicit)]
+    if not ids:
+        return 'owner_companies_missing'
+    return str(int(actor)) + ':' + ','.join(map(str, ids[:5]))
+
+try:
+    result = resolve()
+except Exception:
+    result = 'booking_scope_query_failed'
+print('booking_mcp_scope=' + result)
+"""
+
+GROWTH_SCOPE = """import re, sys
+from sqlalchemy import text
 from app.db.session import SessionLocal
 
 def resolve():
+    if not 1 <= len(sys.argv[1:]) <= 5 or not all(
+            re.fullmatch(r'[1-9][0-9]{0,17}', value) for value in sys.argv[1:]):
+        return 'growth_scope_invalid_candidates'
+    candidates = list(map(int, sys.argv[1:]))
     with SessionLocal() as db:
-        rows = db.execute(text(
-            "SELECT l.servgo_business_id FROM products p "
-            "LEFT JOIN studio_business_links l ON l.product_id = p.id "
-            "WHERE lower(trim(p.name)) = :name LIMIT 2"
-        ), {"name": "servgo"}).all()
-        if not rows:
-            return 'company_missing'
-        if len(rows) != 1:
-            return 'company_ambiguous'
-        business_id = rows[0][0]
-        if type(business_id) is not int or business_id <= 0:
-            return 'company_unlinked'
-        return str(business_id)
+        for business_id in candidates:
+            rows = db.execute(text(
+                'SELECT l.servgo_business_id FROM studio_business_links l '
+                'JOIN products p ON p.id = l.product_id '
+                'WHERE l.servgo_business_id = :business_id AND '
+                '(SELECT COUNT(*) FROM studio_business_links other '
+                'WHERE other.product_id = l.product_id) = 1 LIMIT 2'
+            ), {'business_id': business_id}).all()
+            if len(rows) == 1 and rows[0][0] == business_id:
+                return str(business_id)
+    return 'no_uniquely_linked_owner_company'
 
 try:
     result = resolve()
@@ -35,92 +103,52 @@ except Exception:
 print('booking_mcp_scope=' + result)
 """
 
-BOOKING_QUERY = """import asyncio, sys
-from sqlalchemy import text
-from web.api.database import async_session, engine
-
-async def resolve():
-    try:
-        async with async_session() as db:
-            if engine.dialect.name == 'postgresql':
-                await db.execute(text('SET TRANSACTION READ ONLY'))
-            else:
-                return 'booking_database_not_postgresql'
-            rows = (await db.execute(text(
-                "SELECT owner_id FROM businesses WHERE id = :id "
-                "AND is_active = true AND lower(trim(name)) = :name LIMIT 2"
-            ), {"id": int(sys.argv[1]), "name": "servgo"})).all()
-            if len(rows) != 1:
-                return 'booking_company_mismatch'
-            owner_id = rows[0][0]
-            if type(owner_id) is not int or owner_id <= 0:
-                return 'booking_owner_missing'
-            return str(owner_id)
-    finally:
-        await engine.dispose()
-
-try:
-    result = asyncio.run(resolve())
-except Exception:
-    result = 'booking_scope_query_failed'
-print('booking_mcp_scope=' + result)
-"""
-
-HOST_SCOPE = """import os, subprocess, sys
-from pathlib import Path
-
-def resolve():
-    pid = subprocess.check_output(
-        ['systemctl', 'show', '-p', 'MainPID', '--value', 'booking-web-api.service'],
-        text=True, timeout=10).strip()
-    if not pid.isdecimal() or int(pid) <= 1:
-        return 'booking_api_not_running'
-    prefix = b'DATABASE_URL='
-    values = [item[len(prefix):] for item in Path('/proc/' + pid + '/environ').read_bytes().split(b'\\0')
-              if item.startswith(prefix)]
-    if len(values) != 1 or not values[0]:
-        return 'booking_database_env_missing'
-    python = '/opt/booking_bot/.mcp-venv/bin/python'
-    os.chdir('/opt/booking_bot')
-    os.execve(python, [python, '-B', '-c', sys.argv[1], sys.argv[2]],
-              {'DATABASE_URL': os.fsdecode(values[0]), 'PATH': '/usr/bin:/bin',
-               'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1'})
-
-try:
-    result = resolve()
-except Exception:
-    result = 'booking_scope_query_failed'
-print('booking_mcp_scope=' + result)
-"""
-
 PREFIX = "booking_mcp_scope="
-GROWTH_ERRORS = frozenset({"company_missing", "company_ambiguous", "company_unlinked",
-                           "growth_scope_query_failed"})
-BOOKING_ERRORS = frozenset({"booking_api_not_running", "booking_database_env_missing",
-                            "booking_database_not_postgresql", "booking_company_mismatch",
-                            "booking_owner_missing", "booking_scope_query_failed"})
+BOOKING_ERRORS = frozenset({
+    "booking_api_not_running", "booking_scope_env_duplicate",
+    "configured_smoke_owner_missing", "configured_smoke_business_invalid",
+    "owner_scope_unavailable", "owner_scope_invalid",
+    "configured_smoke_business_not_owned", "owner_companies_missing",
+    "booking_scope_query_failed",
+})
+GROWTH_ERRORS = frozenset({
+    "growth_scope_invalid_candidates", "no_uniquely_linked_owner_company",
+    "growth_scope_query_failed",
+})
+ID_PATTERN = r"[1-9][0-9]{0,17}"
 
 
-def scope_id(client, command, errors):
+def scope_value(client, command, errors):
     try:
         output = run(client, command, timeout=45)
     except Exception:
-        raise RuntimeError("ServGo scope command failed") from None
-    if output.startswith(PREFIX):
-        value = output[len(PREFIX):]
-        if re.fullmatch(r"[1-9][0-9]{0,17}", value):
-            return int(value)
-        if value in errors:
-            raise RuntimeError("ServGo scope blocked: " + value)
-    raise RuntimeError("ServGo scope unexpected response")
+        raise RuntimeError("MCP scope command failed") from None
+    if not output.startswith(PREFIX):
+        raise RuntimeError("MCP scope unexpected response")
+    value = output[len(PREFIX):]
+    if value in errors:
+        raise RuntimeError("MCP scope blocked: " + value)
+    return value
+
+
+def parse_owner_candidates(value):
+    if not re.fullmatch(ID_PATTERN + ":" + ID_PATTERN +
+                        "(?:," + ID_PATTERN + "){0,4}", value):
+        raise RuntimeError("MCP scope unexpected owner response")
+    actor, raw_ids = value.split(":")
+    candidates = tuple(map(int, raw_ids.split(",")))
+    if len(set(candidates)) != len(candidates):
+        raise RuntimeError("MCP scope duplicate owner candidates")
+    return int(actor), candidates
 
 
 def resolve_servgo_scope(client):
-    business_id = scope_id(
-        client, "docker exec ai-growth-os-api-1 python -B -c " + shlex.quote(GROWTH_SCOPE),
-        GROWTH_ERRORS)
-    owner_id = scope_id(
-        client, "python3 -B -c " + shlex.quote(HOST_SCOPE) + " " +
-        shlex.quote(BOOKING_QUERY) + " " + str(business_id), BOOKING_ERRORS)
-    print("booking_mcp_scope=servgo_linked_owner_verified", flush=True)
-    return owner_id, business_id
+    raw = scope_value(client, "python3 -B -c " + shlex.quote(HOST_SCOPE), BOOKING_ERRORS)
+    actor, candidates = parse_owner_candidates(raw)
+    selected = scope_value(
+        client, "docker exec ai-growth-os-api-1 python -B -c " + shlex.quote(GROWTH_SCOPE) +
+        " " + " ".join(map(str, candidates)), GROWTH_ERRORS)
+    if not re.fullmatch(ID_PATTERN, selected) or int(selected) not in candidates:
+        raise RuntimeError("MCP scope unexpected linked company")
+    print("booking_mcp_scope=configured_owner_unique_link_verified", flush=True)
+    return actor, int(selected)
