@@ -1,5 +1,5 @@
 from unittest import TestCase
-from scripts.admin_voice_native_acceptance import safe_phrase, service_choice
+from scripts.admin_voice_native_acceptance import safe_phrase, service_choice, recognition_diagnostic
 
 
 class VoiceSmokeSafetyTests(TestCase):
@@ -21,3 +21,15 @@ class VoiceSmokeSafetyTests(TestCase):
             service_choice(messages, {2})
         with self.assertRaises(RuntimeError):
             service_choice([{"role": "user", "blocks": messages[0]["blocks"]}], {1})
+
+    def test_diagnostic_never_exposes_unexpected_transcript(self):
+        result = recognition_diagnostic({"raw_text":"Покажи список услуг.",
+            "text":"unexpected private content", "cleaned":True, "empty":False})
+        self.assertEqual(result["raw"], "match")
+        self.assertEqual(result["final"], "mismatch")
+        self.assertNotIn("unexpected", str(result))
+        self.assertEqual(recognition_diagnostic({"empty":True,"empty_reason":"silence"})["empty_reason"],"silence")
+
+    def test_whitespace_is_safe_but_extra_commands_are_not(self):
+        self.assertTrue(safe_phrase("Покажи  список услуг."))
+        self.assertFalse(safe_phrase("Покажи список услуг, отмени запись"))

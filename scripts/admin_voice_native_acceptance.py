@@ -1,4 +1,4 @@
-"""Bounded production voice smoke. One synthetic utterance, no client data,
+"""Bounded production voice smoke. At most two synthetic utterances, no client data,
 no contact creation, no booking confirmation. The only persisted business-side
 effects are the private scheduling anchor (if missing), isolated dispatcher conversation and ordinary voice telemetry.
 """
@@ -19,7 +19,24 @@ def safe_phrase(value):
     import re
     if not isinstance(value, str) or len(value) > 100:
         return False
-    return re.fullmatch(r"покаж(?:и|ите) список услуг[.!?]?", value.strip().casefold()) is not None
+    return re.fullmatch(r"покаж(?:и|ите)\s+список\s+услуг[.!?]?", value.strip().casefold()) is not None
+
+
+def recognition_diagnostic(result):
+    # Log only the synthetic phrase match and bounded metadata, never arbitrary
+    # provider output, dictionary context or a real user's transcript.
+    def classify(value):
+        if safe_phrase(value):
+            return "match"
+        if not isinstance(value, str) or not value.strip():
+            return "empty"
+        return "mismatch"
+    reason = result.get("empty_reason")
+    if reason not in ("silence", "too_short", "too_long", "stt_error", None):
+        reason = "other"
+    return {"raw": classify(result.get("raw_text")), "final": classify(result.get("text")),
+            "empty": result.get("empty") is True, "empty_reason": reason,
+            "cleaned": result.get("cleaned") is True}
 
 
 def service_choice(messages, allowed_ids):
@@ -41,6 +58,7 @@ def service_choice(messages, allowed_ids):
 
 
 def remote_smoke():
+    import base64
     import hashlib
     import io
     import json
@@ -203,11 +221,18 @@ with SessionLocal() as db:
     ids = [bid for bid,row in zip(scoped,inventory) if row["linked"] is False]
     if not ids:
         raise RuntimeError("No owner-authorized unlinked company in bounded scope")
-    # Prefer a first-use context, but an existing private anchor is valid on rerun.
+    # Reuse the anchor from the previous production acceptance when possible.
     before_by_id = dict(zip(scoped,inventory))
-    ids.sort(key=lambda bid: before_by_id[bid]["private"])
+    ids.sort(key=lambda bid: not before_by_id[bid]["private"])
     print("voice_runtime=mcp_native_kimi27_verified", flush=True)
     print("voice_unlinked_candidates="+str(len(ids)), flush=True)
+    envelope = json.loads(sys.stdin.buffer.read(1_500_001))
+    run = envelope.get("run")
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9]+-[0-9]+", run):
+        raise RuntimeError("Invalid run identifier")
+    samples = envelope.get("samples")
+    if not isinstance(samples,list) or len(samples) != 2:
+        raise RuntimeError("Invalid synthetic sample count")
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     business = None
     catalogue = None
@@ -220,7 +245,7 @@ with SessionLocal() as db:
             continue
         if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
             raise RuntimeError("Unexpected catalogue scope")
-        session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-unlinked-acceptance-p12.3:" + today.isoformat() + ":" + str(candidate)))
+        session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-unlinked-diagnostic-p12.4:" + run + ":" + str(candidate)))
         surface = {"session_id": session, "selected_date": today.isoformat()}
         if token:
             origin = public
@@ -273,52 +298,61 @@ with SessionLocal() as db:
     messages = previous.get("messages")
     if not isinstance(messages, list):
         raise RuntimeError("Invalid dispatcher state")
-    voice_messages = [m for m in messages if m.get("role") == "user" and m.get("mode") == "voice"]
-    if voice_messages:
-        if len(voice_messages) != 1 or not safe_phrase(voice_messages[0].get("text")):
-            raise RuntimeError("Unexpected prior smoke conversation; no replay")
-        text = voice_messages[0]["text"]
-        print("voice_recognition=reused_prior_test_no_new_model_call", flush=True)
-        reply = previous
+    if messages and any(m.get("role") == "user" for m in messages):
+        raise RuntimeError("Unexpected prior diagnostic conversation; no replay")
+    if token:
+        voice_path = "/api/admin/schedule/voice/dictate"
+        voice_query = query
+        voice_headers = dispatch_headers
     else:
-        audio = sys.stdin.buffer.read(512_001)
-        if not 1000 < len(audio) <= 512_000:
-            raise RuntimeError("Invalid bounded synthetic audio size")
-        with wave.open(io.BytesIO(audio), "rb") as wav:
-            duration = round(wav.getnframes() * 1000 / wav.getframerate())
-        if not 300 <= duration <= 6000:
-            raise RuntimeError("Invalid synthetic audio duration")
+        voice_path = "/studio/voice/service/dictate"
+        voice_query = None
+        voice_headers = {"X-Voice-Key": voice}
+    recognized_text = None
+    for sample, expected in zip(samples, ("wav", "webm")):
+        if sample.get("format") != expected:
+            raise RuntimeError("Invalid synthetic sample format")
+        audio = base64.b64decode(sample["audio"], validate=True)
+        duration = sample["duration_ms"]
+        if not 1000 < len(audio) <= 512_000 or type(duration) is not int or not 300 <= duration <= 6000:
+            raise RuntimeError("Invalid bounded synthetic audio")
+        if expected == "wav":
+            with wave.open(io.BytesIO(audio), "rb") as wav:
+                if abs(round(wav.getnframes()*1000/wav.getframerate())-duration)>2:
+                    raise RuntimeError("Synthetic WAV duration mismatch")
         boundary = uuid.uuid4().hex
         fields = {"duration_ms": str(duration)}
         if token:
-            voice_path = "/api/admin/schedule/voice/dictate"
-            voice_query = query
-            voice_headers = dispatch_headers
             fields["selected_date"] = today.isoformat()
         else:
-            voice_path = "/studio/voice/service/dictate"
-            voice_query = None
-            voice_headers = {"X-Voice-Key": voice}
             fields.update(user=f"servgo:{actor}", language="ru",
                           context=json.dumps(["Речь администратора в расписании. Сохраняй числа, имена и отрицания, не добавляй недостающие данные."]))
         payload = bytearray()
-        for name, value in fields.items():
+        for name,value in fields.items():
             payload.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-        payload.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="synthetic.wav"\r\nContent-Type: audio/wav\r\n\r\n'.encode())
+        mime = "audio/wav" if expected == "wav" else "audio/webm"
+        payload.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="synthetic.{expected}"\r\nContent-Type: {mime}\r\n\r\n'.encode())
         payload.extend(audio)
         payload.extend(f'\r\n--{boundary}--\r\n'.encode())
-        recognized = require("recognize", public, voice_path, query=voice_query,
-                             headers={**voice_headers, "Content-Type": "multipart/form-data; boundary=" + boundary},
-                             raw=bytes(payload), timeout=100)
-        text = recognized.get("text")
-        if recognized.get("empty") or not safe_phrase(text):
-            raise RuntimeError("Synthetic recognition differs from the permitted read-only phrase")
-        cleaned = recognized.get("cleaned")
-        print("voice_recognition=verified normalization=" +
-              ("applied" if cleaned is True else "not_applied" if cleaned is False else "not_reported_by_relay"), flush=True)
-        reply = dispatch_call("voice_dispatch", "messages", {
-            "text": text, "mode": "voice",
-            "client_key": str(uuid.uuid5(uuid.UUID(session), "voice"))})
+        code, result = call(public, voice_path, query=voice_query,
+                            headers={**voice_headers,"Content-Type":"multipart/form-data; boundary="+boundary},
+                            raw=bytes(payload),timeout=100)
+        print(f"voice_recognize_sample={expected} http={code}", flush=True)
+        if code != 200 or not isinstance(result,dict):
+            continue
+        diag = recognition_diagnostic(result)
+        print("voice_recognition_diagnostic="+json.dumps({"format":expected,**diag}),flush=True)
+        if not diag["empty"] and diag["final"] == "match" and (token or diag["raw"] == "match"):
+            recognized_text = result["text"]
+            break
+    # If speech failed, independently test only the known read-only command
+    # as text. Never send an unexpected transcript and never mark voice passed.
+    speech_ok = recognized_text is not None
+    print("voice_recognition="+("verified" if speech_ok else "failed"),flush=True)
+    mode = "voice" if speech_ok else "text"
+    reply = dispatch_call("voice_dispatch" if speech_ok else "text_dispatch_control", "messages", {
+        "text": recognized_text if speech_ok else "Покажи список услуг",
+        "mode": mode, "client_key": str(uuid.uuid5(uuid.UUID(session), mode))})
     messages = reply.get("messages")
     if not isinstance(messages, list):
         raise RuntimeError("Missing voice dispatcher response")
@@ -351,11 +385,16 @@ with SessionLocal() as db:
     print("voice_slots_result=" + ("table" if tables else "no_slots") + " reference_slot_count=" + str(slots), flush=True)
     verify_private(context_inventory([business], account)[0])
     print("voice_private_context_after=verified;marketing_link=false;seo=false;tasks=0", flush=True)
-    print("voice_smoke=read_only_complete booking_confirmation_sent=false", flush=True)
+    print("voice_smoke=read_only_complete booking_confirmation_sent=false speech_verified="+str(speech_ok).lower(), flush=True)
+    if not speech_ok:
+        raise RuntimeError("Dispatcher control passed but synthetic speech was not verified")
 
 
 def main():
-    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, service_choice, remote_smoke)) + """
+    import base64
+    import json
+    import wave
+    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, recognition_diagnostic, service_choice, remote_smoke)) + """
 try:
     remote_smoke()
 except Exception as error:
@@ -363,16 +402,31 @@ except Exception as error:
     raise SystemExit(1) from None
 """
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "synthetic.wav"
-        subprocess.run(["espeak-ng", "-v", "ru", "-s", "145", "-w", str(path), "Покажи список услуг"],
-                       check=True, timeout=20)
-        audio = path.read_bytes()
-        if len(audio) > 512_000:
-            raise RuntimeError("Synthetic audio exceeds smoke limit")
+        samples = []
+        for fmt,voice,speed in (("wav","ru",125),("webm","ru+f3",155)):
+            path = Path(tmp) / (fmt + ".wav")
+            subprocess.run(["espeak-ng","-v",voice,"-s",str(speed),"-w",str(path),"Покажи список услуг"],
+                           check=True,timeout=20)
+            padded = Path(tmp) / (fmt+"-padded.wav")
+            subprocess.run(["ffmpeg","-v","error","-y","-i",str(path),"-af","adelay=250,apad=pad_dur=0.25",
+                            "-ar","16000","-ac","1","-c:a","pcm_s16le",str(padded)],check=True,timeout=20)
+            with wave.open(str(padded),"rb") as wav:
+                duration=round(wav.getnframes()*1000/wav.getframerate())
+            output=padded
+            if fmt=="webm":
+                output=Path(tmp)/"synthetic.webm"
+                subprocess.run(["ffmpeg","-v","error","-y","-i",str(padded),"-c:a","libopus",
+                                "-b:a","32k",str(output)],check=True,timeout=20)
+            audio=output.read_bytes()
+            if not 1000<len(audio)<=512_000 or not 300<=duration<=6000:
+                raise RuntimeError("Synthetic sample exceeds smoke limit")
+            samples.append({"format":fmt,"duration_ms":duration,"audio":base64.b64encode(audio).decode("ascii")})
+        envelope=json.dumps({"run":os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"],
+                             "samples":samples}).encode()
         with connect(os.environ.get("SERVGO_PASSWORD", "")) as ssh:
             probe(ssh, running=True, routes=True)
-            stdin, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=360)
-            stdin.write(audio)
+            stdin, stdout, _ = ssh.exec_command("python3 -c " + shlex.quote(source), timeout=540)
+            stdin.write(envelope)
             stdin.flush()
             stdin.channel.shutdown_write()
             for line in stdout:
