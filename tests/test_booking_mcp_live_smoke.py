@@ -128,7 +128,7 @@ def test_owner_scope_fails_closed(monkeypatch, response):
 
 
 @pytest.mark.parametrize("response", ["0:1", "1:0", "1:2;echo secret", "12:34\nsecret",
-                                       "unknown_secret", "1:2,3,4,5,6,7", "12:34,34"])
+                                       "unknown_secret", "1:" + ",".join(map(str, range(1, 102))), "12:34,34"])
 def test_owner_scope_redacts_unexpected_output(monkeypatch, response):
     from scripts import resolve_booking_mcp_scope as resolver
     monkeypatch.setattr(resolver, "run", lambda *a, **k: resolver.PREFIX + response)
@@ -138,7 +138,7 @@ def test_owner_scope_redacts_unexpected_output(monkeypatch, response):
 
 
 @pytest.mark.parametrize("response,reason", [
-    ("no_uniquely_linked_owner_company", "no_uniquely_linked_owner_company"),
+    ("owner_links_absent", "owner_links_absent"),
     ("99", "unexpected linked company"),
     ("34\nsecret", "unexpected linked company"),
 ])
@@ -154,7 +154,7 @@ def test_growth_selection_must_remain_in_owner_scope(monkeypatch, response, reas
 def test_servgo_smoke_requires_catalog_and_read(monkeypatch):
     desired = {path: b"reviewed" for path in smoke.FILES}
     monkeypatch.setattr(smoke, "verify_live", lambda *a: None)
-    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client: (12, 34))
+    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client, **kwargs: (12, 34, None))
     calls = []
     def run(client, command, timeout):
         calls.append(command)
@@ -170,7 +170,7 @@ def test_servgo_smoke_requires_catalog_and_read(monkeypatch):
 def test_servgo_smoke_rejects_catalog_without_read(monkeypatch):
     desired = {path: b"reviewed" for path in smoke.FILES}
     monkeypatch.setattr(smoke, "verify_live", lambda *a: None)
-    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client: (12, 34))
+    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client, **kwargs: (12, 34, None))
     monkeypatch.setattr(smoke, "run", lambda client, command, timeout:
                         smoke.PREFIX + ("host_ok" if command.startswith("python3 ") else "growth_catalog_ok"))
     with pytest.raises(RuntimeError, match="growth_catalog_ok"):
@@ -184,3 +184,33 @@ def test_servgo_scope_conflict_rejected_before_connection(monkeypatch):
     monkeypatch.setattr(smoke, "connect", lambda *a: pytest.fail("unexpected connection"))
     with pytest.raises(RuntimeError, match="not both"):
         smoke.main()
+
+
+def test_owner_scope_does_not_truncate_to_five():
+    from scripts import resolve_booking_mcp_scope as resolver
+    assert resolver.parse_owner_candidates("12:1,2,3,4,5,6") == (12, (1,2,3,4,5,6))
+
+
+@pytest.mark.parametrize("reason", ["owner_links_absent", "owner_links_ambiguous",
+                                   "owner_links_dangling", "owner_links_mixed_invalid"])
+def test_transport_only_uses_configured_owner_but_reports_link_blocker(monkeypatch, reason, capsys):
+    from scripts import resolve_booking_mcp_scope as resolver
+    results = iter(["12:34,56", reason])
+    monkeypatch.setattr(resolver, "run", lambda *a, **k: resolver.PREFIX + next(results))
+    assert resolver.resolve_servgo_scope(None, allow_transport_only=True) == (12,34,reason)
+    assert capsys.readouterr().out.strip() == resolver.PREFIX + reason
+
+
+def test_transport_success_does_not_pass_dispatcher_link_gate(monkeypatch):
+    desired = {path: b"reviewed" for path in smoke.FILES}
+    monkeypatch.setattr(smoke, "verify_live", lambda *a: None)
+    monkeypatch.setattr(smoke, "resolve_servgo_scope",
+                        lambda client, **kwargs: (12,34,"owner_links_absent"))
+    calls = []
+    def run(client, command, timeout):
+        calls.append(command)
+        return smoke.PREFIX + ("host_ok" if len(calls) == 1 else "growth_servgo_catalog_and_read_ok")
+    monkeypatch.setattr(smoke, "run", run)
+    with pytest.raises(RuntimeError, match="Authorized MCP read succeeded; dispatcher link blocked: owner_links_absent"):
+        smoke.smoke(None, FakeSftp(desired), desired, (0,0), verify_servgo=True)
+    assert len(calls) == 2

@@ -2,7 +2,7 @@
 
 No deploy, restart, flag change, model request or booking mutation.
 The explicit ServGo mode calls only the read-only booking_options tool. Connecting to a socket may start its existing socket-activated unit.
-Only fixed diagnostic markers leave the remote host.
+Only fixed diagnostic markers are printed; candidate IDs stay in the trusted SSH session.
 """
 import os
 from pathlib import Path
@@ -163,10 +163,12 @@ def smoke(client, sftp, desired, actor, verify_servgo=False):
             if stream.read() != desired[name]:
                 raise RuntimeError("MCP smoke installed file differs: " + name)
     check(client, "python3 -B -c " + shlex.quote(HOST_PROBE), HOST_CODES, {"host_ok"}, 65)
+    link_blocker = None
     if verify_servgo:
         if actor != (0, 0):
             raise RuntimeError('Choose ServGo auto-scope or explicit IDs, not both')
-        actor = resolve_servgo_scope(client)
+        uid, bid, link_blocker = resolve_servgo_scope(client, allow_transport_only=True)
+        actor = (uid, bid)
     uid, bid = actor
     command = ("docker exec " + GROWTH_CONTAINER + " python -B -c " +
                shlex.quote(GROWTH_PROBE) + " " + str(uid) + " " + str(bid))
@@ -175,6 +177,8 @@ def smoke(client, sftp, desired, actor, verify_servgo=False):
         command += " servgo"
         expected = {"growth_servgo_catalog_and_read_ok"}
     check(client, command, GROWTH_CODES, expected, 90 if verify_servgo else 60)
+    if link_blocker:
+        raise RuntimeError('Authorized MCP read succeeded; dispatcher link blocked: ' + link_blocker)
 
 
 def main():
