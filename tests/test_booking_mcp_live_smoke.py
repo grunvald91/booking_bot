@@ -90,3 +90,80 @@ def test_host_failure_blocks_growth(monkeypatch):
 def test_remote_probes_compile():
     compile(smoke.HOST_PROBE, "<host>", "exec")
     compile(smoke.GROWTH_PROBE, "<growth>", "exec")
+
+
+def test_servgo_resolver_compiles():
+    from scripts import resolve_booking_mcp_scope as resolver
+    for source in (resolver.GROWTH_SCOPE, resolver.HOST_SCOPE, resolver.BOOKING_QUERY):
+        compile(source, "<scope>", "exec")
+
+
+def test_resolve_linked_servgo_owner(monkeypatch, capsys):
+    from scripts import resolve_booking_mcp_scope as resolver
+    calls = []
+    def run(client, command, timeout):
+        calls.append(command)
+        return resolver.PREFIX + ("34" if len(calls) == 1 else "12")
+    monkeypatch.setattr(resolver, "run", run)
+    assert resolver.resolve_servgo_scope(None) == (12, 34)
+    assert len(calls) == 2
+    assert calls[0].startswith("docker exec ai-growth-os-api-1 ")
+    assert calls[1].endswith(" 34")
+    assert capsys.readouterr().out.strip() == "booking_mcp_scope=servgo_linked_owner_verified"
+
+
+@pytest.mark.parametrize("response", ["company_missing", "company_ambiguous", "company_unlinked"])
+def test_servgo_resolution_fails_closed(monkeypatch, response):
+    from scripts import resolve_booking_mcp_scope as resolver
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(args)
+        return resolver.PREFIX + response
+    monkeypatch.setattr(resolver, "run", run)
+    with pytest.raises(RuntimeError, match=response):
+        resolver.resolve_servgo_scope(None)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("response", ["0", "1;echo secret", "12\nsecret", "unknown_secret"])
+def test_servgo_resolution_redacts_unexpected_output(monkeypatch, response):
+    from scripts import resolve_booking_mcp_scope as resolver
+    monkeypatch.setattr(resolver, "run", lambda *a, **k: resolver.PREFIX + response)
+    with pytest.raises(RuntimeError, match="unexpected response") as exc:
+        resolver.resolve_servgo_scope(None)
+    assert "secret" not in str(exc.value)
+
+
+def test_servgo_smoke_requires_catalog_and_read(monkeypatch):
+    desired = {path: b"reviewed" for path in smoke.FILES}
+    monkeypatch.setattr(smoke, "verify_live", lambda *a: None)
+    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client: (12, 34))
+    calls = []
+    def run(client, command, timeout):
+        calls.append(command)
+        if len(calls) == 1:
+            return smoke.PREFIX + "host_ok"
+        assert command.endswith(" 12 34 servgo")
+        return smoke.PREFIX + "growth_servgo_catalog_and_read_ok"
+    monkeypatch.setattr(smoke, "run", run)
+    smoke.smoke(None, FakeSftp(desired), desired, (0, 0), verify_servgo=True)
+    assert len(calls) == 2
+
+
+def test_servgo_smoke_rejects_catalog_without_read(monkeypatch):
+    desired = {path: b"reviewed" for path in smoke.FILES}
+    monkeypatch.setattr(smoke, "verify_live", lambda *a: None)
+    monkeypatch.setattr(smoke, "resolve_servgo_scope", lambda client: (12, 34))
+    monkeypatch.setattr(smoke, "run", lambda client, command, timeout:
+                        smoke.PREFIX + ("host_ok" if command.startswith("python3 ") else "growth_catalog_ok"))
+    with pytest.raises(RuntimeError, match="growth_catalog_ok"):
+        smoke.smoke(None, FakeSftp(desired), desired, (0, 0), verify_servgo=True)
+
+
+def test_servgo_scope_conflict_rejected_before_connection(monkeypatch):
+    monkeypatch.setenv("SMOKE_VERIFY_SERVGO", "true")
+    monkeypatch.setenv("SMOKE_USER_ID", "12")
+    monkeypatch.setenv("SMOKE_BUSINESS_ID", "34")
+    monkeypatch.setattr(smoke, "connect", lambda *a: pytest.fail("unexpected connection"))
+    with pytest.raises(RuntimeError, match="not both"):
+        smoke.main()
