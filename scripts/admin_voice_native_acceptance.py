@@ -1,6 +1,6 @@
 """Bounded production voice smoke. One synthetic utterance, no client data,
 no contact creation, no booking confirmation. The only persisted business-side
-effects are the isolated dispatcher conversation and ordinary voice telemetry.
+effects are the private scheduling anchor (if missing), isolated dispatcher conversation and ordinary voice telemetry.
 """
 from __future__ import annotations
 
@@ -149,14 +149,70 @@ def remote_smoke():
         ids = [int(explicit)]
     if not ids:
         raise RuntimeError("No authorized owner company")
-    # Select only an owner-authorized company with a catalogue AND an
-    # unambiguous Growth link. Do not repair or create links implicitly.
-    # An explicitly configured company must pass; never substitute it.
+    # Query the live Growth database in a read-only transaction. Verify
+    # native runtime settings and select ONLY companies not enrolled in Growth.
+    # No identifiers, personal data or credentials are printed by this probe.
+    def context_inventory(candidates, session=None):
+        code = """
+import json, sys
+from sqlalchemy import select, text, func
+from app.core.config import get_settings
+from app.db.session import SessionLocal
+from app.models.domain import Product, Task
+from app.sso.models import StudioBusinessLink, ScheduleBusinessContext, StudioAccountProduct
+from app.dispatcher.models import DispatcherConversation
+from app.seo.activation import is_enabled
+q = json.load(sys.stdin)
+s = get_settings()
+if not (s.servgo_booking_read_transport == "mcp" and s.servgo_booking_native_tools_enabled
+        and s.servgo_booking_mcp_prepare_enabled and s.dispatcher_llm_model == "kimi-2.7"):
+    raise SystemExit(2)
+with SessionLocal() as db:
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    rows = []
+    for bid in q["ids"]:
+        link = db.scalar(select(StudioBusinessLink.product_id).where(StudioBusinessLink.servgo_business_id == bid))
+        anchor = db.get(ScheduleBusinessContext, bid)
+        row = {"linked": link is not None, "private": anchor is not None}
+        if anchor is not None:
+            pid = anchor.product_id
+            row.update(product_exists=db.get(Product, pid) is not None,
+                has_marketing_binding=db.scalar(select(func.count()).select_from(StudioBusinessLink).where(StudioBusinessLink.product_id==pid)) != 0,
+                has_account_binding=db.scalar(select(func.count()).select_from(StudioAccountProduct).where(StudioAccountProduct.product_id==pid)) != 0,
+                task_count=db.scalar(select(func.count()).select_from(Task).where(Task.product_id==pid)),
+                seo_enabled=is_enabled(db,pid))
+            if q["account"]:
+                row["conversation_exists"] = db.scalar(select(func.count()).select_from(DispatcherConversation).where(
+                    DispatcherConversation.product_id==pid,DispatcherConversation.account==q["account"])) == 1
+        rows.append(row)
+    print(json.dumps(rows))
+"""
+        result = subprocess.run(["docker", "exec", "-i", "ai-growth-os-api-1", "python", "-c", code],
+            input=json.dumps({"ids":candidates,"account":session}), text=True, capture_output=True, timeout=30)
+        if result.returncode != 0:
+            raise RuntimeError("Live context inventory or native runtime check failed")
+        rows = json.loads(result.stdout)
+        if not isinstance(rows,list) or len(rows) != len(candidates):
+            raise RuntimeError("Invalid live context inventory")
+        return rows
+
+    # Keep candidate discovery bounded. No company with a Growth link can
+    # accidentally satisfy this regression.
+    scoped = ids[:8]
+    inventory = context_inventory(scoped)
+    ids = [bid for bid,row in zip(scoped,inventory) if row["linked"] is False]
+    if not ids:
+        raise RuntimeError("No owner-authorized unlinked company in bounded scope")
+    # Prefer a first-use context, but an existing private anchor is valid on rerun.
+    before_by_id = dict(zip(scoped,inventory))
+    ids.sort(key=lambda bid: before_by_id[bid]["private"])
+    print("voice_runtime=mcp_native_kimi27_verified", flush=True)
+    print("voice_unlinked_candidates="+str(len(ids)), flush=True)
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     business = None
     catalogue = None
     previous = None
-    for candidate in ids[:5]:
+    for candidate in ids[:8]:
         code, result = call(api, "/internal/studio/booking-options",
                             query={"user_id": actor, "business_id": candidate}, headers=internal)
         if code != 200 or not isinstance(result, dict) or not result.get("services") or not result.get("resources"):
@@ -164,7 +220,7 @@ def remote_smoke():
             continue
         if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
             raise RuntimeError("Unexpected catalogue scope")
-        session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-native-acceptance-20261210:" + today.isoformat() + ":" + str(candidate)))
+        session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-unlinked-acceptance-p12.3:" + today.isoformat() + ":" + str(candidate)))
         surface = {"session_id": session, "selected_date": today.isoformat()}
         if token:
             origin = public
@@ -185,14 +241,27 @@ def remote_smoke():
                                         headers=dispatch_headers, body=surface, timeout=30)
         print("voice_candidate_state_http="+str(state_code), flush=True)
         if state_code == 409:
-            print("voice_candidate=missing_or_ambiguous_growth_link", flush=True)
+            print("voice_candidate=private_context_state_conflict", flush=True)
             continue
         if state_code != 200 or not isinstance(state_result, dict) or not isinstance(state_result.get("messages"),list):
             raise RuntimeError("Unexpected dispatcher state response")
         business, catalogue, previous = candidate, result, state_result
         break
     if business is None:
-        raise RuntimeError("No eligible linked company in bounded owner scope; no links or bookings changed")
+        raise RuntimeError("No unlinked company with a usable catalogue and state HTTP 200")
+    account = f"admin-schedule:{actor}:{business}:{uuid.UUID(session).hex}"
+    after = context_inventory([business], account)[0]
+    def verify_private(row):
+        if (row["linked"] is not False or row["private"] is not True
+                or row.get("product_exists") is not True
+                or row.get("has_marketing_binding") is not False
+                or row.get("has_account_binding") is not False
+                or row.get("task_count") != 0 or row.get("seo_enabled") is not False
+                or row.get("conversation_exists") is not True):
+            raise RuntimeError("Unexpected private scheduling context or marketing side effect")
+    verify_private(after)
+    print("voice_private_context="+("reused" if before_by_id[business]["private"] else "created")+
+          ";marketing_link=false;seo=false;tasks=0;conversation=true", flush=True)
     print("voice_catalogue_scope=verified explicit_business=" + str(bool(explicit)).lower(), flush=True)
     print("voice_browser_relay=" + ("authenticated" if token else "not_tested_no_smoke_bearer"), flush=True)
 
@@ -275,10 +344,13 @@ def remote_smoke():
     tables = [b for b in blocks if b.get("type") == "table" and "Варианты начала" in b.get("columns", []) and b.get("rows")]
     # Availability may change during the read; never claim an exact reserved
     # time or fail merely because a real slot was taken between requests.
-    empty = any(b.get("type") == "text" and "нет подтверждённых свободных вариантов" in b.get("text", "").casefold() for b in blocks)
+    empty = any("нет подтверждённых свободных вариантов" in str(m.get("text","")).casefold()
+                for m in slot_result.get("messages",[]) if m.get("role")=="assistant")
     if not tables and not empty:
         raise RuntimeError("Dispatcher did not return verified availability or explicit no-slots result")
     print("voice_slots_result=" + ("table" if tables else "no_slots") + " reference_slot_count=" + str(slots), flush=True)
+    verify_private(context_inventory([business], account)[0])
+    print("voice_private_context_after=verified;marketing_link=false;seo=false;tasks=0", flush=True)
     print("voice_smoke=read_only_complete booking_confirmation_sent=false", flush=True)
 
 

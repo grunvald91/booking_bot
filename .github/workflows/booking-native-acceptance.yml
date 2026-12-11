@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: grunvald91/Ai_growth_os
-          ref: 069f771ae081c9a05d7664cf34d230ed301788b3
+          ref: 5521888c6d658ddf9515e1be4296cb03d98a3273
           path: growth
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -45,7 +45,7 @@ jobs:
       - name: Growth native tools, approval and admin dispatcher regression
         run: |
           cd growth
-          "$RUNNER_TEMP/growth-venv/bin/python" -m pytest -q tests/test_booking_native_tools.py tests/test_booking_mcp_client.py tests/test_booking_mcp_actions.py tests/test_admin_schedule_dispatch.py
+          "$RUNNER_TEMP/growth-venv/bin/python" -m pytest -q tests/test_booking_native_tools.py tests/test_booking_mcp_client.py tests/test_booking_mcp_actions.py tests/test_admin_schedule_dispatch.py tests/test_schedule_business_context.py
   sdk:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -73,7 +73,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
-      - run: python -m pytest -q tests/test_admin_voice_live_smoke.py
+      - run: python -m pytest -q tests/test_admin_voice_native_acceptance.py
       - run: python -m py_compile scripts/admin_voice_native_acceptance.py
   live:
     needs: contract

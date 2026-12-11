@@ -1,0 +1,52 @@
+name: Booking MCP inactive service staging
+on:
+  pull_request:
+    paths:
+      - 'scripts/release_booking_mcp_stage.py'
+      - 'scripts/stage_booking_mcp.py'
+      - 'tests/test_booking_mcp_stage_release.py'
+      - '.github/workflows/booking-mcp-stage-release.yml'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Install reviewed inactive service (false = read-only preflight)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1' pytest
+      - run: python -m pytest -q tests/test_booking_mcp_stage_release.py tests/test_booking_mcp_backend_release.py
+      - run: python -m py_compile scripts/release_booking_mcp_stage.py scripts/stage_booking_mcp.py
+  stage:
+    needs: contract
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+      - name: Preflight or install reviewed inactive private MCP service
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: ${{ inputs.apply && 'true' || 'false' }}
+        run: python -m scripts.release_booking_mcp_stage
