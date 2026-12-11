@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       verify_servgo:
-        description: 'Resolve linked ServGo owner; verify seven tools and read options (IDs must be blank)'
+        description: 'Use configured voice smoke owner and unique Growth link; verify seven tools and read options (IDs blank)'
         type: boolean
         default: true
       smoke_user_id:
