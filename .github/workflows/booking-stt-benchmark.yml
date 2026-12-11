@@ -1,7 +1,6 @@
 name: Booking STT model comparison
 on:
-  push:
-    branches: [ops/booking-stt-benchmark-20261212]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
