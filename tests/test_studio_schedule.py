@@ -152,6 +152,57 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(StudioBookingRequest)),1)
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)),5)
 
+    async def test_mcp_sdk_unix_socket_catalogue_and_real_owner_read(self):
+        try:
+            from mcp import Client
+            from mcp.client.streamable_http import streamable_http_client
+            import httpx2
+        except ImportError:
+            self.skipTest("MCP protocol CI installs the optional SDK")
+        import asyncio
+        import socket
+        import tempfile
+        import uvicorn
+        from cryptography.fernet import Fernet
+        from web.api import booking_mcp
+
+        url = "http://127.0.0.1:8091/mcp"
+        with tempfile.TemporaryDirectory() as directory, \
+             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, \
+             mock.patch.dict(os.environ, {"BOOKING_MCP_SIGNING_KEY": "m"*40,
+                 "BOOKING_MCP_APPROVAL_KEY": "a"*40, "BOOKING_MCP_PREVIEW_KEY": Fernet.generate_key().decode()}), \
+             mock.patch.object(booking_mcp, "async_session", self.sessions):
+            path = directory + "/mcp.sock"
+            listener.bind(path)
+            listener.listen(16)
+            server = uvicorn.Server(uvicorn.Config(
+                booking_mcp.create_app(), log_level="error", lifespan="on"))
+            task = asyncio.create_task(server.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(5):
+                    while not server.started:
+                        if task.done():
+                            await task
+                            self.fail("MCP server did not start")
+                        await asyncio.sleep(.01)
+                token = booking_mcp.mint_token(booking_mcp.ActorScope(self.owner_id, self.business_id))
+                transport = httpx2.AsyncHTTPTransport(uds=path, trust_env=False)
+                async with httpx2.AsyncClient(transport=transport, trust_env=False,
+                        timeout=10.0, headers={"Authorization": "Bearer " + token}) as http:
+                    async with Client(streamable_http_client(url, http_client=http)) as client:
+                        result = await client.list_tools()
+                        tools = getattr(result, "tools", result)
+                        self.assertEqual(len(tools), 7)
+                        self.assertEqual({tool.name for tool in tools}, set(booking_mcp.AGENT_OPERATIONS))
+                        read = await client.call_tool("booking_options", arguments={})
+                        self.assertFalse(read.is_error)
+                        self.assertEqual(read.structured_content["business_id"], self.business_id)
+                        self.assertEqual(len(read.structured_content["services"]), 1)
+                        self.assertEqual(len(read.structured_content["resources"]), 1)
+            finally:
+                server.should_exit = True
+                await asyncio.wait_for(task, timeout=10)
+
     async def test_booking_contract_registry_matches_live_routes(self):
         from web.api.booking_contract import BOOKING_CONTRACT_VERSION, BOOKING_OPERATIONS
         from pydantic import ValidationError
