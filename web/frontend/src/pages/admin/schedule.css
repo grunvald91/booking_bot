@@ -523,3 +523,20 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
 .sched-catalogue-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .sched-catalogue-name small { display: block; font-size: 11px; font-weight: 400; color: var(--s-muted); }
 .sched-catalogue-price { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+
+/* Real 44px handle, not a decorative pseudo-element. The list still scrolls
+   naturally; vertical dragging is reserved for the handle. */
+.sched-voice-overlay:not(.is-transient) .sched-voice-sheet::before { content: none; }
+.sched-voice-handle { display: none; }
+@media (max-width: 819px) {
+  .sched-voice-overlay:not(.is-transient) .sched-voice-sheet { max-height: 65dvh; }
+  .sched-voice-overlay:not(.is-transient) .sched-voice-sheet.is-expanded { height: 90dvh; max-height: 90dvh; }
+  .sched-voice-handle { display: grid; place-items: center; width: 100%; height: 44px; margin: -12px 0 0;
+    padding: 0; border: 0; background: transparent; color: var(--s-muted); cursor: grab;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .sched-voice-handle span { width: 32px; height: 4px; background: var(--s-muted); border-radius: 8px; pointer-events: none; }
+  .sched-voice-handle:active { cursor: grabbing; }
+  .sched-voice-handle:disabled { opacity: .4; cursor: default; }
+  .sched-voice-handle:focus-visible { outline: 2px solid var(--s-accent); outline-offset: -2px; border-radius: 6px; }
+}
