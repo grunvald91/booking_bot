@@ -13,18 +13,28 @@ type Operation = 'messages' | 'confirm' | 'state'
 // Never infer an ID from a name, and keep the original chips on any mismatch.
 function catalogueChoices(block: ScheduleDispatchBlock | undefined, next: ScheduleDispatchBlock | undefined): ScheduleDispatchChip[] | null {
   if (block?.type !== 'table' || next?.type !== 'chips' ||
-      block.columns.join('|') !== 'Услуга|Длительность|Цена по каталогу' ||
+      block.columns.length !== 3 ||
+      block.columns[0] !== 'Услуга' || block.columns[1] !== 'Длительность' ||
+      block.columns[2] !== 'Цена по каталогу' ||
       !block.rows.length || block.rows.length !== next.items.length) return null
   const ids = new Set<string>()
+  const labels = new Set<string>()
+  const capability = next.items[0].capability
+  const replacement = next.items[0].params?.booking_id
   const valid = block.rows.every((row, i) => {
     const chip = next.items[i]
     const prefix = chip.capability === 'find_booking_options' ? 'Выбрать: ' :
       chip.capability === 'change_booking_service' ? 'Заменить на: ' : null
     const id = chip.params?.service_id
-    if (!prefix || row.length !== 3 || !row[0] || typeof id !== 'string' ||
-        !/^[1-9]\d*$/.test(id) || ids.has(id) ||
+    if (!prefix || chip.capability !== capability || row.length !== 3 || !row[0] ||
+        typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || ids.has(id) ||
+        labels.has(chip.label) ||
+        (capability === 'change_booking_service' &&
+          (typeof replacement !== 'string' || !/^[1-9]\d*$/.test(replacement) ||
+           chip.params.booking_id !== replacement)) ||
         chip.label !== Array.from(prefix + row[0]).slice(0, 80).join('')) return false
     ids.add(id)
+    labels.add(chip.label)
     return true
   })
   return valid ? next.items : null
