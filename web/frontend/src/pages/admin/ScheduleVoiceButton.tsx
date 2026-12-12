@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
+import { ArrowLeft, Mic, Pencil, Plus, Square, X } from 'lucide-react'
 import { createPortal, flushSync } from 'react-dom'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
@@ -101,6 +101,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
+  const [editingTranscript, setEditingTranscript] = useState(false)
   const [voiceError, setVoiceError] = useState('')
   const [epoch, setEpoch] = useState(0)
   // Browser event listeners live longer than any one render. Read the current
@@ -183,6 +184,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     phaseRef.current = 'idle'
     setPhase('idle')
     setText('')
+    setEditingTranscript(false)
     setVoiceError('')
     epochRef.current = 0
     setEpoch(0)
@@ -452,6 +454,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           } else {
             glow.current?.hide()
             setText(result.text)
+            setEditingTranscript(false)
             epochRef.current += 1
             setEpoch(epochRef.current)
             phaseRef.current = 'result'
@@ -608,11 +611,12 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
         </div>
         {phase === 'permission' && !held && <p>Разрешите доступ к микрофону.</p>}
-        {phase === 'result' && <details className="sched-transcript-details">
-          <summary>Распознанная команда</summary>
-          <label className="sched-voice-label" htmlFor="schedule-voice-text">Исправить текст</label>
-          <textarea id="schedule-voice-text" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={3} maxLength={8000} />
-        </details>}
+        {phase === 'result' && <div className="sched-command" aria-label="Распознанная команда">
+          <div className="sched-command-head"><span><Mic size={14} aria-hidden="true"/> Голосовая команда</span>
+            <button type="button" className="ds-icon-btn" disabled={confirmLocked} aria-label="Исправить текст" aria-expanded={editingTranscript} onClick={() => setEditingTranscript(value => !value)}><Pencil size={16}/></button>
+          </div>
+          {editingTranscript ? <textarea id="schedule-voice-text" aria-label="Исправить распознанную команду" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={2} maxLength={8000} /> : <p className="sched-command-text">{text}</p>}
+        </div>
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
           transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
         {voiceError && !transient && <p role="alert">{voiceError}</p>}
