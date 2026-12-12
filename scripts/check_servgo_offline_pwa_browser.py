@@ -571,6 +571,40 @@ def check_admin_voice(p, url):
             assert len(uploads) == before_timeout + 1
             assert page.get_by_role("group", name="Выбор услуги").is_visible()
             assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            # Simulate the OS returning a real fake-device stream only after
+            # the user has let go. It must be released, not recorded/uploaded.
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            page.evaluate("""() => {
+              const media = navigator.mediaDevices;
+              const original = media.getUserMedia.bind(media);
+              media.getUserMedia = (...args) => new Promise(resolve => {
+                window.__resolveLateVoice = async () => {
+                  const stream = await original(...args);
+                  window.__lateVoiceStream = stream;
+                  media.getUserMedia = original;
+                  resolve(stream);
+                };
+              });
+            }""")
+            before_permission = len(uploads)
+            box = plus.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            if width < 500:
+                touch("touchStart", [{"x":x,"y":y,"id":1}])
+            else:
+                page.mouse.move(x, y)
+                page.mouse.down()
+            page.get_by_text("Подключаю микрофон…", exact=True).wait_for(timeout=10000)
+            page.wait_for_function("() => typeof window.__resolveLateVoice === 'function'")
+            if width < 500:
+                touch("touchEnd", [])
+            else:
+                page.mouse.up()
+            page.get_by_text("Микрофон ещё не был готов. Разрешите доступ и повторите запись.", exact=True).wait_for()
+            page.evaluate("() => window.__resolveLateVoice()")
+            page.wait_for_function("() => window.__lateVoiceStream?.getTracks().every(t => t.readyState === 'ended')")
+            assert len(uploads) == before_permission
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
             print("PWA_ADMIN_VOICE_CAPTURE_LIFECYCLE_OK", flush=True)
             assert not errors, errors
             context.close()
