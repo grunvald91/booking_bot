@@ -1,0 +1,53 @@
+name: Observe admin voice production run
+on:
+  pull_request:
+    paths: ['.github/workflows/observe-admin-voice-production.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect exact merged production smoke (no rerun)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, time
+          sha = "a9cd85f516998cf02b8c26930ad3998331795bf1"
+          repo = os.environ["GH_REPO"]
+          endpoint = f"repos/{repo}/actions/workflows/admin-voice-live-smoke.yml/runs?event=push&branch=main&head_sha={sha}&per_page=20"
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
+          for attempt in range(10):
+              runs = api(endpoint)["workflow_runs"]
+              matches = [r for r in runs if r["head_sha"] == sha and r["event"] == "push"]
+              if matches:
+                  run = max(matches, key=lambda r: r["id"])
+                  print("VOICE_PRODUCTION_RUN", run["id"], run["status"], run["conclusion"], flush=True)
+                  jobs = api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                  for job in jobs:
+                      print("VOICE_PRODUCTION_JOB", job["id"], job["name"], job["status"], job["conclusion"], flush=True)
+                  if run["status"] == "completed":
+                      live = next((j for j in jobs if j["name"] == "live"), None)
+                      if live and live["conclusion"] not in ("skipped", "cancelled"):
+                          logs = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/jobs/{live['id']}/logs"], timeout=45).decode("utf-8", "replace")
+                          # Never emit raw production logs. Only literal protocol markers
+                          # and fixed diagnostic strings from the reviewed smoke script.
+                          markers = re.compile(r"(?:booking_voice_key_loaded=(?:true|false)|admin_voice_transport_probe=ok|voice_frontend_live_markers=[0-2]/2|voice_smoke_stage=[a-z_]+ http=[1-5][0-9]{2}|voice_catalogue_scope=verified explicit_business=(?:true|false)|voice_browser_relay=(?:authenticated|not_tested_no_smoke_bearer)|voice_recognition=(?:verified normalization=(?:applied|not_applied|not_reported_by_relay)|reused_prior_test_no_new_model_call)|voice_dispatch_catalogue=verified|voice_slots_result=(?:table|no_slots) reference_slot_count=[0-9]+|voice_smoke=read_only_complete booking_confirmation_sent=false|probe_failed=[A-Za-z]+|Smoke step failed: [a-z_]+|Active frontend does not contain the new voice UI|Served frontend asset differs from the active release|Configured owner or interservice credentials unavailable|No authorized owner company|No eligible catalogue in bounded owner scope|Synthetic recognition differs from the permitted read-only phrase|Dispatcher did not return a verified catalogue choice|Dispatcher did not return verified availability or explicit no-slots result|Unexpected confirmation; no action approved|Admin voice transport preflight failed|Authorized voice smoke did not fully pass)")
+                          for line in logs.splitlines():
+                              # Strip timestamp; ignore shell source and other unmatched lines.
+                              line = re.sub(r"^\d{4}-\d\d-\d\dT\S+\s+", "", line).strip()
+                              if markers.fullmatch(line):
+                                  print("VOICE_PRODUCTION_RESULT", line)
+                      break
+              else:
+                  print("VOICE_PRODUCTION_RUN not_found", flush=True)
+              if attempt != 9:
+                  time.sleep(12)
+          PY
