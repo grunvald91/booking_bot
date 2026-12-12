@@ -1,0 +1,31 @@
+name: Booking STT owner voice comparison
+on:
+  push:
+    branches: [ops/booking-stt-owner-voice-20261212]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/ops/booking-stt-owner-voice-20261212'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'paramiko==3.5.1'
+      - run: python -m py_compile scripts/booking_stt_owner.py scripts/booking_stt_owner_worker.py
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq ffmpeg
+      - name: Owner-authorized recording comparison without logging transcripts
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: python -m scripts.booking_stt_owner
