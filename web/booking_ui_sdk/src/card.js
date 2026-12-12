@@ -121,5 +121,3 @@ export function mountBookingCard(container,{operation,preview,businessId,onConfi
   mounted.set(container,controller);
   return controller;
 }
-
-
