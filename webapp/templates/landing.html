@@ -365,6 +365,8 @@
                 <label class="field connect-consent"><span><input type="checkbox" name="consent" value="yes" required>
                     Согласен(на) на обработку указанных контактных данных для ответа на заявку ServGo.
                     Отправка формы не означает подписку на рекламные сообщения.</span></label>
+                <altcha-widget name="altcha" challengeurl="/api/landing/connect-request?intake=challenge&amp;scope=lead" workers="1" expire="600000" hidelogo hidefooter strings='{"label":"Я не робот","verified":"Проверка пройдена","verifying":"Проверяем…","error":"Не удалось выполнить проверку","expired":"Проверка истекла","waitAlert":"Подождите завершения проверки"}'></altcha-widget>
+                <small>Если проверка не открывается, напишите на <a href="mailto:grunvaldlab@gmail.com">grunvaldlab@gmail.com</a>.</small>
                 <div class="form-status" data-connect-form-status role="status" aria-live="polite"></div>
                 <div class="form-actions">
                     <button class="btn btn-soft" type="button" data-close-connect-form>Отмена</button>
@@ -374,6 +376,7 @@
         </div>
     </div>
 
-    <script src="/static/js/landing.js?v=10"></script>
+    <script type="module" src="/static/js/altcha-intake-1.5.1.js"></script>
+<script src="/static/js/landing.js?v=20261212"></script>
 </body>
 </html>

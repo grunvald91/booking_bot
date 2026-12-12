@@ -1,0 +1,31 @@
+name: ServGo intake check and guarded release
+on:
+  push:
+    branches: [ops/servgo-intake-antispam-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: servgo-intake-guarded-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q pytest aiohttp sqlalchemy aiosqlite paramiko
+      - name: Validate source and intake behavior
+        run: |
+          set -euo pipefail
+          python -m py_compile webapp/server.py webapp/intake_guard.py webapp/onboarding_requests.py scripts/deploy_servgo_intake_antispam.py
+          node --check webapp/static/js/landing.js
+          printf '%s  %s\n' 1ca3462e1dbf0dd59349815ad884fb2a265c632369475eb7322072fb141660ee webapp/static/js/altcha-intake-1.5.1.js | sha256sum -c
+          python -m pytest --noconftest -q tests/test_intake_guard.py tests/test_onboarding_requests.py
+      - name: Check production, apply only if explicitly marked
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: ${{ contains(github.event.head_commit.message, '[apply-intake-reviewed]') }}
+        run: python scripts/deploy_servgo_intake_antispam.py

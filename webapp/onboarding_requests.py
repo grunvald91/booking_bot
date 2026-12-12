@@ -186,7 +186,8 @@ def _email_body(application_id: str, payload: dict) -> str:
         "Ниша: " + fields.get("Сфера деятельности", "Не указана"),
         "ИНН: " + (fields.get("ИНН") or "Не указан"),
         "Контакт: " + fields.get("Ответственный за запуск", ""),
-        "Связь: " + (fields.get("Контакт для настройки") or fields.get("Email для связи") or ""),
+        "Связь: " + (fields.get("Контакт для настройки") or fields.get("Email для связи") or fields.get("Телефон для клиентов") or ""),
+        "Телефон для клиентов: " + (fields.get("Телефон для клиентов") or "Не указан"),
         "Услуг: " + str(len(payload["services"])),
         "Мастеров/залов: " + str(len(payload["staff"])),
         "",
@@ -198,7 +199,7 @@ def _email_body(application_id: str, payload: dict) -> str:
     ])
 
 
-def register_onboarding_routes(app, *, engine, get_user, admin_ids, send_email):
+def register_onboarding_routes(app, *, engine, get_user, admin_ids, send_email, intake_guard=None):
     """Register using existing BookingBot DB and shared ServGo authentication."""
     from pathlib import Path
 
@@ -234,6 +235,14 @@ def register_onboarding_routes(app, *, engine, get_user, admin_ids, send_email):
             form, business_name, client_key = validate_application(data)
         except (ValueError, UnicodeDecodeError, TypeError) as exc:
             return _no_store(web.json_response({"error": str(exc)}, status=400))
+        if intake_guard is not None:
+            from webapp.intake_guard import preferred_contact
+            contact = preferred_contact(form["fields"])
+            if not contact:
+                return _no_store(web.json_response({"error": "Укажите корректный телефон, email или Telegram"}, status=400))
+            denied = intake_guard.verify(request, data.get("altcha"), "onboarding", contact)
+            if denied is not None:
+                return denied
         if not _rate_allowed(request, form):
             return _no_store(web.json_response({"error": "Слишком много отправок. Попробуйте позднее"}, status=429))
 

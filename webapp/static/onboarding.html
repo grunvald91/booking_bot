@@ -25,6 +25,7 @@
     @media print{html,body{background:#fff!important;color:#1b2d42!important;font-size:10pt!important}.sitehead{position:static;border:0}.container{max-width:none;padding:0 11mm}.sitehead-inner{height:55px}.head-right,.sidebar,.footer-actions,.add,.remove-entry,.toast,.tiny-foot{display:none!important}.hero{padding:10px 0 17px}.hero:before{display:none}.hero h1{font-size:27px}.hero-lead{font-size:11px}.hero-meta{margin-top:8px}.shell{display:block;padding:0}.content{display:block}.section{box-shadow:none;border:1px solid #dde3ec;margin:0 0 14px;break-inside:avoid;border-radius:12px}.sec-head{padding:11px 15px 6px}.task{padding:9px 15px 10px}.task-inner{margin-top:8px}.field input,.field select,.field textarea{border:1px solid #e3e8ec;background:white!important;min-height:29px;padding:5px 8px;color:#1b2d42!important}.entry{padding:8px;background:#f9fbfe!important}.day{padding:5px 8px}.day input[type="time"]{min-height:22px}.footer-card{background:#f2f6fd!important;padding:13px 17px;margin-top:7px;break-inside:avoid}.footer-card h2{font-size:15px}.footer-card p{font-size:11px}.mini-notice{font-size:10px;margin-top:4px}input[type=checkbox]{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
   .send-choice{display:flex;align-items:flex-start;gap:10px;padding:12px 0;color:var(--text2);font-size:12px;line-height:1.5}.send-choice input{width:18px;height:18px;flex:0 0 18px;accent-color:var(--accent);margin:1px 0}.send-status{font-size:13px;font-weight:600;padding:10px 12px;border-radius:12px;background:var(--soft);margin:12px 0;overflow-wrap:anywhere}.send-status[hidden]{display:none}.send-status[data-kind="error"]{color:var(--danger)}.send-status[data-kind="success"]{color:var(--success)}#submitBtn:disabled{opacity:.6;cursor:wait}
   </style>
+<script type="module" src="/static/js/altcha-intake-1.5.1.js"></script>
 </head>
 <body>
   <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
@@ -128,7 +129,7 @@
         <div class="task"><div class="task-header"><input class="task-check" type="checkbox" id="t21"><div class="task-main"><label class="task-name" for="t21">Проверка данных и разрешение на публикацию <span class="tag req">Перед запуском</span></label><p class="hint">Проверьте имена, цены, время и разрешение использовать отправленные фото и описание в публичной карточке.</p></div></div><div class="task-inner field-grid one"><label class="field"><span>Комментарии к запуску / дата открытия записи</span><textarea data-field="Комментарии к запуску" placeholder="Когда открыть онлайн-запись? Есть ли ограничения, которые ещё не обсудили?"></textarea></label></div></div>
         <div class="task"><div class="task-header"><input class="task-check" type="checkbox" id="t22"><div class="task-main"><label class="task-name" for="t22">Контрольная запись <span class="tag req">При приёмке</span></label><p class="hint">После настройки проверить путь клиента: услуга → мастер/зал → дата/время → подтверждение. Отдельно проверить уведомления и предоплату, если используются.</p></div></div></div>
       </section>
-      <div class="footer-card" id="export"><h2>Готовы подключить онлайн-запись?</h2><p>Сохраните анкету в ServGo и отправьте заявку. Мы получим email с краткой информацией и защищённой ссылкой на полный набор данных. Черновик останется на вашем устройстве.</p><label class="send-choice"><input type="checkbox" id="sendConsent"> <span>Согласен передать указанные сведения и контакты в ServGo исключительно для рассмотрения заявки и настройки онлайн-записи. Не указывайте здесь данные клиентов, пароли, номера карт и секретные ключи.</span></label><div class="footer-actions"><button class="btn btn-primary" id="submitBtn" type="button">Сохранить и отправить в ServGo</button></div><div id="submitStatus" class="send-status" role="status" aria-live="polite" hidden></div>
+      <div class="footer-card" id="export"><h2>Готовы подключить онлайн-запись?</h2><p>Сохраните анкету в ServGo и отправьте заявку. Мы получим email с краткой информацией и защищённой ссылкой на полный набор данных. Черновик останется на вашем устройстве.</p><label class="send-choice"><input type="checkbox" id="sendConsent"> <span>Согласен передать указанные сведения и контакты в ServGo исключительно для рассмотрения заявки и настройки онлайн-записи. Не указывайте здесь данные клиентов, пароли, номера карт и секретные ключи.</span></label><altcha-widget name="altcha" challengeurl="/api/landing/connect-request?intake=challenge&amp;scope=onboarding" workers="1" expire="600000" hidelogo hidefooter strings='{"label":"Я не робот","verified":"Проверка пройдена","verifying":"Проверяем…","error":"Не удалось выполнить проверку","expired":"Проверка истекла","waitAlert":"Подождите завершения проверки"}'></altcha-widget><p class="hint">Если проверка не открывается, напишите на <a href="mailto:grunvaldlab@gmail.com">grunvaldlab@gmail.com</a>.</p><div class="footer-actions"><button class="btn btn-primary" id="submitBtn" type="button">Сохранить и отправить в ServGo</button></div><div id="submitStatus" class="send-status" role="status" aria-live="polite" hidden></div>
         <div class="footer-actions"><button class="btn btn-primary" id="copyBtn" type="button"><svg class="icon"><use href="#i-copy"/></svg>Скопировать ответы</button><button class="btn btn-secondary" id="downloadBtn" type="button"><svg class="icon"><use href="#i-download"/></svg>Скачать .txt</button><button class="btn btn-secondary" id="jsonBtn" type="button"><svg class="icon"><use href="#i-file"/></svg>Данные .json</button><button class="btn btn-tertiary" id="printBtn" type="button"><svg class="icon"><use href="#i-printer"/></svg>Печать</button></div>
         <p class="mini-notice">До нажатия кнопки отправки данные остаются в браузере. После отправки полный снимок анкеты сохраняется в базе ServGo, доступной только уполномоченному администратору; на почту приходит уведомление со ссылкой. При ошибке почты данные не теряются: статус показан выше.</p>
         <button type="button" id="clearBtn" style="background:none;border:0;color:#7489a0;text-decoration:underline;text-underline-offset:3px;font-size:11px;padding:0">Очистить черновик на устройстве</button>
@@ -226,13 +227,15 @@
       }
       let key=localStorage.getItem(PENDING_ID_KEY);
       if(!key){if(!crypto?.randomUUID){resultStatus('Для отправки нужна защищённая HTTPS-страница. Откройте анкету на promo.servgo.ru.','error');return}key=crypto.randomUUID();localStorage.setItem(PENDING_ID_KEY,key)}
+      const proof=document.querySelector('input[name=altcha]')?.value;
+      if(!proof){resultStatus('Поставьте галочку «Я не робот» и дождитесь подтверждения.','error');return}
       const button=$('submitBtn');button.disabled=true;button.textContent='Сохраняем заявку…';
       resultStatus('Сохраняем сведения в ServGo и отправляем уведомление…');
       try{
         const response=await fetch('/api/landing/connect-request?onboarding=submit',{
           method:'POST',credentials:'omit',
           headers:{'Content-Type':'application/json','Accept':'application/json'},
-          body:JSON.stringify({consent:true,idempotency_key:key,form})
+          body:JSON.stringify({consent:true,idempotency_key:key,form,altcha:proof})
         });
         const data=await response.json().catch(()=>({}));
         if(!response.ok||!data.saved){throw Error(data.error||'Не удалось сохранить заявку (HTTP '+response.status+'). Попробуйте снова.')}
@@ -244,7 +247,7 @@
           resultStatus('Заявка №'+data.request_id+' сохранена в ServGo, но письмо пока не отправлено. Данные не потеряны — нажмите кнопку ещё раз позднее.','error');
         }
       }catch(e){resultStatus(e.message||'Ошибка сети. Ваш черновик сохранён; повторите отправку.','error')}
-      finally{button.disabled=false;button.textContent='Сохранить и отправить в ServGo'}
+      finally{document.querySelector('altcha-widget')?.reset?.();button.disabled=false;button.textContent='Сохранить и отправить в ServGo'}
     }
     $('submitBtn').addEventListener('click',submitToServgo);
 

@@ -159,8 +159,14 @@ connectForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const formData = new FormData(connectForm);
+    const proof = connectForm.querySelector("input[name=altcha]")?.value;
+    if (!proof) {
+        setConnectStatus("Поставьте галочку «Я не робот» и дождитесь подтверждения.", "error");
+        return;
+    }
     const attribution = readGrowthAttribution();
     const payload = {
+        altcha: proof,
         name: String(formData.get("name") || "").trim(),
         phone: String(formData.get("phone") || "").trim(),
         email: String(formData.get("email") || "").trim(),
@@ -212,6 +218,7 @@ connectForm?.addEventListener("submit", async (event) => {
     } catch (error) {
         setConnectStatus(error.message || "Не удалось отправить заявку", "error");
     } finally {
+        connectForm.querySelector("altcha-widget")?.reset?.();
         submitButton.disabled = false;
     }
 });
