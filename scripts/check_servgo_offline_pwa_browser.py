@@ -154,6 +154,7 @@ def check_admin_voice(p, url):
             dispatch_failure = False
             draft_mode = False
             structured_mode = False
+            catalogue_mode = False
             lose_confirmation = False
             receipt_available = False
             not_accepted = False
@@ -185,6 +186,13 @@ def check_admin_voice(p, url):
                     dispatches.append(("message", body))
                     if dispatch_failure:
                         route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
+                        return
+                    if catalogue_mode:
+                        route.fulfill(json={"messages":[{"id":"catalogue","seq":2,"role":"assistant","intent":"execute","blocks":[
+                            {"type":"table","columns":["Услуга","Длительность","Цена по каталогу"],"rows":[["Массаж","60 мин","1500 ₽"],["Стрижка","30 мин","900 ₽"]]},
+                            {"type":"chips","items":[{"label":"Выбрать: Массаж","capability":"find_booking_options","params":{"service_id":"11","day":"2099-12-01"}},
+                                                     {"label":"Выбрать: Стрижка","capability":"find_booking_options","params":{"service_id":"12","day":"2099-12-01"}}]},
+                            {"type":"chips","items":[{"label":"Завтра","capability":"find_booking_options","params":{"relative_day":"tomorrow"}}]}]}]})
                         return
                     if structured_mode:
                         route.fulfill(json={"messages":[{"id":"mcp-card","seq":2,"role":"assistant","intent":"execute",
@@ -460,6 +468,38 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 4
             assert plus.is_enabled()
             assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
+            # User-reported Android long press and duplicated service choices.
+            catalogue_mode = True
+            voice_text = "Покажи список услуг"
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            before = len(uploads)
+            if width < 500:
+                plus.tap()
+                page.get_by_role("dialog", name="Новая запись").wait_for()
+                page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(1200)
+                hint = page.locator(".sched-cancel-default")
+                assert hint.evaluate("(el) => getComputedStyle(el).userSelect === 'none'")
+                assert hint.evaluate("(el) => !el.dispatchEvent(new Event('selectstart',{bubbles:true,cancelable:true}))")
+                assert hint.evaluate("(el) => !el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))")
+                assert page.get_by_text("Слушаю…", exact=True).is_visible()
+                touch("touchEnd", [])
+            else:
+                hold()
+                page.mouse.up()
+            choices = page.get_by_role("group", name="Выбор услуги")
+            choices.wait_for(timeout=10000)
+            assert len(uploads) == before + 1
+            assert choices.get_by_role("button").count() == 2
+            assert page.get_by_role("button", name="Выбрать: Массаж", exact=True).count() == 0
+            assert page.get_by_role("button", name="Завтра", exact=True).is_visible()
+            choices.get_by_role("button", name="Стрижка", exact=False).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
+            assert dispatches[-1][1]["chip"]["params"] == {"service_id":"12","day":"2099-12-01"}
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
