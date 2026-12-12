@@ -153,6 +153,7 @@ def check_admin_voice(p, url):
             voice_text = 'Запиши на массаж завтра'
             dispatch_failure = False
             draft_mode = False
+            missing_client_mode = False
             structured_mode = False
             catalogue_mode = False
             capability_max_ms = 60000
@@ -200,6 +201,19 @@ def check_admin_voice(p, url):
                             "blocks":[{"type":"confirm","confirmation_id":"c"*32,"revision":0,"title":"Новая запись",
                                 "details":[],"confirm_label":"Записать клиента","state":"pending","paid":False,
                                 "booking_operation":"prepare_booking","booking_preview":preview}]}]})
+                        return
+                    if missing_client_mode:
+                        chip = body.get("chip") or {}
+                        params = {"service_id":"11","resource_id":"22","service_query":"Замена масла",
+                                  "resource_query":"Илья","day":"2099-12-01","time":"09:15", **(chip.get("params") or {})}
+                        if body.get("text") == "Александр":
+                            params["client_name"] = "Александр"
+                        contacts = [{"key":"m:3","name":"Александр","phone_hint":"•••• 0001"}] if params.get("client_name") else []
+                        route.fulfill(json={"messages":[{"id":"partial-"+str(len(dispatches)), "seq":2,
+                            "role":"assistant","intent":"execute","blocks":[{"type":"admin_booking_draft","params":params,
+                            "contacts":contacts,"services":[{"id":11,"name":"Замена масла"}],"resources":[{"id":22,"name":"Илья"}],
+                            "missing":[] if params.get("contact_key") else ["contact_key"],
+                            "availability":"available","suggested_times":[]}]}]})
                         return
                     if draft_mode:
                         chip = body.get("chip") or {}
@@ -287,8 +301,9 @@ def check_admin_voice(p, url):
 
             hold()
             page.mouse.up()
-            page.get_by_text("Распознанная команда", exact=True).wait_for(timeout=10000)
-            page.get_by_text("Распознанная команда", exact=True).click()
+            command = page.get_by_label("Распознанная команда")
+            command.get_by_text("Запиши на массаж завтра", exact=True).wait_for(timeout=10000)
+            command.get_by_role("button", name="Исправить текст", exact=True).click()
             transcript = page.locator("#schedule-voice-text")
             transcript.wait_for(timeout=10000)
             assert transcript.input_value() == "Запиши на массаж завтра"
@@ -355,6 +370,39 @@ def check_admin_voice(p, url):
             assert "…0001" in dispatches[-1][1]["text"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             dispatch_failure = False
+            # Partial booking without customer: the user can see the exact
+            # transcript and complete the same draft by typing or speaking.
+            missing_client_mode = True
+            voice_text = "Запиши на завтрак Илье, на замену масла, на 9:15."
+            hold()
+            page.mouse.up()
+            partial = page.get_by_label("Черновик записи")
+            partial.get_by_text("Кого записать?", exact=True).wait_for(timeout=10000)
+            assert page.get_by_label("Распознанная команда").get_by_text(voice_text, exact=True).is_visible()
+            assert partial.locator("#draft-service").input_value() == "11"
+            assert partial.locator("#draft-resource").input_value() == "22"
+            assert partial.locator("#draft-day").input_value() == "2099-12-01"
+            assert partial.locator("#draft-time").input_value() == "09:15"
+            assert not partial.get_by_label("Имя нового клиента").is_visible()
+            partial.get_by_label("Поиск клиента по имени").fill("Александр")
+            partial.get_by_role("button",name="Найти клиента",exact=True).click()
+            partial.locator("#draft-contact").wait_for()
+            params = dispatches[-1][1]["chip"]["params"]
+            assert params["client_name"] == "Александр" and params["time"] == "09:15" and params["service_id"] == "11" and params["resource_id"] == "22"
+            assert "contact_key" not in params
+            assert partial.get_by_role("button", name="Назвать голосом",exact=True).is_visible()
+            voice_text = "Александр"
+            partial.get_by_role("button",name="Назвать голосом",exact=True).click()
+            page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+            page.wait_for_timeout(600)
+            page.get_by_role("button", name="Завершить", exact=True).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress') && document.querySelector('.sched-command-text')?.textContent === 'Александр'")
+            partial.locator("#draft-contact").wait_for()
+            assert partial.locator("#draft-time").input_value() == "09:15"
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            missing_client_mode = False
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 000 00 01."
             draft_mode = True
             hold()
             page.mouse.up()
