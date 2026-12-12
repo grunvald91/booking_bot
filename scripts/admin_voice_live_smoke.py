@@ -40,6 +40,16 @@ def service_choice(messages, allowed_ids):
     raise RuntimeError("Dispatcher did not return a verified catalogue choice")
 
 
+def classify_candidate_state(status, state, *, explicit=False):
+    if status == 409:
+        if explicit:
+            raise RuntimeError("Explicit smoke company has no unique Growth link")
+        return False
+    if status != 200 or not isinstance(state, dict) or not isinstance(state.get("messages"), list):
+        raise RuntimeError("Candidate dispatcher authorization or state failed")
+    return True
+
+
 def remote_smoke():
     import hashlib
     import io
@@ -149,24 +159,38 @@ def remote_smoke():
         ids = [int(explicit)]
     if not ids:
         raise RuntimeError("No authorized owner company")
-    # Prefer an explicitly configured test business. Otherwise use the first
-    # owner company with a nonempty catalogue, bounded to five read-only checks.
-    business = None
-    catalogue = None
-    for candidate in ids[:5]:
-        code, result = call(api, "/internal/studio/booking-options",
-                            query={"user_id": actor, "business_id": candidate}, headers=internal)
-        if code == 200 and isinstance(result, dict) and result.get("services") and result.get("resources"):
-            if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
-                raise RuntimeError("Unexpected catalogue scope")
-            business, catalogue = candidate, result
-            break
-    if business is None:
-        raise RuntimeError("No eligible catalogue in bounded owner scope")
-    print("voice_catalogue_scope=verified explicit_business=" + str(bool(explicit)).lower(), flush=True)
+    # A BookingBot catalogue does not imply a Growth company link. Probe
+    # state before any model call. HTTP 409 is the explicit link conflict
+    # from Growth; never silently skip authorization or transport errors.
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     session = str(uuid.uuid5(uuid.NAMESPACE_URL, "servgo-admin-voice-smoke-v1:" + today.isoformat()))
     surface = {"session_id": session, "selected_date": today.isoformat()}
+    business = None
+    catalogue = None
+    conflicts = 0
+    eligible = 0
+    for candidate in ids[:5]:
+        code, result = call(api, "/internal/studio/booking-options",
+                            query={"user_id": actor, "business_id": candidate}, headers=internal)
+        if code != 200 or not isinstance(result, dict) or not result.get("services") or not result.get("resources"):
+            if explicit:
+                raise RuntimeError("Explicit smoke company has no eligible catalogue")
+            continue
+        if result.get("business_id") != candidate or result.get("timezone") != "Europe/Moscow":
+            raise RuntimeError("Unexpected catalogue scope")
+        eligible += 1
+        status, state = call(public, "/studio/admin-schedule/service/state", headers=internal,
+                             body={**surface, "user_id": actor, "business_id": candidate})
+        print("voice_candidate_link_http=" + str(status), flush=True)
+        if not classify_candidate_state(status, state, explicit=bool(explicit)):
+            conflicts += 1
+            continue
+        business, catalogue = candidate, result
+        break
+    print("voice_candidate_catalogues=" + str(eligible) + " link_conflicts=" + str(conflicts), flush=True)
+    if business is None:
+        raise RuntimeError("No eligible uniquely linked company in bounded owner scope")
+    print("voice_catalogue_scope=verified explicit_business=" + str(bool(explicit)).lower(), flush=True)
     # A configured existing browser token is optional, never mint a JWT or
     # bypass normal user authentication. Otherwise verify actual Growth service
     # endpoints with the existing server-to-server identity.
@@ -274,7 +298,7 @@ def remote_smoke():
 
 
 def main():
-    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, service_choice, remote_smoke)) + """
+    source = "\n".join(inspect.getsource(fn) for fn in (safe_phrase, service_choice, classify_candidate_state, remote_smoke)) + """
 try:
     remote_smoke()
 except Exception as error:

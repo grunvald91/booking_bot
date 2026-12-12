@@ -52,3 +52,28 @@ jobs:
         env:
           SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
         run: python -m scripts.admin_voice_live_smoke
+
+  report:
+    needs: [contract, live]
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      statuses: write
+    steps:
+      - name: Publish production result on exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.live.result }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULT" in
+            success) state=success ;;
+            failure) state=failure ;;
+            *) state=error ;;
+          esac
+          gh api --method POST "repos/$GH_REPO/statuses/$SHA" \
+            -f state="$state" -f context=production/admin-voice-smoke \
+            -f description="Read-only voice smoke: $RESULT" -f target_url="$RUN_URL" >/dev/null
