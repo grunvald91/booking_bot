@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
 import { readPendingApproval, clearPendingApproval, validPendingReceipt } from './bookingPendingApproval'
@@ -192,7 +192,12 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     }
     const invalidate = () => cancel(true)
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
-    const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden' || phaseRef.current === 'result') return
+      // Do not keep a microphone running when the page is no longer visible.
+      if (capture.current) failCapture('Запись прервана: приложение потеряло активность.')
+      else cancel()
+    }
     const onBlur = () => {
       if (!pointer.current) return
       // Android microphone permission can momentarily move focus to the OS.
@@ -310,6 +315,16 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const ms = reduced ? 80 : down ? Math.max(160, Math.min(500, (drag.travel - drag.offset) / Math.max(.65, velocity))) : 220
     const transition = ms + 'ms cubic-bezier(.32,.72,0,1)'
+    if (!down && (up && !expanded || collapse) && sheet.current) {
+      // Resize the scrollable sheet once at release, retaining its exact
+      // current visual top (FLIP) so the snap does not jump.
+      const visualTop = sheet.current.getBoundingClientRect().top
+      flushSync(() => setExpanded(up))
+      sheet.current.style.transform = 'none'
+      const newTop = sheet.current.getBoundingClientRect().top
+      sheetMotion(visualTop - newTop, drag.travel)
+      void sheet.current.offsetWidth
+    }
     if (sheet.current) sheet.current.style.transition = 'transform ' + transition
     if (overlay.current) overlay.current.style.transition = 'background-color ' + transition
     if (down) {
@@ -322,8 +337,6 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       sheetMotion(0, drag.travel)
       sheetSettle.current = window.setTimeout(() => {
         resetSheet()
-        if (up) setExpanded(true)
-        else if (collapse) setExpanded(false)
       }, ms)
     }
   }
@@ -373,6 +386,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
         return
       }
       current.stream = stream
+      for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
+        if (capture.current === current && current.ended === undefined && !current.controller.signal.aborted)
+          failCapture('Микрофон отключился. Попробуйте ещё раз.')
+      }, { once: true })
       const mimeType = MIME_TYPES.find(type => MediaRecorder.isTypeSupported(type))
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
       current.recorder = recorder
