@@ -154,6 +154,8 @@ def check_admin_voice(p, url):
             dispatch_failure = False
             draft_mode = False
             structured_mode = False
+            catalogue_mode = False
+            capability_max_ms = 60000
             lose_confirmation = False
             receipt_available = False
             not_accepted = False
@@ -176,7 +178,7 @@ def check_admin_voice(p, url):
                 elif path == "admin/bookings" and request.method == "GET":
                     route.fulfill(json=[])
                 elif path == "admin/schedule/voice/capability":
-                    route.fulfill(json={"configured": True, "max_duration_ms": 60000})
+                    route.fulfill(json={"configured": True, "max_duration_ms": capability_max_ms})
                 elif path == "admin/schedule/voice/dictate":
                     uploads.append((request.headers, request.post_data_buffer or b""))
                     route.fulfill(json={"text": voice_text, "empty": False})
@@ -185,6 +187,13 @@ def check_admin_voice(p, url):
                     dispatches.append(("message", body))
                     if dispatch_failure:
                         route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
+                        return
+                    if catalogue_mode:
+                        route.fulfill(json={"messages":[{"id":"catalogue","seq":2,"role":"assistant","intent":"execute","blocks":[
+                            {"type":"table","columns":["Услуга","Длительность","Цена по каталогу"],"rows":[["Массаж","60 мин","1500 ₽"],["Стрижка","30 мин","900 ₽"]]},
+                            {"type":"chips","items":[{"label":"Выбрать: Массаж","capability":"find_booking_options","params":{"service_id":"11","day":"2099-12-01"}},
+                                                     {"label":"Выбрать: Стрижка","capability":"find_booking_options","params":{"service_id":"12","day":"2099-12-01"}}]},
+                            {"type":"chips","items":[{"label":"Завтра","capability":"find_booking_options","params":{"relative_day":"tomorrow"}}]}]}]})
                         return
                     if structured_mode:
                         route.fulfill(json={"messages":[{"id":"mcp-card","seq":2,"role":"assistant","intent":"execute",
@@ -391,6 +400,21 @@ def check_admin_voice(p, url):
             assert draft.locator('#draft-contact').input_value() == 'm:3'
             assert dispatches[-1][1]['session_id'] == previous_session
             assert [kind for kind, _ in dispatches].count("confirm") == 1
+            # The long-lived visibility listener must read the latest epoch,
+            # not the initial zero from when the schedule was mounted.
+            before_interrupt = len(uploads)
+            draft.get_by_role('button', name='Уточнить голосом', exact=True).click()
+            page.get_by_text('Слушаю…', exact=True).wait_for(timeout=10000)
+            page.evaluate("""() => {
+              Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'});
+              document.dispatchEvent(new Event('visibilitychange'));
+              delete document.visibilityState;
+            }""")
+            page.get_by_text('Запись прервана: приложение потеряло активность.', exact=True).wait_for(timeout=10000)
+            assert draft.locator('#draft-time').input_value() == '12:30'
+            assert draft.locator('#draft-contact').input_value() == 'm:3'
+            assert dispatches[-1][1]['session_id'] == previous_session
+            assert len(uploads) == before_interrupt
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             structured_mode = True
             draft_mode = False
@@ -460,6 +484,128 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 4
             assert plus.is_enabled()
             assert page.evaluate("localStorage.getItem('servgo.booking.pending.v1:1:1')") is None
+            # User-reported Android long press and duplicated service choices.
+            catalogue_mode = True
+            voice_text = "Покажи список услуг"
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            before = len(uploads)
+            if width < 500:
+                plus.tap()
+                page.get_by_role("dialog", name="Новая запись").wait_for()
+                page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": x, "y": y, "id": 1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(1200)
+                hint = page.locator(".sched-cancel-default")
+                assert hint.evaluate("(el) => getComputedStyle(el).userSelect === 'none'")
+                assert hint.evaluate("(el) => !el.dispatchEvent(new Event('selectstart',{bubbles:true,cancelable:true}))")
+                assert hint.evaluate("(el) => !el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))")
+                assert page.get_by_text("Слушаю…", exact=True).is_visible()
+                touch("touchEnd", [])
+            else:
+                hold()
+                page.mouse.up()
+            choices = page.get_by_role("group", name="Выбор услуги")
+            choices.wait_for(timeout=10000)
+            assert len(uploads) == before + 1
+            assert choices.get_by_role("button").count() == 2
+            assert page.get_by_role("button", name="Выбрать: Массаж", exact=True).count() == 0
+            assert page.get_by_role("button", name="Завтра", exact=True).is_visible()
+            choices.get_by_role("button", name="Стрижка", exact=False).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
+            assert dispatches[-1][1]["chip"]["params"] == {"service_id":"12","day":"2099-12-01"}
+            if width < 500:
+                handle = page.get_by_role("button", name="Развернуть карточку", exact=True)
+                panel = page.get_by_role("dialog", name="Голосовой ввод")
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy - 80, "id": 1}])
+                assert abs(panel.evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m42") + 80) < 3
+                touch("touchEnd", [])
+                page.get_by_role("button", name="Свернуть карточку", exact=True).wait_for()
+                page.wait_for_timeout(350)
+                assert panel.evaluate("(el) => el.getBoundingClientRect().height >= innerHeight * .85")
+                assert choices.get_by_role("button").count() == 2
+                page.get_by_role("button", name="Свернуть карточку", exact=True).click()
+                handle.wait_for()
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy + 40, "id": 1}])
+                assert abs(panel.evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m42") - 40) < 3
+                assert panel.locator("..").evaluate("(el) => Number(getComputedStyle(el).backgroundColor.split(',').pop().replace(')','')) < .74")
+                touch("touchCancel", [])
+                page.wait_for_timeout(250)
+                assert handle.is_visible()
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy + panel.bounding_box()["height"] * .6, "id": 1}])
+                touch("touchEnd", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                print("PWA_ADMIN_VOICE_SHEET_DRAG_OK", flush=True)
+            else:
+                page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            # Hold past a short advertised duration: the timer ends capture,
+            # releasing the still-held pointer must not abort the result or
+            # open the manual booking form.
+            capability_max_ms = 1200
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            before_timeout = len(uploads)
+            if width < 500:
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x":x,"y":y,"id":1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+            else:
+                hold()
+            page.get_by_role("group", name="Выбор услуги").wait_for(timeout=15000)
+            if width < 500:
+                touch("touchEnd", [])
+            else:
+                page.mouse.up()
+            assert len(uploads) == before_timeout + 1
+            assert page.get_by_role("group", name="Выбор услуги").is_visible()
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            # Simulate the OS returning a real fake-device stream only after
+            # the user has let go. It must be released, not recorded/uploaded.
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            page.evaluate("""() => {
+              const media = navigator.mediaDevices;
+              const original = media.getUserMedia.bind(media);
+              media.getUserMedia = (...args) => new Promise(resolve => {
+                window.__resolveLateVoice = async () => {
+                  const stream = await original(...args);
+                  window.__lateVoiceStream = stream;
+                  media.getUserMedia = original;
+                  resolve(stream);
+                };
+              });
+            }""")
+            before_permission = len(uploads)
+            box = plus.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            if width < 500:
+                touch("touchStart", [{"x":x,"y":y,"id":1}])
+            else:
+                page.mouse.move(x, y)
+                page.mouse.down()
+            page.locator(".sched-voice-heading [role=status]").filter(has_text="Подключаю микрофон…").wait_for(timeout=10000)
+            page.wait_for_function("() => typeof window.__resolveLateVoice === 'function'")
+            if width < 500:
+                touch("touchEnd", [])
+            else:
+                page.mouse.up()
+            page.get_by_text("Микрофон ещё не был готов. Разрешите доступ и повторите запись.", exact=True).wait_for()
+            page.evaluate("() => window.__resolveLateVoice()")
+            page.wait_for_function("() => window.__lateVoiceStream?.getTracks().every(t => t.readyState === 'ended')")
+            assert len(uploads) == before_permission
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            print("PWA_ADMIN_VOICE_CAPTURE_LIFECYCLE_OK", flush=True)
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
@@ -467,7 +613,7 @@ def check_admin_voice(p, url):
         browser.close()
 
 
-def main():
+def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -476,6 +622,9 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}"
     try:
         with sync_playwright() as p:
+            if voice_only:
+                check_admin_voice(p, url)
+                return
             browser = p.chromium.launch()
             context = browser.new_context(viewport={"width": 390, "height": 844})
             page = context.new_page()
@@ -692,4 +841,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--voice-only", action="store_true")
+    main(voice_only=parser.parse_args().voice_only)

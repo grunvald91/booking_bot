@@ -9,6 +9,37 @@ import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type Schedu
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
 
+// The server emits catalogue rows and their exact, ordered choice actions.
+// Never infer an ID from a name, and keep the original chips on any mismatch.
+function catalogueChoices(block: ScheduleDispatchBlock | undefined, next: ScheduleDispatchBlock | undefined): ScheduleDispatchChip[] | null {
+  if (block?.type !== 'table' || next?.type !== 'chips' ||
+      block.columns.length !== 3 ||
+      block.columns[0] !== 'Услуга' || block.columns[1] !== 'Длительность' ||
+      block.columns[2] !== 'Цена по каталогу' ||
+      !block.rows.length || block.rows.length !== next.items.length) return null
+  const ids = new Set<string>()
+  const labels = new Set<string>()
+  const capability = next.items[0].capability
+  const replacement = next.items[0].params?.booking_id
+  const valid = block.rows.every((row, i) => {
+    const chip = next.items[i]
+    const prefix = chip.capability === 'find_booking_options' ? 'Выбрать: ' :
+      chip.capability === 'change_booking_service' ? 'Заменить на: ' : null
+    const id = chip.params?.service_id
+    if (!prefix || chip.capability !== capability || row.length !== 3 || !row[0] ||
+        typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || ids.has(id) ||
+        labels.has(chip.label) ||
+        (capability === 'change_booking_service' &&
+          (typeof replacement !== 'string' || !/^[1-9]\d*$/.test(replacement) ||
+           chip.params.booking_id !== replacement)) ||
+        chip.label !== Array.from(prefix + row[0]).slice(0, 80).join('')) return false
+    ids.add(id)
+    labels.add(chip.label)
+    return true
+  })
+  return valid ? next.items : null
+}
+
 // Keep the full contact number in the private booking form, not in model history.
 function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
   return text.replace(/(?<!\d)(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9}(?!\d)/g, phone => {
@@ -337,6 +368,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
           privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
       }
+      if (block.type === 'chips' && catalogueChoices(blocks[index - 1], block)) return null
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">
         {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || draftDirty}
           onClick={() => sendChip(chip)}>{chip.label}</button>)}
@@ -345,10 +377,20 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         {block.options.map(option => <button key={option} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain}
           onClick={() => sendText(option)}>{option}</button>)}
       </div>
-      if (block.type === 'table') return <div key={index} className="sched-dispatch-table" tabIndex={0} role="region" aria-label="Варианты записи"><table>
+      if (block.type === 'table') {
+        const choices = catalogueChoices(block, blocks[index + 1])
+        if (choices) return <div key={index} className="sched-catalogue" role="group" aria-label="Выбор услуги">
+          {block.rows.map((row, i) => <button key={choices[i].params.service_id} type="button" className="sched-catalogue-row"
+            disabled={busy || uncertain || draftDirty} onClick={() => sendChip(choices[i])}>
+            <span className="sched-catalogue-name">{row[0]}<small>{row[1]}</small></span>
+            <span className="sched-catalogue-price">{row[2]}</span><ChevronRight size={16} aria-hidden="true"/>
+          </button>)}
+        </div>
+        return <div key={index} className="sched-dispatch-table" tabIndex={0} role="region" aria-label="Варианты записи"><table>
         <thead><tr>{block.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead>
         <tbody>{block.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
       </table></div>
+      }
       if (block.type === 'new_booking_contact') return <p key={index}>Новый клиент. Заполните карточку записи.</p>
       return null
     })}

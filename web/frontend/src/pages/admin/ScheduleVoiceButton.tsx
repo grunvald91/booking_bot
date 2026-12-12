@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowLeft, Mic, Plus, Square, X } from 'lucide-react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { api } from '../../api/client'
 import { ScheduleDispatchCard } from './ScheduleDispatchCard'
 import { readPendingApproval, clearPendingApproval, validPendingReceipt } from './bookingPendingApproval'
@@ -103,12 +103,20 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const [text, setText] = useState('')
   const [voiceError, setVoiceError] = useState('')
   const [epoch, setEpoch] = useState(0)
+  // Browser event listeners live longer than any one render. Read the current
+  // conversation revision, not the epoch captured when they were installed.
+  const epochRef = useRef(0)
   const [elapsed, setElapsed] = useState(0)
   const [held, setHeld] = useState(false)
   const capture = useRef<Capture | null>(null)
   const pointer = useRef<{ id: number; x: number; y: number; timer: number; lastX: number; lastTime: number; velocity: number; activated: boolean } | null>(null)
   const fab = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLElement>(null)
+  const overlay = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const sheetDrag = useRef<{ id: number; y: number; lastY: number; lastAt: number; velocity: number; offset: number; travel: number; start: number } | null>(null)
+  const sheetSettle = useRef<number | undefined>(undefined)
+  const sheetClick = useRef(false)
   const glowRoot = useRef<HTMLDivElement>(null)
   const glowLabel = useRef<HTMLDivElement>(null)
   const glowCanvas = useRef<HTMLCanvasElement>(null)
@@ -132,6 +140,27 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const supported = typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
   const configured = online && supported && capability?.configured === true
 
+  // Suppress Android's native long-press selection before it can cancel the
+  // pointer stream. Touch short taps are handled explicitly in pointerUp.
+  useEffect(() => {
+    const node = fab.current
+    if (!node || !configured) return
+    const preventNativeTouch = (event: TouchEvent) => {
+      if (event.touches.length === 1 && (pointer.current || phaseRef.current === 'idle')) event.preventDefault()
+    }
+    const preventNativeMenu = (event: Event) => {
+      if (pointer.current || phaseRef.current === 'permission' || phaseRef.current === 'recording') event.preventDefault()
+    }
+    node.addEventListener('touchstart', preventNativeTouch, { passive: false })
+    document.addEventListener('contextmenu', preventNativeMenu, true)
+    document.addEventListener('selectstart', preventNativeMenu, true)
+    return () => {
+      node.removeEventListener('touchstart', preventNativeTouch)
+      document.removeEventListener('contextmenu', preventNativeMenu, true)
+      document.removeEventListener('selectstart', preventNativeMenu, true)
+    }
+  }, [configured])
+
   function clearPointer() {
     if (pointer.current) window.clearTimeout(pointer.current.timer)
     pointer.current = null
@@ -145,12 +174,17 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     if (locked.current && !force) return
     if (force) { locked.current = false; setConfirmLocked(false) }
     clearPointer()
-    if (capture.current) discard(capture.current)
+    resetSheet()
+    setExpanded(false)
+    const current = capture.current
     capture.current = null
+    if (current) discard(current)
     setHeld(false)
+    phaseRef.current = 'idle'
     setPhase('idle')
     setText('')
     setVoiceError('')
+    epochRef.current = 0
     setEpoch(0)
     setElapsed(0)
     glow.current?.hide()
@@ -164,8 +198,21 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     }
     const invalidate = () => cancel(true)
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
-    const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
-    const onBlur = () => { if (pointer.current) { suppressClick.current = true; cancel() } }
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') return
+      // Preserve the review/error and an existing conversation on returning
+      // to the app; only abandon an active capture or an unactivated hold.
+      if (capture.current) failCapture('Запись прервана: приложение потеряло активность.')
+      else if (pointer.current) cancel()
+    }
+    const onBlur = () => {
+      if (!pointer.current) return
+      // Android microphone permission can momentarily move focus to the OS.
+      if (phaseRef.current === 'permission' && document.visibilityState !== 'hidden') return
+      suppressClick.current = true
+      if (pointer.current.activated) failCapture('Запись прервана. Нажмите и удерживайте «+» или повторите голосом.')
+      else cancel()
+    }
     const onAdditionalPointer = (event: globalThis.PointerEvent) => {
       if (pointer.current && event.pointerId !== pointer.current.id) { event.preventDefault(); suppressClick.current = true; cancel() }
     }
@@ -178,8 +225,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     return () => {
       controller.abort()
       clearPointer()
-      if (capture.current) discard(capture.current)
+      const current = capture.current
       capture.current = null
+      if (current) discard(current)
+      resetSheet()
       window.removeEventListener('pointerdown', onAdditionalPointer)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKey)
@@ -208,35 +257,146 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     return () => { document.removeEventListener('keydown', trap); if (previous?.isConnected) previous.focus({ preventScroll: true }); else fab.current?.focus({ preventScroll: true }) }
   }, [active, held])
 
-  function finish() {
-    const current = capture.current
-    if (!current) return
-    if (!current.recorder || current.recorder.state !== 'recording') {
-      cancel()
+  // This sheet is also the persistent host for the bespoke held microphone
+  // overlay and dispatcher. Restrict its independent drag to the handle.
+  // Track via direct transforms; never rerender on pointermove.
+  function resetSheet() {
+    window.clearTimeout(sheetSettle.current)
+    sheetSettle.current = undefined
+    sheetDrag.current = null
+    if (sheet.current) {
+      sheet.current.style.removeProperty('transition')
+      sheet.current.style.removeProperty('transform')
+    }
+    overlay.current?.style.removeProperty('background-color')
+    overlay.current?.style.removeProperty('transition')
+  }
+
+  function sheetMotion(offset: number, travel: number) {
+    if (sheet.current) sheet.current.style.transform = 'translateY(' + offset + 'px)'
+    if (overlay.current) overlay.current.style.backgroundColor = 'rgba(5,9,16,' + (.74 * (1 - Math.min(1, Math.max(0, offset) / travel))) + ')'
+  }
+
+  function sheetDown(event: PointerEvent<HTMLButtonElement>) {
+    if (locked.current || !event.isPrimary || event.button !== 0 || !sheet.current ||
+        !window.matchMedia('(max-width: 819px)').matches) return
+    window.clearTimeout(sheetSettle.current)
+    sheetSettle.current = undefined
+    const node = sheet.current
+    const transform = getComputedStyle(node).transform
+    const offset = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42
+    node.style.transition = 'none'
+    if (overlay.current) overlay.current.style.transition = 'none'
+    const travel = Math.max(1, node.getBoundingClientRect().height)
+    sheetMotion(offset, travel)
+    try { event.currentTarget.setPointerCapture(event.pointerId) } catch { resetSheet(); return }
+    sheetClick.current = false
+    sheetDrag.current = { id: event.pointerId, y: event.clientY, lastY: event.clientY, lastAt: performance.now(), velocity: 0, offset, travel, start: offset }
+  }
+
+  function sheetMove(event: PointerEvent<HTMLButtonElement>) {
+    const drag = sheetDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    const now = performance.now()
+    const delta = event.clientY - drag.y
+    if (Math.abs(delta) > 5) sheetClick.current = true
+    if (now > drag.lastAt) drag.velocity = (event.clientY - drag.lastY) / (now - drag.lastAt)
+    drag.lastY = event.clientY
+    drag.lastAt = now
+    const raw = drag.start + delta
+    const upper = expanded ? 0 : -Math.max(0, (overlay.current?.clientHeight ?? window.innerHeight) * .9 - drag.travel)
+    drag.offset = raw < upper ? upper + (raw - upper) * .2 : raw > drag.travel ? drag.travel + (raw - drag.travel) * .2 : raw
+    sheetMotion(drag.offset, drag.travel)
+  }
+
+  function sheetEnd(event: PointerEvent<HTMLButtonElement>, interrupted = false) {
+    const drag = sheetDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    sheetDrag.current = null
+    if (locked.current || interrupted) {
+      sheetClick.current = true
+      resetSheet()
       return
     }
+    const distance = event.clientY - drag.y
+    const velocity = performance.now() - drag.lastAt < 100 ? drag.velocity : 0
+    const moved = sheetClick.current
+    const down = moved && (drag.offset > drag.travel * .45 || (distance > 16 && velocity > .5))
+    const up = moved && (distance < -40 || (distance < -12 && velocity < -.5))
+    const collapse = expanded && moved && !down && distance > 40
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const ms = reduced ? 80 : down ? Math.max(160, Math.min(500, (drag.travel - drag.offset) / Math.max(.65, velocity))) : 220
+    const transition = ms + 'ms cubic-bezier(.32,.72,0,1)'
+    if (!down && (up && !expanded || collapse) && sheet.current) {
+      // Resize the scrollable sheet once at release, retaining its exact
+      // current visual top (FLIP) so the snap does not jump.
+      const visualTop = sheet.current.getBoundingClientRect().top
+      flushSync(() => setExpanded(up))
+      sheet.current.style.transform = 'none'
+      const newTop = sheet.current.getBoundingClientRect().top
+      sheetMotion(visualTop - newTop, drag.travel)
+      void sheet.current.offsetWidth
+    }
+    if (sheet.current) sheet.current.style.transition = 'transform ' + transition
+    if (overlay.current) overlay.current.style.transition = 'background-color ' + transition
+    if (down) {
+      sheetMotion(drag.travel + 16, drag.travel)
+      sheetSettle.current = window.setTimeout(() => {
+        if (locked.current) { resetSheet(); return }
+        cancel()
+      }, ms)
+    } else {
+      sheetMotion(0, drag.travel)
+      sheetSettle.current = window.setTimeout(() => {
+        resetSheet()
+      }, ms)
+    }
+  }
+
+  function finish() {
+    const current = capture.current
+    // Release and the duration timer can arrive in either order. Once stop
+    // has started, later pointer or timer callbacks must not abort the upload.
+    if (!current || current.ended !== undefined) return
+    if (!current.recorder || current.recorder.state !== 'recording') {
+      failCapture('Микрофон ещё не был готов. Разрешите доступ и повторите запись.')
+      return
+    }
+    if (pointer.current) suppressClick.current = true
+    clearPointer()
     window.clearTimeout(current.stopTimer)
+    current.ended = performance.now()
     setHeld(false)
     glow.current?.recognize()
+    phaseRef.current = 'processing'
     setPhase('processing')
-    current.ended = performance.now()
-    current.recorder.stop()
-    releaseAudio(current)
+    try {
+      current.recorder.stop()
+      releaseAudio(current)
+    } catch {
+      failCapture('Не удалось завершить запись. Попробуйте ещё раз.')
+    }
   }
 
   function failCapture(message: string) {
-    if (capture.current) discard(capture.current)
+    const current = capture.current
     capture.current = null
+    if (current) discard(current)
     clearPointer()
     setHeld(false)
     glow.current?.hide()
     setVoiceError(message)
     // Keep the existing dispatcher component, session and private fields.
-    setPhase(epoch > 0 ? 'result' : 'error')
+    const next = epochRef.current > 0 ? 'result' : 'error'
+    phaseRef.current = next
+    setPhase(next)
   }
 
   async function start(hold: boolean) {
     if (!configured || capture.current || locked.current || readPendingApproval(businessId)) return
+    // A follow-up started while the sheet was settling owns the surface.
+    // Cancel a pending dismissal so it cannot destroy the new recording.
+    resetSheet()
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
     setVoiceError('')
@@ -244,6 +404,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     setElapsed(0)
     glow.current?.connecting()
     if (pointer.current) glow.current?.setKnobX(pointer.current.lastX)
+    phaseRef.current = 'permission'
     setPhase('permission')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -252,6 +413,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
         return
       }
       current.stream = stream
+      for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
+        if (capture.current === current && current.ended === undefined && !current.controller.signal.aborted)
+          failCapture('Микрофон отключился. Попробуйте ещё раз.')
+      }, { once: true })
       const mimeType = MIME_TYPES.find(type => MediaRecorder.isTypeSupported(type))
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
       current.recorder = recorder
@@ -287,7 +452,9 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           } else {
             glow.current?.hide()
             setText(result.text)
-            setEpoch(value => value + 1)
+            epochRef.current += 1
+            setEpoch(epochRef.current)
+            phaseRef.current = 'result'
             setPhase('result')
           }
         } catch {
@@ -300,6 +467,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       recorder.start(250)
       current.started = performance.now()
       glow.current?.start(stream)
+      phaseRef.current = 'recording'
       setPhase('recording')
       const maxMs = Math.min(60_000, capability?.max_duration_ms ?? 60_000)
       current.stopTimer = window.setTimeout(finish, maxMs)
@@ -326,7 +494,8 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     suppressClick.current = false
     if (!configured) return
     const { pointerId, clientX, clientY } = event
-    event.currentTarget.setPointerCapture(pointerId)
+    if (event.pointerType === 'touch') event.preventDefault()
+    try { event.currentTarget.setPointerCapture(pointerId) } catch { return }
     glow.current?.arm()
     glow.current?.setKnobX(clientX)
     const progress = holdProgress.current
@@ -379,12 +548,19 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     clearPointer()
     if (shouldCancel) { suppressClick.current = true; cancel(); return }
     if (current.activated) finish()
-    else glow.current?.hide()
+    else {
+      glow.current?.hide()
+      if (event.pointerType === 'touch') {
+        suppressClick.current = true
+        if (!capture.current && !readPendingApproval(businessId)) onManual()
+      }
+    }
   }
   function pointerCancel(event: PointerEvent<HTMLButtonElement>) {
     if (pointer.current?.id !== event.pointerId) return
     suppressClick.current = true
-    cancel()
+    if (pointer.current.activated) failCapture('Запись прервана системой. Попробуйте ещё раз.')
+    else cancel()
   }
   const time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
 
@@ -411,9 +587,22 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
-    <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '') + (transient ? ' is-transient' : '')}>
+    <div ref={overlay} hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '') + (transient ? ' is-transient' : '')}>
       <div ref={glowRoot} className="sched-glow vg" aria-hidden="true"><div className="vg__glow" /><div ref={glowLabel} className="vg__label" /><canvas ref={glowCanvas} className="vg__bars" /><div ref={glowKnob} className="vg__knob" /></div>
-      <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
+      <section ref={sheet} className={'sched-voice-sheet' + (expanded && !transient ? ' is-expanded' : '')} role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
+        {!transient && <button type="button" className="sched-voice-handle" aria-label={expanded ? 'Свернуть карточку' : 'Развернуть карточку'}
+          aria-expanded={expanded} disabled={confirmLocked} onPointerDown={sheetDown} onPointerMove={sheetMove}
+          onPointerUp={event => sheetEnd(event)} onPointerCancel={event => sheetEnd(event, true)}
+          onLostPointerCapture={event => sheetEnd(event, true)}
+          onClick={event => {
+            if (locked.current) return
+            if (sheetClick.current && event.detail !== 0) { sheetClick.current = false; return }
+            sheetClick.current = false
+            resetSheet()
+            setExpanded(value => !value)
+          }}>
+          <span aria-hidden="true" />
+        </button>}
         <div className="sched-voice-heading">
           <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Голосовая запись' : 'Голосовой ввод'}</strong>
           {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
