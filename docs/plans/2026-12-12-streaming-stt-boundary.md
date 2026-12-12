@@ -1,0 +1,7 @@
+# Speech recognition boundary — interim batch STT
+
+Current flow: microphone -> current batch recognizer -> final text -> existing authenticated dispatcher -> Booking MCP -> trusted UI confirmation. The interim STT model is not a dispatcher model. Changing STT must not change authorization, action semantics, or confirmation.
+
+Future streaming recognition (e.g. Google or on-device/client SDK): partial hypotheses are display-only; send only finalized text as a single existing dispatcher message with the same session and stable client key. Never send interim partial words as executable instructions. Provider credentials remain server-side or use a scoped short-lived credential if supported by that provider. No long-lived API key in the browser. No new server STT deployment or commitment to a specific streaming provider in this stage. Existing batch dictation remains a fallback until the streaming path is verified. Do not feed real recordings into production booking operations during STT comparisons.
+
+The Vosk reference is an independent machine hypothesis, not a human transcription. Report disagreement, not WER or claimed accuracy. A silent sample must be rejected by the current WAV precheck. No real transcript logged in the public repository.
