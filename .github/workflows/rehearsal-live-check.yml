@@ -1,0 +1,106 @@
+name: Rehearsal public readiness diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rehearsal-live-check.yml'
+permissions:
+  contents: read
+jobs:
+  public-read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify published landing and identify existing rental company
+        run: |
+          python - <<'PY'
+          import json, re, time, urllib.request, unicodedata
+          from urllib.error import HTTPError, URLError
+          def fetch(url, limit=4000000):
+              req=urllib.request.Request(url,headers={'User-Agent':'ServGo-readiness-check/1.0','Accept':'application/json,text/html'})
+              with urllib.request.urlopen(req,timeout=12) as res:
+                  if res.status != 200: raise ValueError('unexpected status')
+                  data=res.read(limit+1)
+                  if len(data)>limit: raise ValueError('response exceeds limit')
+                  if '/api/' in url:
+                      print('api_status='+str(res.status)+'; content_type='+res.headers.get_content_type()+'; bytes='+str(len(data)))
+                  return data.decode('utf-8')
+          landing_ok=False
+          for i in range(3):
+              try:
+                  html=fetch('https://promo.servgo.ru/rehearsal')
+                  landing_ok=all(x in html for x in ('Больше репетиций. Меньше переписки.', 'data-rehearsal-calc', 'name="consent"'))
+                  if landing_ok: break
+              except Exception as exc:
+                  print('Landing attempt:',type(exc).__name__)
+              if i<2: time.sleep(10)
+          print('published_landing_verified='+str(landing_ok))
+          def normalize(s):
+              return re.sub(r'[^а-яёa-z0-9]+',' ',unicodedata.normalize('NFKC',str(s)).casefold()).strip()
+          def is_target_company(detail):
+              name=normalize(detail.get('name') or '')
+              return (
+                  type(detail.get('id')) is int
+                  and detail['id']==5
+                  and detail.get('business_type')=='venue_rental'
+                  and re.fullmatch(r'(?:(?:репетиционная (?:база|студия)|студия) )?город ?[аa](?: пример)?',name) is not None
+              )
+          # Regression cases based on the actual production response.
+          base={'id':5,'business_type':'venue_rental'}
+          for name in ('ГородА (ПРИМЕР)','Город А','ГородA (пример)','Студия Город А','Репетиционная база «Город А»'):
+              assert is_target_company({**base,'name':name}), 'expected name variant'
+          for name in ('Город Б','Город Аренда','Не Город А','Город А другой'):
+              assert not is_target_company({**base,'name':name}), 'unrelated name accepted'
+          for patch in ({'id':6},{'id':'5'},{'business_type':'salon'}):
+              assert not is_target_company({**base,'name':'ГородА (ПРИМЕР)',**patch}), 'wrong identity accepted'
+          print('identity_regression_cases_passed=12')
+          bid=5
+          print('qr_business_id='+str(bid))
+          booking_ok=False
+          try:
+              html=fetch('https://servgo.ru/book/5')
+              booking_ok=bool(html.strip())
+              print('booking_page_has_body='+str(booking_ok))
+          except HTTPError as exc:
+              print('Booking page HTTP status:',exc.code)
+          except Exception as exc:
+              print('Booking page lookup:',type(exc).__name__)
+          company_ok=False
+          try:
+              raw=fetch('https://servgo.ru/api/businesses/'+str(bid))
+              try:
+                  detail=json.loads(raw)
+              except json.JSONDecodeError:
+                  print('api_response_not_json; html_like='+str(raw.lstrip().startswith('<')))
+                  raise ValueError('invalid JSON') from None
+              if not isinstance(detail,dict):
+                  print('api_root_type='+type(detail).__name__)
+                  raise ValueError('invalid root type')
+              print('api_known_fields='+json.dumps([k for k in ('id','name','business_type','business','services','employees','detail') if k in detail]))
+              if isinstance(detail.get('business'),dict):
+                  detail={**detail,**detail['business']}
+              print('returned_business_id='+json.dumps(detail.get('id')))
+              print('returned_public_name='+json.dumps(str(detail.get('name') or '')[:200],ensure_ascii=False))
+              print('returned_business_type='+json.dumps(str(detail.get('business_type') or '')[:80]))
+              if not is_target_company(detail):
+                  raise ValueError('business identity or type mismatch')
+              rooms=detail.get('employees',[])
+              services=detail.get('services',[])
+              def safe(value, limit=1200):
+                  return ('' if value is None else str(value))[:limit]
+              def show(label, value):
+                  print(label+'='+json.dumps(value,ensure_ascii=False))
+              show('public_company', {k:safe(detail.get(k)) for k in ('id','name','description','business_type','address','working_hours_start','working_hours_end','directions','booking_flow_order','cancellation_policy_text')})
+              show('public_company_photos_present',bool(detail.get('photos') or detail.get('photo_url')))
+              show('public_rooms',[{**{k:safe(x.get(k)) for k in ('id','name','description','specialization','capacity','area_sqm','min_booking_minutes','solo_price_per_hour')},'photos_present':bool(x.get('photos') or x.get('photo_url') or x.get('primary_photo')),'time_pricing':[{k:y.get(k) for k in ('time_from','time_to','price_per_hour','day_type')} for y in (x.get('time_pricing') or [])]} for x in rooms[:50]])
+              show('public_services',[{k:x.get(k) for k in ('id','name','description','price','duration_minutes','is_active','is_additional','is_hourly_price')} for x in services[:100]])
+              company_ok=is_target_company(detail) and bool(rooms) and bool(services)
+              print('rental_type_value='+json.dumps(detail.get('business_type'),ensure_ascii=False))
+          except HTTPError as exc:
+              print('Company detail HTTP status:',exc.code)
+          except ValueError as exc:
+              print('Company detail validation:',str(exc) if str(exc) in {'invalid JSON','invalid root type','business identity or type mismatch','unexpected status','response exceeds limit'} else type(exc).__name__)
+          except Exception as exc:
+              print('Company detail lookup:',type(exc).__name__)
+          print('company_readiness_verified='+str(company_ok))
+          if not (landing_ok and booking_ok and company_ok): raise SystemExit(1)
+          PY
