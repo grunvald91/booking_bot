@@ -594,7 +594,7 @@ def check_admin_voice(p, url):
             else:
                 page.mouse.move(x, y)
                 page.mouse.down()
-            page.get_by_text("Подключаю микрофон…", exact=True).wait_for(timeout=10000)
+            page.locator(".sched-voice-heading [role=status]").filter(has_text="Подключаю микрофон…").wait_for(timeout=10000)
             page.wait_for_function("() => typeof window.__resolveLateVoice === 'function'")
             if width < 500:
                 touch("touchEnd", [])
