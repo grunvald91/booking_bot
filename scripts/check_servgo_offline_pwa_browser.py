@@ -155,6 +155,7 @@ def check_admin_voice(p, url):
             draft_mode = False
             structured_mode = False
             catalogue_mode = False
+            capability_max_ms = 60000
             lose_confirmation = False
             receipt_available = False
             not_accepted = False
@@ -177,7 +178,7 @@ def check_admin_voice(p, url):
                 elif path == "admin/bookings" and request.method == "GET":
                     route.fulfill(json=[])
                 elif path == "admin/schedule/voice/capability":
-                    route.fulfill(json={"configured": True, "max_duration_ms": 60000})
+                    route.fulfill(json={"configured": True, "max_duration_ms": capability_max_ms})
                 elif path == "admin/schedule/voice/dictate":
                     uploads.append((request.headers, request.post_data_buffer or b""))
                     route.fulfill(json={"text": voice_text, "empty": False})
@@ -399,6 +400,21 @@ def check_admin_voice(p, url):
             assert draft.locator('#draft-contact').input_value() == 'm:3'
             assert dispatches[-1][1]['session_id'] == previous_session
             assert [kind for kind, _ in dispatches].count("confirm") == 1
+            # The long-lived visibility listener must read the latest epoch,
+            # not the initial zero from when the schedule was mounted.
+            before_interrupt = len(uploads)
+            draft.get_by_role('button', name='Уточнить голосом', exact=True).click()
+            page.get_by_text('Слушаю…', exact=True).wait_for(timeout=10000)
+            page.evaluate("""() => {
+              Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'});
+              document.dispatchEvent(new Event('visibilitychange'));
+              delete document.visibilityState;
+            }""")
+            page.get_by_text('Запись прервана: приложение потеряло активность.', exact=True).wait_for(timeout=10000)
+            assert draft.locator('#draft-time').input_value() == '12:30'
+            assert draft.locator('#draft-contact').input_value() == 'm:3'
+            assert dispatches[-1][1]['session_id'] == previous_session
+            assert len(uploads) == before_interrupt
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             structured_mode = True
             draft_mode = False
@@ -531,6 +547,31 @@ def check_admin_voice(p, url):
                 touch("touchEnd", [])
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
                 print("PWA_ADMIN_VOICE_SHEET_DRAG_OK", flush=True)
+            else:
+                page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            # Hold past a short advertised duration: the timer ends capture,
+            # releasing the still-held pointer must not abort the result or
+            # open the manual booking form.
+            capability_max_ms = 1200
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
+            before_timeout = len(uploads)
+            if width < 500:
+                box = plus.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x":x,"y":y,"id":1}])
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+            else:
+                hold()
+            page.get_by_role("group", name="Выбор услуги").wait_for(timeout=15000)
+            if width < 500:
+                touch("touchEnd", [])
+            else:
+                page.mouse.up()
+            assert len(uploads) == before_timeout + 1
+            assert page.get_by_role("group", name="Выбор услуги").is_visible()
+            assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            print("PWA_ADMIN_VOICE_CAPTURE_LIFECYCLE_OK", flush=True)
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
