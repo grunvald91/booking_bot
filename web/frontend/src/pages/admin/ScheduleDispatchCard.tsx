@@ -75,7 +75,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
   function searchClient() {
     if (busy || clientQuery.trim().length < 2) return
-    const next = { ...cleaned(), client_name: clientQuery.trim() }
+    const next: Record<string, string> = { ...cleaned(), client_name: clientQuery.trim() }
     delete next.contact_key
     delete next.phone_hint
     apply(next)
@@ -86,7 +86,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
       <div className="sched-dispatch-field">
         {block.contacts.length > 0 ? <BookingSdkPicker id="draft-contact" label="Клиент" value={values.contact_key ?? ''} disabled={busy}
           choices={block.contacts.map(contact => ({ value: contact.key, label: [contact.name, contact.phone_hint].filter(Boolean).join(' ') }))}
-          onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
+          onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next: Record<string, string> = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
       </div>
       {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
