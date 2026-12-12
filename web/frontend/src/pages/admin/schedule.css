@@ -540,3 +540,20 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
   .sched-voice-handle:disabled { opacity: .4; cursor: default; }
   .sched-voice-handle:focus-visible { outline: 2px solid var(--s-accent); outline-offset: -2px; border-radius: 6px; }
 }
+
+
+/* Compact command bubble and semantic client completion. */
+.sched-command { margin: 4px 0 12px; padding: 8px 12px; background: var(--s-surface-2); border: 1px solid var(--s-grid); border-radius: 14px; }
+.sched-command-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--s-muted); font-size:12px; }
+.sched-command-head > span { display:flex; align-items:center; gap:6px; }
+.sched-command-head > button { width:44px; height:44px; flex:none; margin:-5px -5px -5px 0; }
+.sched-command .sched-command-text { color:var(--s-text); font-size:14px; line-height:1.45; margin:4px 0 2px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.sched-command .sched-voice-transcript { font-size:16px; margin:6px 0 0; min-height:56px; width:100%; }
+.sched-draft-status { color:var(--s-muted); font-size:12px; font-weight:500; }
+.sched-client-request { display:grid; gap:8px; margin:12px 0 8px; padding:12px; background:var(--s-surface-2); border:1px solid var(--s-grid); border-radius:12px; }
+.sched-client-request > strong { font-size:16px; }
+.sched-client-search { display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:6px; align-items:center; }
+.sched-client-search > input { min-width:0; width:100%; min-height:44px; font-size:16px; }
+.sched-client-search > button { min-width:44px; min-height:44px; padding:0; display:grid; place-items:center; }
+.sched-client-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.sched-client-actions > button { min-height:44px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; flex:1 1 auto; }
