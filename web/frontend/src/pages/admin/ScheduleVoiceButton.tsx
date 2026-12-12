@@ -109,6 +109,11 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const pointer = useRef<{ id: number; x: number; y: number; timer: number; lastX: number; lastTime: number; velocity: number; activated: boolean } | null>(null)
   const fab = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLElement>(null)
+  const overlay = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const sheetDrag = useRef<{ id: number; y: number; lastY: number; lastAt: number; velocity: number; offset: number; travel: number; start: number } | null>(null)
+  const sheetSettle = useRef<number | undefined>(undefined)
+  const sheetClick = useRef(false)
   const glowRoot = useRef<HTMLDivElement>(null)
   const glowLabel = useRef<HTMLDivElement>(null)
   const glowCanvas = useRef<HTMLCanvasElement>(null)
@@ -166,6 +171,8 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     if (locked.current && !force) return
     if (force) { locked.current = false; setConfirmLocked(false) }
     clearPointer()
+    resetSheet()
+    setExpanded(false)
     if (capture.current) discard(capture.current)
     capture.current = null
     setHeld(false)
@@ -208,6 +215,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       clearPointer()
       if (capture.current) discard(capture.current)
       capture.current = null
+      window.clearTimeout(sheetSettle.current)
       window.removeEventListener('pointerdown', onAdditionalPointer)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKey)
@@ -235,6 +243,90 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     document.addEventListener('keydown', trap)
     return () => { document.removeEventListener('keydown', trap); if (previous?.isConnected) previous.focus({ preventScroll: true }); else fab.current?.focus({ preventScroll: true }) }
   }, [active, held])
+
+  // This sheet is also the persistent host for the bespoke held microphone
+  // overlay and dispatcher. Restrict its independent drag to the handle.
+  // Track via direct transforms; never rerender on pointermove.
+  function resetSheet() {
+    window.clearTimeout(sheetSettle.current)
+    sheetSettle.current = undefined
+    sheetDrag.current = null
+    if (sheet.current) {
+      sheet.current.style.removeProperty('transition')
+      sheet.current.style.removeProperty('transform')
+    }
+    overlay.current?.style.removeProperty('background-color')
+    overlay.current?.style.removeProperty('transition')
+  }
+
+  function sheetMotion(offset: number, travel: number) {
+    if (sheet.current) sheet.current.style.transform = 'translateY(' + offset + 'px)'
+    if (overlay.current) overlay.current.style.backgroundColor = 'rgba(5,9,16,' + (.74 * (1 - Math.min(1, Math.max(0, offset) / travel))) + ')'
+  }
+
+  function sheetDown(event: PointerEvent<HTMLButtonElement>) {
+    if (locked.current || !event.isPrimary || event.button !== 0 || !sheet.current ||
+        !window.matchMedia('(max-width: 819px)').matches) return
+    window.clearTimeout(sheetSettle.current)
+    sheetSettle.current = undefined
+    const node = sheet.current
+    const transform = getComputedStyle(node).transform
+    const offset = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42
+    node.style.transition = 'none'
+    if (overlay.current) overlay.current.style.transition = 'none'
+    const travel = Math.max(1, node.getBoundingClientRect().height)
+    sheetMotion(offset, travel)
+    try { event.currentTarget.setPointerCapture(event.pointerId) } catch { resetSheet(); return }
+    sheetClick.current = false
+    sheetDrag.current = { id: event.pointerId, y: event.clientY, lastY: event.clientY, lastAt: performance.now(), velocity: 0, offset, travel, start: offset }
+  }
+
+  function sheetMove(event: PointerEvent<HTMLButtonElement>) {
+    const drag = sheetDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    const now = performance.now()
+    const delta = event.clientY - drag.y
+    if (Math.abs(delta) > 5) sheetClick.current = true
+    if (now > drag.lastAt) drag.velocity = (event.clientY - drag.lastY) / (now - drag.lastAt)
+    drag.lastY = event.clientY
+    drag.lastAt = now
+    const raw = drag.start + delta
+    const upper = expanded ? 0 : -Math.max(0, window.innerHeight * .25)
+    drag.offset = raw < upper ? upper + (raw - upper) * .2 : raw > drag.travel ? drag.travel + (raw - drag.travel) * .2 : raw
+    sheetMotion(drag.offset, drag.travel)
+  }
+
+  function sheetEnd(event: PointerEvent<HTMLButtonElement>, interrupted = false) {
+    const drag = sheetDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    sheetDrag.current = null
+    if (locked.current || interrupted) { resetSheet(); return }
+    const distance = event.clientY - drag.y
+    const velocity = performance.now() - drag.lastAt < 100 ? drag.velocity : 0
+    const moved = sheetClick.current
+    const down = moved && (drag.offset > drag.travel * .45 || (distance > 16 && velocity > .5))
+    const up = moved && (distance < -40 || (distance < -12 && velocity < -.5))
+    const collapse = expanded && moved && !down && distance > 40
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const ms = reduced ? 80 : down ? Math.max(160, Math.min(500, (drag.travel - drag.offset) / Math.max(.65, velocity))) : 220
+    const transition = ms + 'ms cubic-bezier(.32,.72,0,1)'
+    if (sheet.current) sheet.current.style.transition = 'transform ' + transition
+    if (overlay.current) overlay.current.style.transition = 'background-color ' + transition
+    if (down) {
+      sheetMotion(drag.travel + 16, drag.travel)
+      sheetSettle.current = window.setTimeout(() => {
+        if (locked.current) { resetSheet(); return }
+        cancel()
+      }, ms)
+    } else {
+      sheetMotion(0, drag.travel)
+      sheetSettle.current = window.setTimeout(() => {
+        resetSheet()
+        if (up) setExpanded(true)
+        else if (collapse) setExpanded(false)
+      }, ms)
+    }
+  }
 
   function finish() {
     const current = capture.current
@@ -449,9 +541,16 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       {held ? <Mic size={28} aria-hidden="true" /> : <Plus size={28} aria-hidden="true" />}
       <span ref={holdProgress} className="sched-hold-progress" aria-hidden="true" />
     </button>
-    <div hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '') + (transient ? ' is-transient' : '')}>
+    <div ref={overlay} hidden={!active} aria-hidden={!active || undefined} className={'sched-voice-overlay' + (held ? ' is-held' : '') + (transient ? ' is-transient' : '')}>
       <div ref={glowRoot} className="sched-glow vg" aria-hidden="true"><div className="vg__glow" /><div ref={glowLabel} className="vg__label" /><canvas ref={glowCanvas} className="vg__bars" /><div ref={glowKnob} className="vg__knob" /></div>
-      <section ref={sheet} className="sched-voice-sheet" role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
+      <section ref={sheet} className={'sched-voice-sheet' + (expanded && !transient ? ' is-expanded' : '')} role={held ? "region" : "dialog"} aria-modal={held ? undefined : true} aria-busy={confirmLocked} tabIndex={-1} aria-label="Голосовой ввод">
+        {!transient && <button type="button" className="sched-voice-handle" aria-label={expanded ? 'Свернуть карточку' : 'Развернуть карточку'}
+          aria-expanded={expanded} disabled={confirmLocked} onPointerDown={sheetDown} onPointerMove={sheetMove}
+          onPointerUp={event => sheetEnd(event)} onPointerCancel={event => sheetEnd(event, true)}
+          onLostPointerCapture={event => sheetEnd(event, true)}
+          onClick={() => { if (sheetClick.current) { sheetClick.current = false; return }; resetSheet(); setExpanded(value => !value) }}>
+          <span aria-hidden="true" />
+        </button>}
         <div className="sched-voice-heading">
           <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Голосовая запись' : 'Голосовой ввод'}</strong>
           {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
