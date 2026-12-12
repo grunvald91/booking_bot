@@ -132,6 +132,27 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const supported = typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
   const configured = online && supported && capability?.configured === true
 
+  // Suppress Android's native long-press selection before it can cancel the
+  // pointer stream. Touch short taps are handled explicitly in pointerUp.
+  useEffect(() => {
+    const node = fab.current
+    if (!node || !configured) return
+    const preventNativeTouch = (event: TouchEvent) => {
+      if (event.touches.length === 1 && (pointer.current || phaseRef.current === 'idle')) event.preventDefault()
+    }
+    const preventNativeMenu = (event: Event) => {
+      if (pointer.current || phaseRef.current === 'permission' || phaseRef.current === 'recording') event.preventDefault()
+    }
+    node.addEventListener('touchstart', preventNativeTouch, { passive: false })
+    document.addEventListener('contextmenu', preventNativeMenu, true)
+    document.addEventListener('selectstart', preventNativeMenu, true)
+    return () => {
+      node.removeEventListener('touchstart', preventNativeTouch)
+      document.removeEventListener('contextmenu', preventNativeMenu, true)
+      document.removeEventListener('selectstart', preventNativeMenu, true)
+    }
+  }, [configured])
+
   function clearPointer() {
     if (pointer.current) window.clearTimeout(pointer.current.timer)
     pointer.current = null
@@ -165,7 +186,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     const invalidate = () => cancel(true)
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
     const onVisibility = () => { if (document.visibilityState === 'hidden' && phaseRef.current !== 'result') cancel() }
-    const onBlur = () => { if (pointer.current) { suppressClick.current = true; cancel() } }
+    const onBlur = () => {
+      if (!pointer.current) return
+      // Android microphone permission can momentarily move focus to the OS.
+      if (phaseRef.current === 'permission' && document.visibilityState !== 'hidden') return
+      suppressClick.current = true
+      if (pointer.current.activated) failCapture('Запись прервана. Нажмите и удерживайте «+» или повторите голосом.')
+      else cancel()
+    }
     const onAdditionalPointer = (event: globalThis.PointerEvent) => {
       if (pointer.current && event.pointerId !== pointer.current.id) { event.preventDefault(); suppressClick.current = true; cancel() }
     }
@@ -212,7 +240,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     const current = capture.current
     if (!current) return
     if (!current.recorder || current.recorder.state !== 'recording') {
-      cancel()
+      failCapture('Микрофон ещё не был готов. Разрешите доступ и повторите запись.')
       return
     }
     window.clearTimeout(current.stopTimer)
@@ -244,6 +272,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     setElapsed(0)
     glow.current?.connecting()
     if (pointer.current) glow.current?.setKnobX(pointer.current.lastX)
+    phaseRef.current = 'permission'
     setPhase('permission')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -300,6 +329,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       recorder.start(250)
       current.started = performance.now()
       glow.current?.start(stream)
+      phaseRef.current = 'recording'
       setPhase('recording')
       const maxMs = Math.min(60_000, capability?.max_duration_ms ?? 60_000)
       current.stopTimer = window.setTimeout(finish, maxMs)
@@ -326,7 +356,8 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     suppressClick.current = false
     if (!configured) return
     const { pointerId, clientX, clientY } = event
-    event.currentTarget.setPointerCapture(pointerId)
+    if (event.pointerType === 'touch') event.preventDefault()
+    try { event.currentTarget.setPointerCapture(pointerId) } catch { return }
     glow.current?.arm()
     glow.current?.setKnobX(clientX)
     const progress = holdProgress.current
@@ -379,12 +410,19 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     clearPointer()
     if (shouldCancel) { suppressClick.current = true; cancel(); return }
     if (current.activated) finish()
-    else glow.current?.hide()
+    else {
+      glow.current?.hide()
+      if (event.pointerType === 'touch') {
+        suppressClick.current = true
+        if (!capture.current && !readPendingApproval(businessId)) onManual()
+      }
+    }
   }
   function pointerCancel(event: PointerEvent<HTMLButtonElement>) {
     if (pointer.current?.id !== event.pointerId) return
     suppressClick.current = true
-    cancel()
+    if (pointer.current.activated) failCapture('Запись прервана системой. Попробуйте ещё раз.')
+    else cancel()
   }
   const time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
 
