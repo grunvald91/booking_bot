@@ -211,6 +211,8 @@
     const PENDING_FORM_KEY='servgo-onboarding-pending-form';
     const LAST_KEY='servgo-onboarding-last-submitted';
     const resultStatus=(message,kind='info')=>{const el=$('submitStatus');el.hidden=false;el.dataset.kind=kind;el.textContent=message};
+    let intakeProof="";
+    document.querySelector("altcha-widget")?.addEventListener("statechange",({detail})=>{intakeProof=detail?.state==="verified"?detail.payload||"":""});
     async function submitToServgo(){
       const form=collect(),payload=JSON.stringify(form),fields=form.fields;
       const business=fields['Название бизнеса'],person=fields['Ответственный за запуск'];
@@ -227,7 +229,7 @@
       }
       let key=localStorage.getItem(PENDING_ID_KEY);
       if(!key){if(!crypto?.randomUUID){resultStatus('Для отправки нужна защищённая HTTPS-страница. Откройте анкету на promo.servgo.ru.','error');return}key=crypto.randomUUID();localStorage.setItem(PENDING_ID_KEY,key)}
-      const proof=document.querySelector('input[name=altcha]')?.value;
+      const proof=intakeProof;
       if(!proof){resultStatus('Поставьте галочку «Я не робот» и дождитесь подтверждения.','error');return}
       const button=$('submitBtn');button.disabled=true;button.textContent='Сохраняем заявку…';
       resultStatus('Сохраняем сведения в ServGo и отправляем уведомление…');
@@ -247,7 +249,7 @@
           resultStatus('Заявка №'+data.request_id+' сохранена в ServGo, но письмо пока не отправлено. Данные не потеряны — нажмите кнопку ещё раз позднее.','error');
         }
       }catch(e){resultStatus(e.message||'Ошибка сети. Ваш черновик сохранён; повторите отправку.','error')}
-      finally{document.querySelector('altcha-widget')?.reset?.();button.disabled=false;button.textContent='Сохранить и отправить в ServGo'}
+      finally{intakeProof="";document.querySelector('altcha-widget')?.reset?.();button.disabled=false;button.textContent='Сохранить и отправить в ServGo'}
     }
     $('submitBtn').addEventListener('click',submitToServgo);
 

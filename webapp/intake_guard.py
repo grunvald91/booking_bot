@@ -89,7 +89,7 @@ class IntakeGuard:
             return fail("Сервис проверки занят. Повторите через минуту.", 429)
         self.issued.append(now)
         salt = secrets.token_hex(18)
-        number = secrets.randbelow(MAX_NUMBER) + 1
+        number = secrets.randbelow(MAX_NUMBER)
         challenge = hashlib.sha256(f"{salt}{number}".encode()).hexdigest()
         signature = hmac.new(self.key, challenge.encode(), hashlib.sha256).hexdigest()
         self.pending[salt] = (now + TTL, scope, number, challenge, signature)
