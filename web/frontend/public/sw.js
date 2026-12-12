@@ -1,6 +1,6 @@
 /*
  * ServGo PWA service worker — shared-origin migration foundation.
- * Asset refresh 2026-12-02: settings and dismissible landing-page PWA notices.
+ * Asset refresh 2026-12-02: explicit Studio settings links and manual GET refresh.
  *
  * Keep authenticated network responses out of CacheStorage. Only the static,
  * user-independent Vite /index.html app shell is precached for offline launch.
