@@ -20,6 +20,7 @@ BASE = {
 }
 ADDED = ("webapp/intake_guard.py", "webapp/static/js/altcha-intake-1.5.1.js", "webapp/static/js/altcha-license.txt")
 LIVE_FILES = tuple(BASE) + ADDED
+PROMO_SERVICE = 'servgo-promo-web.service'
 EXPECTED_WIDGET_SHA = "1ca3462e1dbf0dd59349815ad884fb2a265c632369475eb7322072fb141660ee"
 LOCAL = Path(__file__).resolve().parents[1]
 
@@ -46,7 +47,7 @@ def check_live(client, new):
         d = json.loads(run(client, f"curl --fail --silent --max-time 10 --resolve promo.servgo.ru:443:127.0.0.1 {q(url)}"))
         if d.get("algorithm") != "SHA-256" or not all(d.get(k) for k in ("salt", "challenge", "signature", "maxnumber")):
             raise RuntimeError("HTTPS challenge response did not match")
-    for path in ("/", "/static/onboarding.html", "/static/js/landing.js", "/static/js/altcha-intake-1.5.1.js"):
+    for path in ("/", "/hall-rental", "/static/onboarding.html", "/static/js/landing.js", "/static/js/altcha-intake-1.5.1.js"):
         url = "https://promo.servgo.ru" + path
         opts = f"curl --fail --silent --max-time 10 --resolve promo.servgo.ru:443:127.0.0.1 {q(url)}"
         if path.endswith("1.5.1.js"):
@@ -121,6 +122,9 @@ def main():
         location = run(client, f"pid=$(systemctl show -p MainPID --value {q(WEB_SERVICE)}); test \"$pid\" -gt 1; readlink -f /proc/$pid/cwd")
         if location != ROOT:
             raise RuntimeError("Production checkout is not the expected target")
+        promo_cwd = run(client, f"systemctl is-active --quiet {q(PROMO_SERVICE)} && systemctl show -p WorkingDirectory --value {q(PROMO_SERVICE)}")
+        if promo_cwd != ROOT:
+            raise RuntimeError("Promo checkout is not the expected target")
         current = {p: fetch(sftp, p) for p in LIVE_FILES}
         drift = []
         for p,(body,mode) in current.items():
@@ -146,9 +150,16 @@ def main():
             touched.append(p)
         if touched:
             run(client, f"cd {q(ROOT)} && ./venv/bin/python -m py_compile webapp/intake_guard.py webapp/server.py webapp/onboarding_requests.py")
-            run(client, "systemctl restart " + q(WEB_SERVICE), timeout=70)
+            run(client, "systemctl restart " + q(WEB_SERVICE) + " " + q(PROMO_SERVICE), timeout=100)
         wait_web_ready(client)
-        check_live(client, new)
+        for attempt in range(10):
+            try:
+                check_live(client, new)
+                break
+            except (ValueError, RuntimeError):
+                if attempt == 9:
+                    raise
+                time.sleep(2)
         live_mail(client)
         print("release=verified")
     except Exception:
@@ -158,7 +169,7 @@ def main():
                     run(client, "cp -p " + q(backups[p]) + " " + q(target(p)))
                 else:
                     sftp.remove(target(p))
-            run(client, "systemctl restart " + q(WEB_SERVICE), timeout=70)
+            run(client, "systemctl restart " + q(WEB_SERVICE) + " " + q(PROMO_SERVICE), timeout=100)
             wait_web_ready(client)
             print("rollback=verified")
         raise
