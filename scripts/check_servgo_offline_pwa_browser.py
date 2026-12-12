@@ -500,6 +500,37 @@ def check_admin_voice(p, url):
             choices.get_by_role("button", name="Стрижка", exact=False).click()
             page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress')")
             assert dispatches[-1][1]["chip"]["params"] == {"service_id":"12","day":"2099-12-01"}
+            if width < 500:
+                handle = page.get_by_role("button", name="Развернуть карточку", exact=True)
+                panel = page.get_by_role("dialog", name="Голосовой ввод")
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy - 80, "id": 1}])
+                assert abs(panel.evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m42") + 80) < 3
+                touch("touchEnd", [])
+                page.get_by_role("button", name="Свернуть карточку", exact=True).wait_for()
+                page.wait_for_timeout(350)
+                assert panel.evaluate("(el) => el.getBoundingClientRect().height >= innerHeight * .85")
+                assert choices.get_by_role("button").count() == 2
+                page.get_by_role("button", name="Свернуть карточку", exact=True).click()
+                handle.wait_for()
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy + 40, "id": 1}])
+                assert abs(panel.evaluate("(el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).m42") - 40) < 3
+                assert panel.locator("..").evaluate("(el) => Number(getComputedStyle(el).backgroundColor.split(',').pop().replace(')','')) < .74")
+                touch("touchCancel", [])
+                page.wait_for_timeout(250)
+                assert handle.is_visible()
+                box = handle.bounding_box()
+                hx, hy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                touch("touchStart", [{"x": hx, "y": hy, "id": 1}])
+                touch("touchMove", [{"x": hx, "y": hy + panel.bounding_box()["height"] * .6, "id": 1}])
+                touch("touchEnd", [])
+                page.locator(".sched-voice-overlay").wait_for(state="hidden")
+                print("PWA_ADMIN_VOICE_SHEET_DRAG_OK", flush=True)
             assert not errors, errors
             context.close()
             print(f"PWA_ADMIN_VOICE_GESTURE_OK {width}x{height}", flush=True)
@@ -507,7 +538,7 @@ def check_admin_voice(p, url):
         browser.close()
 
 
-def main():
+def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -516,6 +547,9 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}"
     try:
         with sync_playwright() as p:
+            if voice_only:
+                check_admin_voice(p, url)
+                return
             browser = p.chromium.launch()
             context = browser.new_context(viewport={"width": 390, "height": 844})
             page = context.new_page()
@@ -732,4 +766,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--voice-only", action="store_true")
+    main(voice_only=parser.parse_args().voice_only)
