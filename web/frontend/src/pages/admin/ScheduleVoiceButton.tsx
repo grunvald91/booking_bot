@@ -103,6 +103,9 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
   const [text, setText] = useState('')
   const [voiceError, setVoiceError] = useState('')
   const [epoch, setEpoch] = useState(0)
+  // Browser event listeners live longer than any one render. Read the current
+  // conversation revision, not the epoch captured when they were installed.
+  const epochRef = useRef(0)
   const [elapsed, setElapsed] = useState(0)
   const [held, setHeld] = useState(false)
   const capture = useRef<Capture | null>(null)
@@ -173,12 +176,15 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     clearPointer()
     resetSheet()
     setExpanded(false)
-    if (capture.current) discard(capture.current)
+    const current = capture.current
     capture.current = null
+    if (current) discard(current)
     setHeld(false)
+    phaseRef.current = 'idle'
     setPhase('idle')
     setText('')
     setVoiceError('')
+    epochRef.current = 0
     setEpoch(0)
     setElapsed(0)
     glow.current?.hide()
@@ -193,10 +199,11 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     const invalidate = () => cancel(true)
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel() }
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden' || phaseRef.current === 'result') return
-      // Do not keep a microphone running when the page is no longer visible.
+      if (document.visibilityState !== 'hidden') return
+      // Preserve the review/error and an existing conversation on returning
+      // to the app; only abandon an active capture or an unactivated hold.
       if (capture.current) failCapture('Запись прервана: приложение потеряло активность.')
-      else cancel()
+      else if (pointer.current) cancel()
     }
     const onBlur = () => {
       if (!pointer.current) return
@@ -218,9 +225,10 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     return () => {
       controller.abort()
       clearPointer()
-      if (capture.current) discard(capture.current)
+      const current = capture.current
       capture.current = null
-      window.clearTimeout(sheetSettle.current)
+      if (current) discard(current)
+      resetSheet()
       window.removeEventListener('pointerdown', onAdditionalPointer)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKey)
@@ -296,7 +304,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     drag.lastY = event.clientY
     drag.lastAt = now
     const raw = drag.start + delta
-    const upper = expanded ? 0 : -Math.max(0, window.innerHeight * .25)
+    const upper = expanded ? 0 : -Math.max(0, (overlay.current?.clientHeight ?? window.innerHeight) * .9 - drag.travel)
     drag.offset = raw < upper ? upper + (raw - upper) * .2 : raw > drag.travel ? drag.travel + (raw - drag.travel) * .2 : raw
     sheetMotion(drag.offset, drag.travel)
   }
@@ -305,7 +313,11 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     const drag = sheetDrag.current
     if (!drag || drag.id !== event.pointerId) return
     sheetDrag.current = null
-    if (locked.current || interrupted) { resetSheet(); return }
+    if (locked.current || interrupted) {
+      sheetClick.current = true
+      resetSheet()
+      return
+    }
     const distance = event.clientY - drag.y
     const velocity = performance.now() - drag.lastAt < 100 ? drag.velocity : 0
     const moved = sheetClick.current
@@ -343,33 +355,48 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
 
   function finish() {
     const current = capture.current
-    if (!current) return
+    // Release and the duration timer can arrive in either order. Once stop
+    // has started, later pointer or timer callbacks must not abort the upload.
+    if (!current || current.ended !== undefined) return
     if (!current.recorder || current.recorder.state !== 'recording') {
       failCapture('Микрофон ещё не был готов. Разрешите доступ и повторите запись.')
       return
     }
+    if (pointer.current) suppressClick.current = true
+    clearPointer()
     window.clearTimeout(current.stopTimer)
+    current.ended = performance.now()
     setHeld(false)
     glow.current?.recognize()
+    phaseRef.current = 'processing'
     setPhase('processing')
-    current.ended = performance.now()
-    current.recorder.stop()
-    releaseAudio(current)
+    try {
+      current.recorder.stop()
+      releaseAudio(current)
+    } catch {
+      failCapture('Не удалось завершить запись. Попробуйте ещё раз.')
+    }
   }
 
   function failCapture(message: string) {
-    if (capture.current) discard(capture.current)
+    const current = capture.current
     capture.current = null
+    if (current) discard(current)
     clearPointer()
     setHeld(false)
     glow.current?.hide()
     setVoiceError(message)
     // Keep the existing dispatcher component, session and private fields.
-    setPhase(epoch > 0 ? 'result' : 'error')
+    const next = epochRef.current > 0 ? 'result' : 'error'
+    phaseRef.current = next
+    setPhase(next)
   }
 
   async function start(hold: boolean) {
     if (!configured || capture.current || locked.current || readPendingApproval(businessId)) return
+    // A follow-up started while the sheet was settling owns the surface.
+    // Cancel a pending dismissal so it cannot destroy the new recording.
+    resetSheet()
     const current: Capture = { controller: new AbortController(), started: 0, chunks: [], bytes: 0 }
     capture.current = current
     setVoiceError('')
@@ -425,7 +452,9 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           } else {
             glow.current?.hide()
             setText(result.text)
-            setEpoch(value => value + 1)
+            epochRef.current += 1
+            setEpoch(epochRef.current)
+            phaseRef.current = 'result'
             setPhase('result')
           }
         } catch {
@@ -565,7 +594,13 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           aria-expanded={expanded} disabled={confirmLocked} onPointerDown={sheetDown} onPointerMove={sheetMove}
           onPointerUp={event => sheetEnd(event)} onPointerCancel={event => sheetEnd(event, true)}
           onLostPointerCapture={event => sheetEnd(event, true)}
-          onClick={() => { if (sheetClick.current) { sheetClick.current = false; return }; resetSheet(); setExpanded(value => !value) }}>
+          onClick={event => {
+            if (locked.current) return
+            if (sheetClick.current && event.detail !== 0) { sheetClick.current = false; return }
+            sheetClick.current = false
+            resetSheet()
+            setExpanded(value => !value)
+          }}>
           <span aria-hidden="true" />
         </button>}
         <div className="sched-voice-heading">
