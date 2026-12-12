@@ -83,6 +83,10 @@ window.addEventListener("resize", applyDesktopLinks);
 
 const connectModal = document.querySelector("[data-connect-modal]");
 const connectForm = document.querySelector("[data-connect-form]");
+let connectProof = "";
+connectForm?.querySelector("altcha-widget")?.addEventListener("statechange", ({detail}) => {
+    connectProof = detail?.state === "verified" ? detail.payload || "" : "";
+});
 const connectStatus = document.querySelector("[data-connect-form-status]");
 const openConnectButtons = document.querySelectorAll("[data-open-connect-form]");
 const closeConnectButtons = document.querySelectorAll("[data-close-connect-form]");
@@ -159,8 +163,14 @@ connectForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const formData = new FormData(connectForm);
+    const proof = connectProof;
+    if (!proof) {
+        setConnectStatus("Поставьте галочку «Я не робот» и дождитесь подтверждения.", "error");
+        return;
+    }
     const attribution = readGrowthAttribution();
     const payload = {
+        altcha: proof,
         name: String(formData.get("name") || "").trim(),
         phone: String(formData.get("phone") || "").trim(),
         email: String(formData.get("email") || "").trim(),
@@ -212,6 +222,8 @@ connectForm?.addEventListener("submit", async (event) => {
     } catch (error) {
         setConnectStatus(error.message || "Не удалось отправить заявку", "error");
     } finally {
+        connectProof = "";
+        connectForm.querySelector("altcha-widget")?.reset?.();
         submitButton.disabled = false;
     }
 });

@@ -37,6 +37,15 @@
       "serviceType":"Цифровая платформа развития сервисного бизнеса"
     }
     </script>
+<style id="intake-modal-controls">
+    form.connect-form .connect-consent > span { display:flex; align-items:flex-start; gap:.6rem; }
+    form.connect-form .connect-consent > span > input[type="checkbox"] {
+        appearance:auto; flex:0 0 18px; width:18px; height:18px; min-height:0;
+        margin:.15rem 0 0; padding:0; accent-color:#2563eb;
+    }
+    form.connect-form .form-actions { display:flex; gap:.65rem; flex-wrap:wrap; justify-content:flex-end; }
+    form.connect-form .form-actions > button { flex:0 1 auto; width:auto; min-width:0; max-width:100%; white-space:normal; }
+</style>
 </head>
 <body id="top" data-niche="{{ niche.slug }}">
 <header class="topbar">
@@ -268,13 +277,16 @@
             <label class="field connect-consent"><span><input type="checkbox" name="consent" value="yes" required>
                     Согласен(на) на обработку указанных контактных данных для ответа на заявку ServGo.
                     Отправка формы не означает подписку на рекламные сообщения.</span></label>
+                <altcha-widget name="altcha" challengeurl="/api/landing/connect-request?intake=challenge&amp;scope=lead" workers="1" expire="600000" hidelogo hidefooter strings='{"label":"Я не робот","verified":"Проверка пройдена","verifying":"Проверяем…","error":"Не удалось выполнить проверку","expired":"Проверка истекла","waitAlert":"Подождите завершения проверки"}'></altcha-widget>
+                <small>Если проверка не открывается, напишите на <a href="mailto:grunvaldlab@gmail.com">grunvaldlab@gmail.com</a>.</small>
             <p class="form-hint">Укажите имя и телефон или email.</p>
             <div class="form-status" data-connect-form-status role="status" aria-live="polite"></div>
             <div class="form-actions"><button class="btn btn-soft" type="button" data-close-connect-form>Отмена</button><button class="btn" type="submit">Отправить</button></div>
         </form>
     </div>
 </div>
-<script src="/static/js/landing.js?v=9"></script>
+<script type="module" src="/static/js/altcha-intake-1.5.1.js"></script>
+<script src="/static/js/landing.js?v=20261212"></script>
 {% if niche.slug == 'rehearsal' %}<script src="/static/js/rehearsal-calc.js?v=1" defer></script>{% endif %}
 </body>
 </html>

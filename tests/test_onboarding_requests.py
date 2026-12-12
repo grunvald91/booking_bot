@@ -1,5 +1,6 @@
 """Focused regression coverage for ServGo business-intake persistence and privacy."""
 import ast
+import base64
 import json
 import unittest
 from uuid import uuid4
@@ -22,6 +23,10 @@ _email_body = _module._email_body
 _recent = _module._recent
 register_onboarding_routes = _module.register_onboarding_routes
 validate_application = _module.validate_application
+
+
+def server_guard_path():
+    return Path(__file__).resolve().parents[1] / "webapp" / "intake_guard.py"
 
 
 def example_form():
@@ -104,6 +109,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             return {"id": 42} if request.headers.get("X-Test-Admin") == "yes" else None
 
         app = web.Application()
+        guard_spec = importlib.util.spec_from_file_location(
+            "landing_guard_under_test", server_guard_path()
+        )
+        guard_module = importlib.util.module_from_spec(guard_spec)
+        guard_spec.loader.exec_module(guard_module)
+        self.guard = guard_module.IntakeGuard()
+        app["intake_guard"] = self.guard
+        app.router.add_get("/intake-fixture/challenge", self.guard.challenge)
         register_onboarding_routes(
             app, engine=self.engine, get_user=user, admin_ids=[42], send_email=mail_sender
         )
@@ -190,9 +203,13 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_original_promo_contact_submission_still_works(self):
         # Normal landing leads without the onboarding query parameter must
         # continue down the existing SMTP/Telegram funnel unchanged.
+        challenge = await self.client.get("/intake-fixture/challenge?scope=lead")
+        data = await challenge.json()
+        data["number"] = self.guard.pending[data["salt"]][2]
+        proof = base64.b64encode(json.dumps(data).encode()).decode()
         response = await self.client.post(
             "/api/landing/connect-request",
-            json={"name": "Пробная заявка", "phone": "+79990000000"},
+            json={"name": "Пробная заявка", "phone": "+79991234567", "altcha": proof},
         )
         self.assertEqual(response.status, 200)
         reply = await response.json()

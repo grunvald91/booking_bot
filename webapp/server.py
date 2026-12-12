@@ -79,8 +79,9 @@ from database.crud import (
 
 logger = logging.getLogger(__name__)
 
-LANDING_REQUEST_RECIPIENT = "artur_grunvald@mail.ru"
-LANDING_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+from webapp.intake_guard import DEFAULT_RECIPIENT, IntakeGuard, email_contact, phone_contact
+
+LANDING_REQUEST_RECIPIENT = DEFAULT_RECIPIENT
 
 
 def _clean_landing_field(value, limit: int) -> str:
@@ -114,6 +115,14 @@ def landing_request_tag(payload: dict) -> str:
 
 def validate_landing_request_payload(data: dict) -> dict:
     """Validate and normalize a public landing-page connection request."""
+    if not isinstance(data, dict) or any(
+        v is not None and not isinstance(v, str)
+        for k, v in data.items() if k != "consent"
+    ):
+        raise ValueError("Проверьте поля заявки")
+    for field, limit in (("phone", 40), ("email", 160)):
+        if len((data.get(field) or "").strip()) > limit:
+            raise ValueError("Проверьте телефон или email")
     name = _clean_landing_field(data.get("name"), 120)
     phone = _clean_landing_field(data.get("phone"), 80)
     email = _clean_landing_field(data.get("email"), 160)
@@ -122,10 +131,11 @@ def validate_landing_request_payload(data: dict) -> dict:
 
     if not name:
         raise ValueError("Укажите имя")
-    if not phone and not email:
-        raise ValueError("Укажите телефон или email")
-    if email and not LANDING_EMAIL_RE.match(email):
-        raise ValueError("Проверьте email")
+    if not phone_contact(phone) and not email_contact(email):
+        raise ValueError("Укажите корректный телефон или email")
+    # Keep one usable contact even if another optional field is mistyped.
+    phone = phone if phone_contact(phone) else ""
+    email = email if email_contact(email) else ""
     # Commercial SEO applications require explicit contact-data consent.
     # The legacy general landing flow stays backwards compatible.
     seo_source = data.get("utm_source") == "servgo_blog"
@@ -157,7 +167,7 @@ def validate_landing_request_payload(data: dict) -> dict:
         "landing_path": _clean_landing_field(data.get("landing_path"), 500),
         "niche": _landing_niche_label(data.get("niche")),
         "intent": "free_seat" if data.get("intent") == "free_seat" else "",
-        "recipient": os.getenv("LANDING_REQUEST_EMAIL", LANDING_REQUEST_RECIPIENT),
+        "recipient": os.getenv("LANDING_REQUEST_EMAIL") or LANDING_REQUEST_RECIPIENT,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
     }
 
@@ -354,12 +364,17 @@ async def api_landing_connect_request(request: web.Request) -> web.Response:
     if request.query.get("seo") == "report":
         return await request.app["seo_report_handler"](request)
     try:
-        payload = validate_landing_request_payload(await request.json())
+        data = await request.json()
+        payload = validate_landing_request_payload(data)
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except Exception:
         return web.json_response({"error": "Некорректные данные заявки"}, status=400)
 
+    denied = request.app["intake_guard"].verify(request, data.get("altcha"), "lead",
+                                                payload["phone"] or payload["email"])
+    if denied is not None:
+        return denied
     is_seo_lead = payload.get("utm_source") == "servgo_blog"
     if is_seo_lead:
         origin = request.headers.get("Origin")
@@ -390,7 +405,7 @@ async def api_landing_connect_request(request: web.Request) -> web.Response:
     except Exception as exc:
         logger.error(f"Landing request Telegram notification failed: {exc}")
 
-    if is_landing_request_telegram_required() and not telegram_sent:
+    if is_landing_request_telegram_required() and not telegram_sent and not email_sent:
         return web.json_response(
             {
                 "error": "Не удалось отправить заявку в Telegram. Попробуйте написать в Telegram.",
@@ -3701,6 +3716,14 @@ def create_webapp() -> web.Application:
     # Роуты - Авторизация владельцев (веб)
     app.router.add_get('/login', login_handler)
     app.router.add_get('/auth/token/{token}', auth_token_handler)
+    app["intake_guard"] = IntakeGuard()
+
+    async def intake_challenge(request):
+        if request.query.get("intake") != "challenge":
+            raise web.HTTPNotFound()
+        return await app["intake_guard"].challenge(request)
+
+    app.router.add_get('/api/landing/connect-request', intake_challenge, allow_head=False)
     app.router.add_post('/api/landing/connect-request', api_landing_connect_request)
     app.router.add_post('/api/auth/login', api_auth_login)
     app.router.add_post('/api/auth/telegram', api_auth_telegram)
@@ -3767,6 +3790,7 @@ def create_webapp() -> web.Application:
     register_onboarding_routes(
         app, engine=booking_engine, get_user=get_authenticated_telegram_user,
         admin_ids=ADMIN_IDS, send_email=send_landing_request_email,
+        intake_guard=app["intake_guard"],
     )
 
     # Нишевые лендинги promo.servgo.ru/<slug> — регистрируется последним,
