@@ -6,6 +6,9 @@ export function buildOnboardingPwa(source: string): string {
     source = source.replace(before, () => after)
   }
   replaceOnce('<meta name="theme-color" content="#ffffff">', '<meta name="theme-color" content="#ffffff">\n  <meta name="robots" content="noindex,nofollow,noarchive">\n  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n  <link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" href="/apple-touch-icon.png">\n  <meta name="apple-mobile-web-app-capable" content="yes">\n  <meta name="apple-mobile-web-app-title" content="ServGo">\n  <link rel="stylesheet" href="/pwa-controls.css">\n  <script defer src="/pwa-core.js"></script>')
+  // This document is the public business application, not the authenticated
+  // PWA. Reuse the same self-hosted CAPTCHA and never load it in the SPA shell.
+  replaceOnce('src="/static/js/altcha-intake-1.5.1.js"', 'src="/onboarding-altcha-1.5.1.js"')
   // In-memory only: no form contents or idempotency payload in origin-wide storage.
   replaceOnce("const KEY='servgo-owner-onboarding-v1';", "const draft = new Map();\n    const formMemory = {getItem: key => draft.get(key) ?? null, setItem: (key, value) => draft.set(key, value), removeItem: key => draft.delete(key)};\n    const KEY='servgo-owner-onboarding-v1';")
   source = source.replaceAll('localStorage.', 'formMemory.')

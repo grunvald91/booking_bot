@@ -33,6 +33,12 @@ const canonicalOnboarding: Plugin = {
   async generateBundle() {
     const source = await readFile(resolve(process.cwd(), '../../webapp/static/onboarding.html'), 'utf8')
     this.emitFile({ type: 'asset', fileName: 'onboarding.html', source: buildOnboardingPwa(source) })
+    // Public intake only: use a dedicated root asset rather than depend on
+    // promo's separate /static nginx location. Keep it outside offline assets.
+    const captcha = await readFile(resolve(process.cwd(), '../../webapp/static/js/altcha-intake-1.5.1.js'))
+    this.emitFile({ type: 'asset', fileName: 'onboarding-altcha-1.5.1.js', source: captcha })
+    this.emitFile({ type: 'asset', fileName: 'onboarding-altcha-license.txt',
+      source: await readFile(resolve(process.cwd(), '../../webapp/static/js/altcha-license.txt')) })
   },
 }
 

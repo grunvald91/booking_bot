@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Narrow, reversible canonical onboarding submit route. No actual applicant data."""
+"""Narrow, reversible public onboarding submit and CAPTCHA challenge routes."""
 from __future__ import annotations
 
 import fcntl
@@ -20,7 +20,7 @@ MARK = "# SERVGO_ONBOARDING_SUBMIT_BEGIN"
 END = "# SERVGO_ONBOARDING_SUBMIT_END"
 PATH = "/api/landing/connect-request?onboarding=submit"
 EXPECTED = "Подтвердите согласие на передачу данных ServGo"
-SNIPPET = """
+LEGACY_SNIPPET = """
     # SERVGO_ONBOARDING_SUBMIT_BEGIN
     location = /api/landing/connect-request {
         if ($request_method != POST) { return 405; }
@@ -43,13 +43,29 @@ SNIPPET = """
 
 """
 
+CHALLENGE_PATH = "/api/landing/connect-request?intake=challenge&scope=onboarding"
+SNIPPET = LEGACY_SNIPPET.replace(
+    '        if ($request_method != POST) { return 405; }\n'
+    '        if ($args != "onboarding=submit") { return 404; }\n'
+    '        if ($http_origin != "https://servgo.ru") { return 403; }',
+    '        if ($args !~ "^(onboarding=submit|intake=challenge&scope=onboarding)$") { return 404; }\n'
+    '        set $onboarding_request "$request_method:$args";\n'
+    '        if ($onboarding_request !~ "^(POST:onboarding=submit|GET:intake=challenge&scope=onboarding)$") { return 405; }\n'
+    '        set $onboarding_origin "$request_method:$http_origin";\n'
+    '        if ($onboarding_origin !~ "^(POST:https://servgo[.]ru|GET:(https://servgo[.]ru)?)$") { return 403; }',
+)
+assert SNIPPET != LEGACY_SNIPPET
+
 
 def candidate(content: str) -> str:
     if content.count(ANCHOR) != 1 or len(re.findall(r"server_name\s+servgo\.ru(?:\s|;)", content)) != 2:
         raise RuntimeError("Unexpected canonical vhost; refusing edit")
     if MARK in content or END in content:
-        if content.count(MARK) == content.count(END) == 1 and SNIPPET in content:
-            return content
+        if content.count(MARK) == content.count(END) == 1:
+            if SNIPPET in content:
+                return content
+            if LEGACY_SNIPPET in content:
+                return content.replace(LEGACY_SNIPPET, SNIPPET, 1)
         raise RuntimeError("Existing onboarding marker differs; refusing edit")
     if re.search(r"location\s+(?:=\s+|\^~\s+)?/api/landing/connect-request(?:\s|/|\{)", content):
         raise RuntimeError("Existing onboarding route; manual review required")
@@ -60,10 +76,11 @@ def run(*args):
     return subprocess.run(args, capture_output=True, timeout=30, check=True).stdout
 
 
-def probe(url, *, local_tls=False, method="POST", expected=400):
+def probe(url, *, local_tls=False, method="POST", expected=400, origin="https://servgo.ru"):
     args = ["curl", "-sS", "--noproxy", "*", "--max-time", "15",
-            "-X", method, "-H", "Origin: https://servgo.ru",
-            "-H", "Content-Type: application/json", "-w", "\n%{http_code}", url]
+            "-X", method, "-H", "Content-Type: application/json", "-w", "\n%{http_code}", url]
+    if origin is not None:
+        args += ["-H", "Origin: " + origin]
     if method == "POST":
         args += ["--data-binary", "{}"]
     if local_tls:
@@ -73,6 +90,15 @@ def probe(url, *, local_tls=False, method="POST", expected=400):
         raise RuntimeError("Onboarding validation probe unexpected HTTP " + status.decode())
     if expected == 400 and json.loads(body).get("error") != EXPECTED:
         raise RuntimeError("Unexpected upstream validation response")
+    if expected == 200:
+        data = json.loads(body)
+        if (data.get("algorithm") != "SHA-256"
+                or not re.fullmatch(r"[a-f0-9]{64}", str(data.get("challenge", "")))
+                or not re.fullmatch(r"[a-f0-9]{64}", str(data.get("signature", "")))
+                or not re.fullmatch(r"[a-f0-9]{36}", str(data.get("salt", "")))
+                or type(data.get("maxnumber")) is not int
+                or not 1 <= data["maxnumber"] <= 12000):
+            raise RuntimeError("Invalid CAPTCHA challenge response")
 
 
 def atomic_write(path, data, original_stat):
@@ -94,6 +120,11 @@ def smoke():
     probe("https://servgo.ru" + PATH, local_tls=True)
     probe("https://servgo.ru" + PATH, local_tls=True, method="GET", expected=405)
     probe("https://servgo.ru/api/landing/connect-request?onboarding=view", local_tls=True, expected=404)
+    probe("https://servgo.ru" + CHALLENGE_PATH, local_tls=True, method="GET", expected=200, origin=None)
+    probe("https://servgo.ru" + CHALLENGE_PATH, local_tls=True, method="GET", expected=403, origin="https://example.invalid")
+    probe("https://servgo.ru/api/landing/connect-request?intake=challenge&scope=lead", local_tls=True, method="GET", expected=404)
+    probe("https://servgo.ru" + CHALLENGE_PATH, local_tls=True, expected=405)
+    probe("https://servgo.ru" + PATH, local_tls=True, expected=403, origin=None)
 
 
 def main():
@@ -108,6 +139,7 @@ def main():
         run("nginx", "-t")
         # Validate the existing handler before making a configuration change.
         probe("http://127.0.0.1:8080" + PATH)
+        probe("http://127.0.0.1:8080" + CHALLENGE_PATH, method="GET", expected=200, origin=None)
         if revised == original:
             smoke()
             print("ONBOARDING_GATEWAY=ALREADY_ACTIVE")
