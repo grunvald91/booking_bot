@@ -1,0 +1,64 @@
+name: GorodA demo content
+on:
+  pull_request:
+    paths:
+      - 'scripts/enrich_goroda_demo.py'
+      - 'tests/test_goroda_demo_content.py'
+      - '.github/workflows/goroda-demo-content.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/enrich_goroda_demo.py'
+      - '.github/workflows/goroda-demo-content.yml'
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_goroda_demo_content.py -v
+      - run: python -m py_compile scripts/enrich_goroda_demo.py
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    env:
+      SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
+      SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
+      SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
+      SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply content only, using existing production deployment access
+        run: |
+          set -euo pipefail
+          test -n "$SSHPASS"
+          command -v sshpass >/dev/null || (sudo apt-get update && sudo apt-get install -y sshpass)
+          # Use the same host and connection settings as the existing deploy workflow.
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'cd /opt/booking_bot && ./venv/bin/python -' < scripts/enrich_goroda_demo.py
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'cd /opt/booking_bot && ./venv/bin/python - --apply' < scripts/enrich_goroda_demo.py
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'cd /opt/booking_bot && ./venv/bin/python -' < scripts/enrich_goroda_demo.py | tee /tmp/goroda-readback.log
+          grep -Fx 'planned_content_updates=0' /tmp/goroda-readback.log
+      - name: Verify public content after transaction
+        run: |
+          python - <<'PY'
+          import json,urllib.request
+          req=urllib.request.Request('https://servgo.ru/api/businesses/5',headers={'Accept':'application/json','Cache-Control':'no-cache'})
+          with urllib.request.urlopen(req,timeout=20) as res:
+              d=json.load(res)
+          assert d['id']==5 and d['name']=='ГородА (ПРИМЕР)' and d['business_type']=='venue_rental'
+          assert d.get('description') and d['description']!='Аренда студий, танцевальных залов'
+          rooms={x['id']:x for x in d['employees']}
+          services={x['id']:x for x in d['services']}
+          assert all(rooms[i].get('description') for i in (15,16,17))
+          assert all(services[i].get('description') for i in (15,16,17,18,19,24,25,26))
+          print('public_content_verified=True')
+          PY
