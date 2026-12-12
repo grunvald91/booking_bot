@@ -18,6 +18,10 @@ BASE = {
     "webapp/static/js/landing.js": "d9aa61867e645b466e70a8ccd89da7180c99a305",
     "webapp/static/onboarding.html": "f09f1242996027182410a16d8ade60d121ba871f"
 }
+PREVIOUS_INTAKE = {
+    "webapp/templates/landing.html": "35fed1b2f4f2da4343d70ca852854db429050eb3",
+    "webapp/templates/niche.html": "a00bc6b9e074af519bd88a1f733b9c0b4bcd4349"
+}
 ADDED = ("webapp/intake_guard.py", "webapp/static/js/altcha-intake-1.5.1.js", "webapp/static/js/altcha-license.txt")
 LIVE_FILES = tuple(BASE) + ADDED
 PROMO_SERVICE = 'servgo-promo-web.service'
@@ -129,7 +133,7 @@ def main():
         drift = []
         for p,(body,mode) in current.items():
             present = git_blob(body) if body is not None else "absent"
-            if body != new[p] and present != BASE.get(p,"absent"):
+            if body != new[p] and present not in {BASE.get(p,"absent"), PREVIOUS_INTAKE.get(p)}:
                 drift.append(p)
                 print(f"baseline_mismatch {p} {present}")
         if drift:
