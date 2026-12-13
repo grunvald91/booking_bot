@@ -5,10 +5,12 @@ import { BookingSdkConfirmation } from './BookingSdkConfirmation'
 import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, type PhoneCountry } from './bookingContactPhone'
 import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
-import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
+import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
 
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
+const crmKey = /^[um]:[1-9][0-9]{0,17}$/
+const newCrmKey = /^m:[1-9][0-9]{0,17}$/
 
 // The server emits catalogue rows and their exact, ordered choice actions.
 // Never infer an ID from a name, and keep the original chips on any mismatch.
@@ -58,7 +60,7 @@ type Draft = Extract<ScheduleDispatchBlock, { type: 'admin_booking_draft' }>
 function BookingDraft({ block, busy, privatePhone, apply, createContact, book, onVoice, onDirty }: {
   block: Draft; busy: boolean; privatePhone: string; apply: (params: Record<string, string>) => void;
   createContact: (name: string, phone: string, params: Record<string, string>) => void;
-  book: (params: Record<string, string>, contact: { name: string; phone: string } | null, service: Draft['services'][number]) => void;
+  book: (params: Record<string, string>, contact: { name: string; phone: string } | null, original: Draft) => void;
   onVoice: () => void; onDirty: (dirty: boolean) => void
 }) {
   const [values, setValues] = useState(block.params)
@@ -150,7 +152,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
     </div>}
     <div className="sched-dispatch-confirm">
       {slotChecked && service && (!needsClient || showNewContact) && <button type="button" className="ds-btn ds-btn--primary sched-book-submit" disabled={busy || !canBook}
-        onClick={() => { if (canBook) book(cleaned(), needsClient && number ? { name: name.trim(), phone: number } : null, service) }}>Записать</button>}
+        onClick={event => { if (event.nativeEvent.isTrusted && canBook) book(cleaned(), needsClient && number ? { name: name.trim(), phone: number } : null, block) }}>Записать</button>}
       {dirty && !slotChecked && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
       {!needsClient && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>}
       {dirty && !slotChecked && !block.missing.length && <p>Перед записью проверьте изменённые параметры.</p>}
@@ -285,7 +287,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     try {
       const result = await api.adminScheduleContact(businessId, name, phone, controller.signal)
       if (controller.signal.aborted) return
-      if (result.business_id !== businessId || !/^m:[1-9]\d*$/.test(result.contact_key)) throw new Error('Invalid contact')
+      if (result.business_id !== businessId || !newCrmKey.test(result.contact_key)) throw new Error('Invalid contact')
       selected = result.contact_key
     } catch {
       if (!controller.signal.aborted) setError('Контакт не подтверждён. Проверьте CRM перед повтором.')
@@ -300,12 +302,19 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   }
   // An explicit click on Записать authorizes only the exact displayed draft.
   // Read-only preparation, signed preview and durable receipt recovery remain mandatory.
-  async function bookDraft(params: Record<string, string>, contact: { name: string; phone: string } | null, service: Draft['services'][number]) {
+  async function bookDraft(params: Record<string, string>, contact: { name: string; phone: string } | null, original: Draft) {
     if (request.current || uncertain || readPendingApproval(businessId) || !visible) return
+    const service = original.services.find(item => String(item.id) === params.service_id)
+    const resource = original.resources.find(item => String(item.id) === params.resource_id)
+    const originalContact = original.contacts.find(item => item.key === params.contact_key)
+    if (!service || !resource || original.availability !== 'available' ||
+        !['service_id','resource_id','day','time'].every(key => params[key] && params[key] === original.params[key]) ||
+        (!contact && (!originalContact || !crmKey.test(params.contact_key ?? '')))) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true); setError(''); onLock(true)
     let confirmationId: string | null = null
+    let candidateId: string | null = null
     let createdContact = false
     const assertLive = () => { if (controller.signal.aborted) throw new Error('Cancelled') }
     const next = { ...params }
@@ -323,7 +332,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         if (!key) {
           const result = await api.adminScheduleContact(businessId, contact.name, contact.phone, controller.signal)
           assertLive()
-          if (result.business_id !== businessId || !/^m:[1-9]\\d*$/.test(result.contact_key)) throw new Error('Invalid contact')
+          if (result.business_id !== businessId || !newCrmKey.test(result.contact_key) || result.phone_hint !== '•••• ' + contact.phone.slice(-4)) throw new Error('Invalid contact')
           key = result.contact_key
           savedContact.current = { ...contact, key }
         }
@@ -332,7 +341,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         next.client_name = contact.name
         delete next.phone_hint
       }
-      if (!/^[um]:[1-9]\\d*$/.test(next.contact_key ?? '')) throw new Error('No verified contact')
+      if (!crmKey.test(next.contact_key ?? '')) throw new Error('No verified contact')
       const exact = Object.fromEntries(['contact_key','service_id','resource_id','day','time'].map(key => [key, next[key]]))
       if (Object.values(exact).some(value => !value)) throw new Error('Incomplete booking')
       const draftReplies = await receive({ label: 'Уточнить карточку записи', capability: 'prepare_admin_booking_draft', params: next })
@@ -349,25 +358,34 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       setMessages(draftReplies); setDraftDirty(false)
       const previewReplies = await receive(chip)
       const previewBlock = previewReplies[previewReplies.length - 1].blocks.find(isConfirmation)
-      setMessages(previewReplies)
-      if (!previewBlock || previewBlock.booking_operation !== 'prepare_booking' || previewBlock.state !== 'pending' || previewBlock.paid || !previewBlock.booking_preview) return
+      if (!previewBlock) {
+        setMessages(previewReplies[previewReplies.length - 1].blocks.some(block => block.type === 'admin_booking_draft') ? previewReplies : draftReplies)
+        setError(createdContact ? 'Клиент сохранён. Не удалось подготовить запись. Проверьте время.' : 'Не удалось подготовить запись. Проверьте время.')
+        return
+      }
+      if (previewBlock.booking_operation !== 'prepare_booking' || previewBlock.state !== 'pending' || previewBlock.paid || !previewBlock.booking_preview ||
+          !/^[0-9a-f]{32}$/.test(previewBlock.confirmation_id) || !Number.isSafeInteger(previewBlock.revision) || previewBlock.revision < 0) throw new Error('Invalid confirmation')
       const preview = parsePreview('prepare_booking', previewBlock.booking_preview, businessId)
-      const originalResource = messages[messages.length - 1]?.blocks.find((block): block is Draft => block.type === 'admin_booking_draft')?.resources.find(item => String(item.id) === exact.resource_id)
       const selectedContact = draft.contacts.find(item => item.key === exact.contact_key)
+      // A different target is not an approval candidate, even if signed.
+      if (preview.contact_key !== exact.contact_key || String(preview.service_id) !== exact.service_id ||
+          String(preview.resource_id) !== exact.resource_id || preview.day !== exact.day || preview.time !== exact.time ||
+          !selectedContact || typeof preview.expires_at !== 'number' || preview.expires_at * 1000 <= Date.now()) {
+        setError('Параметры записи не совпали с выбранными. Проверьте черновик.')
+        return
+      }
+      setMessages(previewReplies)
       // If the server changed a displayed field, or price/duration were not
       // displayed, show the normal signed SDK confirmation instead of writing.
-      if (String(preview.contact_key) !== exact.contact_key || String(preview.service_id) !== exact.service_id ||
-          String(preview.resource_id) !== exact.resource_id || preview.day !== exact.day || preview.time !== exact.time ||
-          preview.client_name !== (contact?.name ?? params.client_name) || preview.client_name !== selectedContact?.name ||
-          (contact && preview.phone_hint !== '•••• ' + contact.phone.slice(-4)) ||
-          (!contact && preview.phone_hint !== selectedContact?.phone_hint) ||
-          preview.service_name !== service.name || preview.resource_name !== originalResource?.name ||
-          preview.price !== service.price_estimate || preview.duration_minutes !== service.duration_minutes ||
-          typeof preview.expires_at !== 'number' || preview.expires_at * 1000 <= Date.now()) {
+      if (preview.client_name !== (contact?.name ?? originalContact?.name) || preview.client_name !== selectedContact.name ||
+          preview.phone_hint !== selectedContact.phone_hint ||
+          (contact ? preview.phone_hint !== '•••• ' + contact.phone.slice(-4) : preview.phone_hint !== originalContact?.phone_hint) ||
+          preview.service_name !== service.name || preview.resource_name !== resource.name ||
+          preview.price !== service.price_estimate || preview.duration_minutes !== service.duration_minutes) {
         setError('Проверьте итоговые параметры перед записью.'); return
       }
-      if (!/^[0-9a-f]{32}$/.test(previewBlock.confirmation_id) || !Number.isSafeInteger(previewBlock.revision)) throw new Error('Invalid confirmation')
-      savePendingApproval(businessId, { surface, confirmationId: previewBlock.confirmation_id, operation: 'prepare_booking' })
+      candidateId = previewBlock.confirmation_id
+      savePendingApproval(businessId, { surface, confirmationId: candidateId, operation: 'prepare_booking' })
       confirmationId = previewBlock.confirmation_id
       setDirectRecovery(true)
       blockedConfirm.current = confirmationId
@@ -380,11 +398,17 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       setBookedId((result.booking_receipt as { booking_id: number }).booking_id)
       setMessages([]); savedContact.current = null
       setDirectRecovery(false); setUncertain(false); setStructuredUnknown(false); onRefresh()
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        if (confirmationId || readPendingApproval(businessId)) {
-          setUncertain(true); setStructuredUnknown(true)
+        const saved = readPendingApproval(businessId)
+        if (confirmationId || saved?.confirmationId === candidateId && candidateId !== null) {
+          setDirectRecovery(true); setUncertain(true); setStructuredUnknown(true)
           setError('Результат не подтверждён. Сначала проверьте квитанцию, не повторяйте запись.')
+        } else if (saved) {
+          setUncertain(true); setStructuredUnknown(true)
+          setError('Есть другая незавершённая запись. Закройте карточку и проверьте её результат.')
+        } else if (!createdContact && error instanceof ApiError && error.status === 409) {
+          setError('Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.')
         } else setError(createdContact ? 'Клиент сохранён. Запись не подтверждена, проверьте карточку.' : 'Не удалось сохранить клиента или подготовить запись. Проверьте данные.')
       }
     } finally {
@@ -515,7 +539,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (block.type === 'admin_booking_draft') {
         const numbers = privateNumbers.current.get(block.params.phone_hint ?? '')
         return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
-          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} book={(params, contact, service) => void bookDraft(params, contact, service)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
+          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} book={(params, contact, original) => void bookDraft(params, contact, original)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
       }
       if (block.type === 'chips' && catalogueChoices(blocks[index - 1], block)) return null
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">
