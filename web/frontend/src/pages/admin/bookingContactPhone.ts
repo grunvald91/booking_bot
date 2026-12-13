@@ -13,14 +13,17 @@ export function nationalLength(country: PhoneCountry) { return country === '+375
 export function phonePlaceholder(country: PhoneCountry) {
   return country === '+375' ? '29 123-45-67' : '900 123-45-67'
 }
-export function phoneParts(value: string, fallback: PhoneCountry): { country: PhoneCountry; digits: string } {
-  const clean = value.trim().replace(/[ ()-]/g, '')
-  if (clean.startsWith('+375')) return { country: '+375', digits: clean.slice(4).replace(/\D/g, '') }
-  if (clean.startsWith('+7')) return { country: '+7', digits: clean.slice(2).replace(/\D/g, '') }
-  // An explicitly pasted unsupported country is not silently converted.
-  if (clean.startsWith('+')) return { country: fallback, digits: '' }
+export type PhoneParts = { country: PhoneCountry; digits: string; invalid?: boolean }
+
+export function phoneParts(value: string, fallback: PhoneCountry): PhoneParts {
+  const clean = value.trim().replace(/[\s()-]/g, '')
+  if (!/^\+?\d*$/.test(clean)) return { country: fallback, digits: '', invalid: true }
+  if (clean.startsWith('+375')) return { country: '+375', digits: clean.slice(4) }
+  if (clean.startsWith('+7')) return { country: '+7', digits: clean.slice(2) }
+  // Do not turn an unsupported international number into a different contact.
+  if (clean.startsWith('+')) return { country: fallback, digits: '', invalid: true }
   if (/^8\d{10}$/.test(clean) && fallback === '+7') return { country: '+7', digits: clean.slice(1) }
-  return { country: fallback, digits: clean.replace(/\D/g, '') }
+  return { country: fallback, digits: clean }
 }
 export function fullPhone(country: PhoneCountry, digits: string): string | null {
   return /^\d+$/.test(digits) && digits.length === nationalLength(country) ? country + digits : null
