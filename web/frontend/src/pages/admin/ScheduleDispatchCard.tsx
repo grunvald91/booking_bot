@@ -192,6 +192,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const privateNumbers = useRef(new Map<string, Set<string>>())
   const [draftDirty, setDraftDirty] = useState(false)
   const [bookedId, setBookedId] = useState<number | null>(null)
+  const [directRecovery, setDirectRecovery] = useState(false)
   const savedContact = useRef<{ name: string; phone: string; key: string } | null>(null)
   const voiceTurn = useRef<{ epoch: number; key: string } | null>(null)
   const surface: ScheduleDispatchSurface = { session_id: sessionId.current, selected_date: date, employee_id: employeeId }
@@ -351,7 +352,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       setMessages(previewReplies)
       if (!previewBlock || previewBlock.booking_operation !== 'prepare_booking' || previewBlock.state !== 'pending' || previewBlock.paid || !previewBlock.booking_preview) return
       const preview = parsePreview('prepare_booking', previewBlock.booking_preview, businessId)
-      const originalResource = draft.resources.find(item => String(item.id) === exact.resource_id)
+      const originalResource = messages[messages.length - 1]?.blocks.find((block): block is Draft => block.type === 'admin_booking_draft')?.resources.find(item => String(item.id) === exact.resource_id)
       const selectedContact = draft.contacts.find(item => item.key === exact.contact_key)
       // If the server changed a displayed field, or price/duration were not
       // displayed, show the normal signed SDK confirmation instead of writing.
@@ -368,6 +369,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (!/^[0-9a-f]{32}$/.test(previewBlock.confirmation_id) || !Number.isSafeInteger(previewBlock.revision)) throw new Error('Invalid confirmation')
       savePendingApproval(businessId, { surface, confirmationId: previewBlock.confirmation_id, operation: 'prepare_booking' })
       confirmationId = previewBlock.confirmation_id
+      setDirectRecovery(true)
       blockedConfirm.current = confirmationId
       setUncertain(true); setStructuredUnknown(true)
       const result = await api.adminScheduleDispatch(businessId, 'confirm', surface,
@@ -377,7 +379,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       clearPendingApproval(businessId, confirmationId)
       setBookedId((result.booking_receipt as { booking_id: number }).booking_id)
       setMessages([]); savedContact.current = null
-      setUncertain(false); setStructuredUnknown(false); onRefresh()
+      setDirectRecovery(false); setUncertain(false); setStructuredUnknown(false); onRefresh()
     } catch {
       if (!controller.signal.aborted) {
         if (confirmationId || readPendingApproval(businessId)) {
@@ -443,6 +445,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const receipt = result.booking_receipt
       if (!verifiedReceipt(payload.operation, payload.preview, receipt)) return null
       clearPendingApproval(businessId, id)
+      if (directRecovery) {
+        setBookedId((receipt as { booking_id: number }).booking_id)
+        setMessages([]); savedContact.current = null; setDirectRecovery(false)
+      }
       setUncertain(false); setStructuredUnknown(false); onRefresh()
       return receipt
     } catch {
@@ -473,9 +479,9 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       <button type="button" className="ds-btn ds-btn--ghost" onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
     </div>}
     {currentCard?.booking_preview && currentCard.booking_operation ? <BookingSdkConfirmation
-      key={currentCard.confirmation_id + ':' + currentCard.revision + (structuredUnknown ? ':recovery' : '')}
+      key={currentCard.confirmation_id + ':' + currentCard.revision + (directRecovery ? ':recovery' : '')}
       operation={currentCard.booking_operation} preview={currentCard.booking_preview} businessId={businessId}
-      disabled={busy || !visible || currentCard.paid} state={structuredUnknown ? 'confirmed' : currentCard.state}
+      disabled={busy || !visible || currentCard.paid} state={directRecovery ? 'confirmed' : currentCard.state}
       onConfirm={payload => structuredAction(payload, 'confirm')} onReceipt={payload => structuredAction(payload, 'result')}
       onEdit={pending ? () => { if (!request.current && !uncertain) onVoice() } : undefined} /> : currentCard && !currentCard.booking_preview && !currentCard.booking_operation && <div className="sched-dispatch-card" aria-label="Карточка записи">
       <div className="sched-dispatch-head">
