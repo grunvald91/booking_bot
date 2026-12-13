@@ -11,6 +11,7 @@ type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
 const crmKey = /^[um]:[1-9][0-9]{0,17}$/
 const newCrmKey = /^m:[1-9][0-9]{0,17}$/
+const duplicateContact = (error: unknown) => error instanceof ApiError && error.status === 409 && error.message.includes('В CRM есть возможное совпадение')
 
 // The server emits catalogue rows and their exact, ordered choice actions.
 // Never infer an ID from a name, and keep the original chips on any mismatch.
@@ -81,10 +82,11 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
   const service = block.services.find(item => String(item.id) === values.service_id)
   const slotChecked = block.availability === 'available' && ['service_id', 'resource_id', 'day', 'time'].every(key => !!values[key] && values[key] === block.params[key])
   const validNew = showNewContact && !!name.trim() && number !== null
-  const canBook = slotChecked && !!service && (!needsClient || validNew)
+  const selectedCustomer = block.contacts.some(item => item.key === values.contact_key && crmKey.test(item.key))
+  const canBook = slotChecked && !!service && (selectedCustomer || needsClient && validNew)
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
   function searchClient() {
-    if (busy || clientQuery.trim().length < 2) return
+    if (busy || clientQuery.trim().length < 2 || clientQuery.trim().length > 100) return
     const next: Record<string, string> = { ...cleaned(), client_name: clientQuery.trim() }
     delete next.contact_key
     delete next.phone_hint
@@ -125,7 +127,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
     {needsClient && <div className="sched-client-request">
       <strong>Кого записать?</strong>
       <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
-        <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={160} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
+        <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={100} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
         <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || clientQuery.trim().length < 2} aria-label="Найти клиента"><Search size={17}/></button>
       </form>
       <div className="sched-client-actions">
@@ -291,7 +293,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (result.business_id !== businessId || !newCrmKey.test(result.contact_key)) throw new Error('Invalid contact')
       selected = result.contact_key
     } catch (error) {
-      if (!controller.signal.aborted) setError(error instanceof ApiError && error.status === 409
+      if (!controller.signal.aborted) setError(duplicateContact(error)
         ? 'Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.'
         : 'Контакт не подтверждён. Проверьте CRM перед повтором.')
     } finally {
@@ -410,7 +412,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         } else if (saved) {
           setUncertain(true); setStructuredUnknown(true)
           setError('Есть другая незавершённая запись. Закройте карточку и проверьте её результат.')
-        } else if (!createdContact && error instanceof ApiError && error.status === 409) {
+        } else if (!createdContact && duplicateContact(error)) {
           setError('Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.')
         } else setError(createdContact ? 'Клиент сохранён. Запись не подтверждена, проверьте карточку.' : 'Не удалось сохранить клиента или подготовить запись. Проверьте данные.')
       }
