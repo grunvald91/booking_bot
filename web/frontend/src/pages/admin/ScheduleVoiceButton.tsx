@@ -616,7 +616,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
             <button type="button" className="ds-icon-btn" disabled={confirmLocked} aria-label="Исправить текст" aria-expanded={editingTranscript} onClick={() => setEditingTranscript(value => !value)}><Pencil size={16}/></button>
           </div>
           {editingTranscript ? <textarea id="schedule-voice-text" aria-label="Исправить распознанную команду" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={2} maxLength={8000} /> : <p className="sched-command-text">{text}</p>}
-        </div>
+        </div>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
           transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
         {voiceError && !transient && <p role="alert">{voiceError}</p>}
