@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Loader2, Mic } from 'lucide-react'
+import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
 import { verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
@@ -61,6 +61,9 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
   const [values, setValues] = useState(block.params)
   const [phone, setPhone] = useState(privatePhone)
   const [name, setName] = useState(block.params.client_name ?? '')
+  const [clientQuery, setClientQuery] = useState(block.params.client_name ?? '')
+  const [showNewContact, setShowNewContact] = useState(!!block.params.client_name && !block.contacts.length)
+  const needsClient = !values.contact_key
   const update = (key: string, value: string) => setValues(prev => {
     const next = { ...prev, [key]: value }
     if (key === 'service_id') delete next.service_query
@@ -70,13 +73,20 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
   const cleaned = () => Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim()))
   const dirty = JSON.stringify(values) !== JSON.stringify(block.params)
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  function searchClient() {
+    if (busy || clientQuery.trim().length < 2) return
+    const next: Record<string, string> = { ...cleaned(), client_name: clientQuery.trim() }
+    delete next.contact_key
+    delete next.phone_hint
+    apply(next)
+  }
   return <section className="sched-dispatch-card" aria-label="Черновик записи">
-    <div className="sched-dispatch-head"><h3>Новая запись</h3></div>
+    <div className="sched-dispatch-head"><h3>Новая запись</h3><span className="sched-draft-status">Черновик</span></div>
     <div className="sched-dispatch-fields">
       <div className="sched-dispatch-field">
         {block.contacts.length > 0 ? <BookingSdkPicker id="draft-contact" label="Клиент" value={values.contact_key ?? ''} disabled={busy}
           choices={block.contacts.map(contact => ({ value: contact.key, label: [contact.name, contact.phone_hint].filter(Boolean).join(' ') }))}
-          onChange={value => update('contact_key', value)} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
+          onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next: Record<string, string> = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
       </div>
       {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
@@ -101,8 +111,19 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
             onClick={() => apply({ ...cleaned(), time })}>{time}</button>)}</div></>
         : <p>Нет свободных вариантов. Выберите другую дату или мастера.</p>}
     </div>}
-    {!block.contacts.length && !block.params.contact_key && <div className="sched-dispatch-followup">
-      <label htmlFor="draft-name">Новый клиент — сначала подтвердите контакт</label>
+    {needsClient && <div className="sched-client-request">
+      <strong>Кого записать?</strong>
+      <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
+        <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={160} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
+        <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || clientQuery.trim().length < 2} aria-label="Найти клиента"><Search size={17}/></button>
+      </form>
+      <div className="sched-client-actions">
+        <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Назвать голосом</button>
+        {!showNewContact && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setName(clientQuery.trim()); setShowNewContact(true) }}>Новый клиент</button>}
+      </div>
+    </div>}
+    {showNewContact && needsClient && <div className="sched-dispatch-followup">
+      <label htmlFor="draft-name">Новый клиент — имя и телефон</label>
       <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
       <input aria-label="Телефон нового клиента" type="tel" className="ds-input" value={phone} disabled={busy} onChange={event => setPhone(event.target.value)} />
       <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !name.trim() || phone.replace(/\D/g, '').length < 10}
@@ -110,7 +131,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
     </div>}
     <div className="sched-dispatch-confirm">
       {dirty && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
-      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
+      {!needsClient && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>}
       {dirty && !block.missing.length && <p>Перед проверкой времени примените изменения.</p>}
     </div>
   </section>
@@ -259,6 +280,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   // A state fetch after an unacknowledged commit must not permit clicking a
   // previously pending card. The server state is the source of truth.
   const blocks = latest?.blocks ?? []
+  const hasDraft = blocks.some(block => block.type === 'admin_booking_draft')
   const pending = currentCard?.state === 'pending' && !uncertain && currentCard.confirmation_id !== blockedConfirm.current
   const editableFields = /^(Услуга|Мастер|Дата и время \(Москва\)|Дата и время|Новая услуга|Новое время)$/
   const edit = (field: string) => {
@@ -326,9 +348,12 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     {error && <p role="alert">{error}</p>}
     {uncertain && !structuredUnknown && <button className="ds-btn ds-btn--ghost" disabled={busy}
       onClick={() => void send('state', {}, true)}>Проверить состояние записи</button>}
-    {latest?.intent === 'failed' && !busy && !uncertain && <button type="button" className="ds-btn ds-btn--ghost" onClick={() => sendText(transcript)}>Повторить команду</button>}
     {blocks.filter(b => b.type === 'text').map((block, index) =>
-      <p key={index}>{block.type === 'text' ? (block.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера') ? 'Не получилось подготовить запись. Попробуйте ещё раз.' : block.text) : ''}</p>)}
+      <p key={index} role={latest?.intent === 'failed' ? 'alert' : undefined}>{block.type === 'text' ? (block.text.includes('Не удалось получить рабочий ответ ИИ-диспетчера') ? 'Диспетчер не смог обработать команду. Запись не создана.' : block.text) : ''}</p>)}
+    {latest?.intent === 'failed' && !busy && !uncertain && <div className="sched-client-actions">
+      <button type="button" className="ds-btn ds-btn--ghost" onClick={() => sendText(transcript)}>Повторить команду</button>
+      <button type="button" className="ds-btn ds-btn--ghost" onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
+    </div>}
     {currentCard?.booking_preview && currentCard.booking_operation ? <BookingSdkConfirmation
       key={currentCard.confirmation_id + ':' + currentCard.revision}
       operation={currentCard.booking_operation} preview={currentCard.booking_preview} businessId={businessId}
@@ -399,7 +424,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
         {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain} onClick={() => sendChip(chip)}>{chip.label}</button>)}
       </div>)}
     {pending && !showFollowup && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setShowFollowup(true); requestAnimationFrame(() => followupInput.current?.focus()) }}>Уточнить текстом</button>}
-    {(!pending || showFollowup) && <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
+    {(!hasDraft && (!pending || showFollowup)) && <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
       <label htmlFor="schedule-dispatch-followup">Уточнить или изменить</label>
       <input ref={followupInput} id="schedule-dispatch-followup" className="ds-input" value={followup} maxLength={8000}
         disabled={busy || uncertain} onChange={event => setFollowup(event.target.value)} />
