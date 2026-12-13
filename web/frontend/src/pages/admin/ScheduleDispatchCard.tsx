@@ -65,7 +65,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
 }) {
   const [values, setValues] = useState(block.params)
   const [phone, setPhone] = useState(() => phoneParts(privatePhone, preferredPhoneCountry()))
-  const number = fullPhone(phone.country, phone.digits)
+  const number = phone.invalid ? null : fullPhone(phone.country, phone.digits)
   const [name, setName] = useState(block.params.client_name ?? '')
   const [clientQuery, setClientQuery] = useState(block.params.client_name ?? '')
   const [showNewContact, setShowNewContact] = useState(!!block.params.client_name && !block.contacts.length)
@@ -141,12 +141,13 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
         <select aria-label="Код страны" className="ds-input" value={phone.country} disabled={busy} onChange={event => {
           const country = event.target.value as PhoneCountry
           rememberPhoneCountry(country)
-          setPhone(prev => ({ ...prev, country }))
+          setPhone(prev => ({ country, digits: prev.digits }))
         }}><option value="+7">+7</option><option value="+375">+375</option></select>
         <input id="draft-phone" aria-label="Телефон нового клиента" type="tel" inputMode="tel" autoComplete="off" className="ds-input"
           placeholder={phonePlaceholder(phone.country)} value={formatNationalPhone(phone.country, phone.digits)}
-          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.digits.length > 0 && !number || undefined} />
+          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phone.invalid ? 'draft-phone-error' : undefined} />
       </div>
+      {phone.invalid && <small id="draft-phone-error" role="alert">Введите номер с кодом +7 или +375.</small>}
       {!slotChecked && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !validNew}
         onClick={() => { if (number) createContact(name.trim(), number, cleaned()) }}>Добавить клиента</button>}
     </div>}
@@ -289,8 +290,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (controller.signal.aborted) return
       if (result.business_id !== businessId || !newCrmKey.test(result.contact_key)) throw new Error('Invalid contact')
       selected = result.contact_key
-    } catch {
-      if (!controller.signal.aborted) setError('Контакт не подтверждён. Проверьте CRM перед повтором.')
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof ApiError && error.status === 409
+        ? 'Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.'
+        : 'Контакт не подтверждён. Проверьте CRM перед повтором.')
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); onLock(false) }
     }
