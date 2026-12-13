@@ -753,7 +753,7 @@ export type ScheduleDispatchBlock =
   | { type: 'admin_booking_draft'; params: Record<string, string>; missing: string[];
       availability?: 'incomplete' | 'available' | 'unavailable' | 'choose_time' | 'unknown'; suggested_times?: string[];
       contacts: { key: string; name: string; phone_hint: string | null }[];
-      services: { id: number; name: string }[]; resources: { id: number; name: string }[] }
+      services: { id: number; name: string; duration_minutes?: number | null; price_estimate?: number | null }[]; resources: { id: number; name: string }[] }
   | { type: 'new_booking_contact' }
 export type ScheduleDispatchMessage = { id: string; seq: number; role: string; text: string; intent?: string | null; blocks: ScheduleDispatchBlock[] }
 export type ScheduleDispatchResponse = { messages: ScheduleDispatchMessage[]; replayed?: boolean; booking_receipt?: unknown }
