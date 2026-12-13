@@ -147,6 +147,12 @@ export function HomePage() {
                 <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer" className="bf-chip">{item.label}</a>
               ))}
             </nav>
+            <nav className="bf-chips" aria-label="Практические руководства для бизнеса">
+              <a href="/blog" className="bf-chip">Блог ServGo: руководства для бизнеса</a>
+              <a href="/blog/onlayn-bronirovaniya" className="bf-chip">Как устроена онлайн-запись клиентов</a>
+              <a href="/blog/remontnoy-masterskoy" className="bf-chip">Расписание и CRM для мастерской</a>
+              <a href="/blog/fill-empty-slots-in-beauty-salon" className="bf-chip">Как заполнить свободные окна в салоне</a>
+            </nav>
             <div className="bf-contacts">
               <span>Связаться</span>
               <a href="mailto:grunvaldlab@gmail.com">grunvaldlab@gmail.com</a>
