@@ -156,6 +156,8 @@ def check_admin_voice(p, url):
             missing_client_mode = False
             direct_mode = False
             direct_price_changed = False
+            direct_wrong_slot = False
+            direct_duplicate_contact = False
             structured_mode = False
             catalogue_mode = False
             capability_max_ms = 60000
@@ -209,7 +211,7 @@ def check_admin_voice(p, url):
                                     "booking_operation":"prepare_booking","booking_preview":{
                                         **preview,"operation_ref":"direct_test_ref","expires_at":int(time.time())+600,
                                         "client_name":"Александр","phone_hint":"•••• 4567","service_name":"Замена масла",
-                                        "resource_name":"Илья","time":"09:15","duration_minutes":30,
+                                        "resource_name":"Илья","time":"09:30" if direct_wrong_slot else "09:15","duration_minutes":30,
                                         "price":1200 if direct_price_changed else 1000}}]}]})
                             return
                         selected = bool(params.get("contact_key"))
@@ -272,7 +274,10 @@ def check_admin_voice(p, url):
                     ]}]})
                 elif path == "admin/schedule/dispatch/contact":
                     dispatches.append(("private_contact", request.post_data_json))
-                    route.fulfill(json={"business_id":1,"contact_key":"m:3","phone_hint":"•••• " + ("4567" if direct_mode else "0001")})
+                    if direct_mode and direct_duplicate_contact:
+                        route.fulfill(status=409,json={"detail":"В CRM есть возможное совпадение"})
+                    else:
+                        route.fulfill(json={"business_id":1,"contact_key":"m:3","phone_hint":"•••• " + ("4567" if direct_mode else "0001")})
                 elif path == "admin/schedule/dispatch/confirm":
                     body = request.post_data_json
                     dispatches.append(("confirm", body))
@@ -581,11 +586,16 @@ def check_admin_voice(p, url):
             country.select_option("+375")
             assert phone.get_attribute("placeholder") == "29 123-45-67"
             assert page.evaluate("localStorage.getItem('servgo.booking.phone-country.v1')") == "+375"
+            phone.fill("+49123456789")
+            direct.get_by_text("Введите номер с кодом +7 или +375.",exact=True).wait_for()
+            assert not direct.get_by_role("button",name="Записать",exact=True).is_enabled()
             phone.fill("29123456")
             assert not direct.get_by_role("button",name="Записать",exact=True).is_enabled()
             phone.fill("291234567")
             assert phone.input_value() == "29 123-45-67"
             assert direct.get_by_role("button",name="Записать",exact=True).is_enabled()
+            direct.get_by_role("button",name="Записать",exact=True).evaluate("(node) => node.click()")
+            assert len(dispatches) == before_direct + 1
             direct.get_by_role("button",name="Записать",exact=True).click()
             page.get_by_text("Запись №123 создана",exact=True).wait_for(timeout=15000)
             calls = dispatches[before_direct:]
@@ -614,8 +624,38 @@ def check_admin_voice(p, url):
             sdk.locator('[data-state="ready"]').wait_for(timeout=15000)
             assert not any(kind=="confirm" for kind,_ in dispatches[before_direct:])
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
-            # Ambiguous outcome keeps receipt recovery and never retries confirm.
+            # Wrong target is rejected even when the signed preview is well-formed.
             direct_price_changed = False
+            direct_wrong_slot = True
+            before_direct = len(dispatches)
+            hold()
+            page.mouse.up()
+            direct.get_by_role("button",name="Новый клиент",exact=True).click()
+            direct.get_by_label("Имя нового клиента").fill("Александр")
+            phone.fill("291234567")
+            direct.get_by_role("button",name="Записать",exact=True).click()
+            page.get_by_text("Параметры записи не совпали с выбранными. Проверьте черновик.",exact=True).wait_for(timeout=15000)
+            assert direct.locator("#draft-time").input_value() == "09:15"
+            assert not sdk.is_visible()
+            assert not any(kind=="confirm" for kind,_ in dispatches[before_direct:])
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            # Duplicate CRM contact should retain the draft and prompt selection.
+            direct_wrong_slot = False
+            direct_duplicate_contact = True
+            before_direct = len(dispatches)
+            hold()
+            page.mouse.up()
+            direct.get_by_role("button",name="Новый клиент",exact=True).click()
+            direct.get_by_label("Имя нового клиента").fill("Александр")
+            phone.fill("291234567")
+            direct.get_by_role("button",name="Записать",exact=True).click()
+            page.get_by_text("Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.",exact=True).wait_for(timeout=15000)
+            assert direct.locator("#draft-time").input_value() == "09:15"
+            assert phone.input_value() == "29 123-45-67"
+            assert [kind for kind,_ in dispatches[before_direct:]] == ["message","private_contact"]
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            # Ambiguous outcome keeps receipt recovery and never retries confirm.
+            direct_duplicate_contact = False
             lose_confirmation = True
             before_direct = len(dispatches)
             hold()
