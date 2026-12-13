@@ -557,3 +557,12 @@ body:has(.sched-voice-overlay:not([hidden])) .admin-payment-outage { visibility:
 .sched-client-search > button { min-width:44px; min-height:44px; padding:0; display:grid; place-items:center; }
 .sched-client-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .sched-client-actions > button { min-height:44px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; flex:1 1 auto; }
+
+
+/* Private CRM contact completion: calling code remains visible on mobile. */
+.sched-phone-input { display:grid; grid-template-columns: minmax(74px, .34fr) minmax(0, 1fr); gap:8px; width:100%; align-items:center; }
+.sched-phone-input > .ds-input { min-width:0; width:100%; min-height:44px; font-size:16px; }
+.sched-phone-input input::placeholder { color:var(--s-muted); opacity:.72; }
+.sched-phone-input input[aria-invalid="true"] { border-color:var(--s-grid); }
+.sched-book-submit { width:100%; min-height:48px; }
+.sched-draft-summary { display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--s-muted); font-size:12px; padding:2px 12px; }
