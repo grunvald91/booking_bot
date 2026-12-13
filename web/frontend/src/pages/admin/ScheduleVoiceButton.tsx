@@ -618,13 +618,14 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           {editingTranscript ? <textarea id="schedule-voice-text" aria-label="Исправить распознанную команду" className="ds-input sched-voice-transcript" value={text} disabled={confirmLocked} onChange={event => setText(event.target.value)} rows={2} maxLength={8000} /> : <p className="sched-command-text">{text}</p>}
         </div>}
         {epoch > 0 && <ScheduleDispatchCard businessId={businessId} date={date} employeeId={employeeId}
-          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }} />}
+          transcript={text} epoch={epoch} visible={phase === 'result'} onVoice={() => void start(false)} onRefresh={onRefresh} onLock={value => { locked.current = value; setConfirmLocked(value) }}
+          onManual={() => { if (!locked.current && !readPendingApproval(businessId)) { cancel(); onManual() } }} />}
         {voiceError && !transient && <p role="alert">{voiceError}</p>}
         <div className="sched-voice-actions">
           {held ? <><span ref={cancelHint} className="sched-cancel-hint"><ArrowLeft size={17} /><span className="sched-cancel-default">Сдвиньте влево — отмена</span><span className="sched-cancel-armed">Отпустите для отмены</span></span><span aria-hidden="true" /></> :
             <>
               {phase === 'recording' && <button className="ds-btn ds-btn--primary" type="button" onClick={finish}><Square size={16} /> Завершить</button>}
-              {(phase === 'result' || phase === 'error') && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked || !!pendingApproval} onClick={() => { if (!locked.current && !readPendingApproval(businessId)) { cancel(); onManual() } }}>Записать вручную</button>}
+              {phase === 'error' && <button className="ds-btn ds-btn--ghost" type="button" disabled={confirmLocked || !!pendingApproval} onClick={() => { if (!locked.current && !readPendingApproval(businessId)) { cancel(); onManual() } }}>Записать вручную</button>}
               {phase === 'error' && configured && <button className="ds-btn ds-btn--primary" type="button" onClick={() => void start(false)}>Повторить голосом</button>}
               {phase !== 'result' && <button className="ds-btn ds-btn--ghost" type="button" onClick={() => { if (epoch > 0 && transient) failCapture('Уточнение отменено.') ; else cancel() }}>Отмена</button>}
             </>}
