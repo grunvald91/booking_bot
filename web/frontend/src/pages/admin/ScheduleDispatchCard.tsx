@@ -2,12 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
-import { verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
+import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, type PhoneCountry } from './bookingContactPhone'
+import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
-import { api, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
+import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
 
 type Confirm = Extract<ScheduleDispatchBlock, { type: 'confirm' }>
 type Operation = 'messages' | 'confirm' | 'state'
+const crmKey = /^[um]:[1-9][0-9]{0,17}$/
+const newCrmKey = /^m:[1-9][0-9]{0,17}$/
+const duplicateContact = (error: unknown) => error instanceof ApiError && error.status === 409 && error.message.includes('В CRM есть возможное совпадение')
 
 // The server emits catalogue rows and their exact, ordered choice actions.
 // Never infer an ID from a name, and keep the original chips on any mismatch.
@@ -42,11 +46,11 @@ function catalogueChoices(block: ScheduleDispatchBlock | undefined, next: Schedu
 
 // Keep the full contact number in the private booking form, not in model history.
 function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
-  return text.replace(/(?<!\d)(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9}(?!\d)/g, phone => {
+  return text.replace(/(?<!\d)(?:\+375[ ()-]*\d(?:[ ()-]*\d){8}|(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9})(?!\d)/g, phone => {
     const digits = phone.replace(/\D/g, '')
     const hint = digits.slice(-4)
     const numbers = privateNumbers.get(hint) ?? new Set<string>()
-    numbers.add('+7' + digits.slice(1))
+    numbers.add(phone.startsWith('+375') ? '+' + digits : '+7' + digits.slice(1))
     privateNumbers.set(hint, numbers)
     return '…' + hint
   })
@@ -54,12 +58,15 @@ function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
 
 type Draft = Extract<ScheduleDispatchBlock, { type: 'admin_booking_draft' }>
 
-function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice, onDirty }: {
+function BookingDraft({ block, busy, privatePhone, apply, createContact, book, onVoice, onDirty }: {
   block: Draft; busy: boolean; privatePhone: string; apply: (params: Record<string, string>) => void;
-  createContact: (name: string, phone: string, params: Record<string, string>) => void; onVoice: () => void; onDirty: (dirty: boolean) => void
+  createContact: (name: string, phone: string, params: Record<string, string>) => void;
+  book: (params: Record<string, string>, contact: { name: string; phone: string } | null, original: Draft) => void;
+  onVoice: () => void; onDirty: (dirty: boolean) => void
 }) {
   const [values, setValues] = useState(block.params)
-  const [phone, setPhone] = useState(privatePhone)
+  const [phone, setPhone] = useState(() => phoneParts(privatePhone, preferredPhoneCountry()))
+  const number = phone.invalid ? null : fullPhone(phone.country, phone.digits)
   const [name, setName] = useState(block.params.client_name ?? '')
   const [clientQuery, setClientQuery] = useState(block.params.client_name ?? '')
   const [showNewContact, setShowNewContact] = useState(!!block.params.client_name && !block.contacts.length)
@@ -72,9 +79,14 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
   })
   const cleaned = () => Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim()))
   const dirty = JSON.stringify(values) !== JSON.stringify(block.params)
+  const service = block.services.find(item => String(item.id) === values.service_id)
+  const slotChecked = block.availability === 'available' && ['service_id', 'resource_id', 'day', 'time'].every(key => !!values[key] && values[key] === block.params[key])
+  const validNew = showNewContact && !!name.trim() && number !== null
+  const selectedCustomer = block.contacts.some(item => item.key === values.contact_key && crmKey.test(item.key))
+  const canBook = slotChecked && !!service && (selectedCustomer || needsClient && validNew)
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
   function searchClient() {
-    if (busy || clientQuery.trim().length < 2) return
+    if (busy || clientQuery.trim().length < 2 || clientQuery.trim().length > 100) return
     const next: Record<string, string> = { ...cleaned(), client_name: clientQuery.trim() }
     delete next.contact_key
     delete next.phone_hint
@@ -88,6 +100,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
           choices={block.contacts.map(contact => ({ value: contact.key, label: [contact.name, contact.phone_hint].filter(Boolean).join(' ') }))}
           onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next: Record<string, string> = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
       </div>
+      {service && (service.price_estimate != null || service.duration_minutes != null) && <div className="sched-draft-summary">{service.duration_minutes != null && <span>{service.duration_minutes} мин</span>}{service.price_estimate != null && <span>{service.price_estimate} ₽ по каталогу</span>}</div>}
       {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
         choices={block.services.map(item => ({ value: item.id, label: item.name }))}
@@ -114,7 +127,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
     {needsClient && <div className="sched-client-request">
       <strong>Кого записать?</strong>
       <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
-        <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={160} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
+        <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={100} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
         <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || clientQuery.trim().length < 2} aria-label="Найти клиента"><Search size={17}/></button>
       </form>
       <div className="sched-client-actions">
@@ -124,15 +137,28 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, onVoice
     </div>}
     {showNewContact && needsClient && <div className="sched-dispatch-followup">
       <label htmlFor="draft-name">Новый клиент — имя и телефон</label>
-      <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
-      <input aria-label="Телефон нового клиента" type="tel" className="ds-input" value={phone} disabled={busy} onChange={event => setPhone(event.target.value)} />
-      <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !name.trim() || phone.replace(/\D/g, '').length < 10}
-        onClick={() => createContact(name.trim(), phone.trim(), cleaned())}>Добавить клиента</button>
+      <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" placeholder="Имя клиента" value={name} maxLength={160} disabled={busy} onChange={event => setName(event.target.value)} />
+      <label htmlFor="draft-phone">Телефон</label>
+      <div className="sched-phone-input">
+        <select aria-label="Код страны" className="ds-input" value={phone.country} disabled={busy} onChange={event => {
+          const country = event.target.value as PhoneCountry
+          rememberPhoneCountry(country)
+          setPhone(prev => ({ country, digits: prev.digits }))
+        }}><option value="+7">+7</option><option value="+375">+375</option></select>
+        <input id="draft-phone" aria-label="Телефон нового клиента" type="tel" inputMode="tel" autoComplete="off" className="ds-input"
+          placeholder={phonePlaceholder(phone.country)} value={formatNationalPhone(phone.country, phone.digits)}
+          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phone.invalid ? 'draft-phone-error' : undefined} />
+      </div>
+      {phone.invalid && <small id="draft-phone-error" role="alert">Введите номер с кодом +7 или +375.</small>}
+      {!slotChecked && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !validNew}
+        onClick={() => { if (number) createContact(name.trim(), number, cleaned()) }}>Добавить клиента</button>}
     </div>}
     <div className="sched-dispatch-confirm">
-      {dirty && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
+      {slotChecked && service && (!needsClient || showNewContact) && <button type="button" className="ds-btn ds-btn--primary sched-book-submit" disabled={busy || !canBook}
+        onClick={event => { if (event.nativeEvent.isTrusted && canBook) book(cleaned(), needsClient && number ? { name: name.trim(), phone: number } : null, block) }}>Записать</button>}
+      {dirty && !slotChecked && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
       {!needsClient && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>}
-      {dirty && !block.missing.length && <p>Перед проверкой времени примените изменения.</p>}
+      {dirty && !slotChecked && !block.missing.length && <p>Перед записью проверьте изменённые параметры.</p>}
     </div>
   </section>
 }
@@ -143,7 +169,7 @@ function isConfirmation(block: ScheduleDispatchBlock): block is Confirm {
 
 // Render the existing dispatcher block contract in BookingBot's React layout.
 // No client-side slot matching, booking executor or model-generated HTML.
-export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh, onLock }: {
+export function ScheduleDispatchCard({ businessId, date, employeeId, transcript, epoch, visible, onVoice, onRefresh, onLock, onManual }: {
   businessId: number
   date: string | null
   employeeId: number | null
@@ -153,6 +179,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   onVoice: () => void
   onRefresh: () => void
   onLock: (locked: boolean) => void
+  onManual: () => void
 }) {
   const sessionId = useRef<string | null>(null)
   if (sessionId.current === null) sessionId.current = crypto.randomUUID()
@@ -169,6 +196,9 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const request = useRef<AbortController | null>(null)
   const privateNumbers = useRef(new Map<string, Set<string>>())
   const [draftDirty, setDraftDirty] = useState(false)
+  const [bookedId, setBookedId] = useState<number | null>(null)
+  const [directRecovery, setDirectRecovery] = useState(false)
+  const savedContact = useRef<{ name: string; phone: string; key: string } | null>(null)
   const voiceTurn = useRef<{ epoch: number; key: string } | null>(null)
   const surface: ScheduleDispatchSurface = { session_id: sessionId.current, selected_date: date, employee_id: employeeId }
 
@@ -179,6 +209,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
+    setBookedId(null)
     setError('')
     onLock(true)
     if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); setUncertain(true) }
@@ -259,10 +290,12 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     try {
       const result = await api.adminScheduleContact(businessId, name, phone, controller.signal)
       if (controller.signal.aborted) return
-      if (result.business_id !== businessId || !/^m:[1-9]\d*$/.test(result.contact_key)) throw new Error('Invalid contact')
+      if (result.business_id !== businessId || !newCrmKey.test(result.contact_key)) throw new Error('Invalid contact')
       selected = result.contact_key
-    } catch {
-      if (!controller.signal.aborted) setError('Контакт не подтверждён. Проверьте CRM перед повтором.')
+    } catch (error) {
+      if (!controller.signal.aborted) setError(duplicateContact(error)
+        ? 'Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.'
+        : 'Контакт не подтверждён. Проверьте CRM перед повтором.')
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); onLock(false) }
     }
@@ -270,6 +303,121 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const next: Record<string, string> = { ...params, contact_key: selected, client_name: name }
       delete next.phone_hint
       void send('messages', { chip: { label: 'Клиент выбран', capability: 'prepare_admin_booking_draft', params: next }, mode: 'text', client_key: crypto.randomUUID() })
+    }
+  }
+  // An explicit click on Записать authorizes only the exact displayed draft.
+  // Read-only preparation, signed preview and durable receipt recovery remain mandatory.
+  async function bookDraft(params: Record<string, string>, contact: { name: string; phone: string } | null, original: Draft) {
+    if (request.current || uncertain || readPendingApproval(businessId) || !visible) return
+    const service = original.services.find(item => String(item.id) === params.service_id)
+    const resource = original.resources.find(item => String(item.id) === params.resource_id)
+    const originalContact = original.contacts.find(item => item.key === params.contact_key)
+    if (!service || !resource || original.availability !== 'available' ||
+        !['service_id','resource_id','day','time'].every(key => params[key] && params[key] === original.params[key]) ||
+        (!contact && (!originalContact || !crmKey.test(params.contact_key ?? '')))) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true); setError(''); onLock(true)
+    let confirmationId: string | null = null
+    let candidateId: string | null = null
+    let createdContact = false
+    const assertLive = () => { if (controller.signal.aborted) throw new Error('Cancelled') }
+    const next = { ...params }
+    const receive = async (chip: ScheduleDispatchChip) => {
+      const result = await api.adminScheduleDispatch(businessId, 'messages', surface,
+        { chip, mode: 'text', client_key: crypto.randomUUID() }, controller.signal)
+      assertLive()
+      const replies = result.messages.filter(m => m.role === 'assistant' && Array.isArray(m.blocks))
+      if (!replies.length) throw new Error('Empty booking response')
+      return replies
+    }
+    try {
+      if (contact) {
+        let key = savedContact.current?.name === contact.name && savedContact.current.phone === contact.phone ? savedContact.current.key : null
+        if (!key) {
+          const result = await api.adminScheduleContact(businessId, contact.name, contact.phone, controller.signal)
+          assertLive()
+          if (result.business_id !== businessId || !newCrmKey.test(result.contact_key) || result.phone_hint !== '•••• ' + contact.phone.slice(-4)) throw new Error('Invalid contact')
+          key = result.contact_key
+          savedContact.current = { ...contact, key }
+        }
+        createdContact = true
+        next.contact_key = key
+        next.client_name = contact.name
+        delete next.phone_hint
+      }
+      if (!crmKey.test(next.contact_key ?? '')) throw new Error('No verified contact')
+      const exact = Object.fromEntries(['contact_key','service_id','resource_id','day','time'].map(key => [key, next[key]]))
+      if (Object.values(exact).some(value => !value)) throw new Error('Incomplete booking')
+      const draftReplies = await receive({ label: 'Уточнить карточку записи', capability: 'prepare_admin_booking_draft', params: next })
+      const last = draftReplies[draftReplies.length - 1]
+      const draft = last.blocks.find((block): block is Draft => block.type === 'admin_booking_draft')
+      const same = (values: Record<string, string>) => Object.entries(exact).every(([key, value]) => values[key] === value)
+      const chip = last.blocks.flatMap(block => block.type === 'chips' ? block.items : []).find(item =>
+        item.capability === 'create_booking' && same(item.params) && Object.keys(item.params).length === 5)
+      if (!draft || draft.missing.length || draft.availability !== 'available' || !same(draft.params) || !chip) {
+        if (draft) { setMessages(draftReplies); setDraftDirty(false) }
+        setError(createdContact ? 'Клиент сохранён. Проверьте доступность и параметры записи.' : 'Параметры изменились. Проверьте карточку.')
+        return
+      }
+      setMessages(draftReplies); setDraftDirty(false)
+      const previewReplies = await receive(chip)
+      const previewBlock = previewReplies[previewReplies.length - 1].blocks.find(isConfirmation)
+      if (!previewBlock) {
+        setMessages(previewReplies[previewReplies.length - 1].blocks.some(block => block.type === 'admin_booking_draft') ? previewReplies : draftReplies)
+        setError(createdContact ? 'Клиент сохранён. Не удалось подготовить запись. Проверьте время.' : 'Не удалось подготовить запись. Проверьте время.')
+        return
+      }
+      if (previewBlock.booking_operation !== 'prepare_booking' || previewBlock.state !== 'pending' || previewBlock.paid || !previewBlock.booking_preview ||
+          !/^[0-9a-f]{32}$/.test(previewBlock.confirmation_id) || !Number.isSafeInteger(previewBlock.revision) || previewBlock.revision < 0) throw new Error('Invalid confirmation')
+      const preview = parsePreview('prepare_booking', previewBlock.booking_preview, businessId)
+      const selectedContact = draft.contacts.find(item => item.key === exact.contact_key)
+      // A different target is not an approval candidate, even if signed.
+      if (preview.contact_key !== exact.contact_key || String(preview.service_id) !== exact.service_id ||
+          String(preview.resource_id) !== exact.resource_id || preview.day !== exact.day || preview.time !== exact.time ||
+          !selectedContact || typeof preview.expires_at !== 'number' || preview.expires_at * 1000 <= Date.now()) {
+        setError('Параметры записи не совпали с выбранными. Проверьте черновик.')
+        return
+      }
+      setMessages(previewReplies)
+      // If the server changed a displayed field, or price/duration were not
+      // displayed, show the normal signed SDK confirmation instead of writing.
+      if (preview.client_name !== (contact?.name ?? originalContact?.name) || preview.client_name !== selectedContact.name ||
+          preview.phone_hint !== selectedContact.phone_hint ||
+          (contact ? preview.phone_hint !== '•••• ' + contact.phone.slice(-4) : preview.phone_hint !== originalContact?.phone_hint) ||
+          preview.service_name !== service.name || preview.resource_name !== resource.name ||
+          preview.price !== service.price_estimate || preview.duration_minutes !== service.duration_minutes) {
+        setError('Проверьте итоговые параметры перед записью.'); return
+      }
+      candidateId = previewBlock.confirmation_id
+      savePendingApproval(businessId, { surface, confirmationId: candidateId, operation: 'prepare_booking' })
+      confirmationId = previewBlock.confirmation_id
+      setDirectRecovery(true)
+      blockedConfirm.current = confirmationId
+      setUncertain(true); setStructuredUnknown(true)
+      const result = await api.adminScheduleDispatch(businessId, 'confirm', surface,
+        { confirmation_id: confirmationId, revision: previewBlock.revision, accept: true, booking_display: preview }, controller.signal)
+      assertLive()
+      if (!verifiedReceipt('prepare_booking', preview, result.booking_receipt)) throw new Error('Missing receipt')
+      clearPendingApproval(businessId, confirmationId)
+      setBookedId((result.booking_receipt as { booking_id: number }).booking_id)
+      setMessages([]); savedContact.current = null
+      setDirectRecovery(false); setUncertain(false); setStructuredUnknown(false); onRefresh()
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const saved = readPendingApproval(businessId)
+        if (confirmationId || saved?.confirmationId === candidateId && candidateId !== null) {
+          setDirectRecovery(true); setUncertain(true); setStructuredUnknown(true)
+          setError('Результат не подтверждён. Сначала проверьте квитанцию, не повторяйте запись.')
+        } else if (saved) {
+          setUncertain(true); setStructuredUnknown(true)
+          setError('Есть другая незавершённая запись. Закройте карточку и проверьте её результат.')
+        } else if (!createdContact && duplicateContact(error)) {
+          setError('Такой телефон уже есть в CRM. Найдите и выберите существующего клиента.')
+        } else setError(createdContact ? 'Клиент сохранён. Запись не подтверждена, проверьте карточку.' : 'Не удалось сохранить клиента или подготовить запись. Проверьте данные.')
+      }
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); onLock(false) }
     }
   }
   // The shared dispatcher returns an edited card followed by its acknowledgement.
@@ -326,6 +474,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const receipt = result.booking_receipt
       if (!verifiedReceipt(payload.operation, payload.preview, receipt)) return null
       clearPendingApproval(businessId, id)
+      if (directRecovery) {
+        setBookedId((receipt as { booking_id: number }).booking_id)
+        setMessages([]); savedContact.current = null; setDirectRecovery(false)
+      }
       setUncertain(false); setStructuredUnknown(false); onRefresh()
       return receipt
     } catch {
@@ -343,6 +495,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     void send('confirm', { confirmation_id: currentCard.confirmation_id, revision: currentCard.revision, accept })
   }
 
+  if (bookedId !== null) return <div className="sched-dispatch" hidden={!visible}><p className="sched-dispatch-slot" role="status"><Check size={18}/> Запись №{bookedId} создана</p></div>
   return <div className="sched-dispatch" hidden={!visible}>
     {busy && <p className="sched-dispatch-progress" role="status"><Loader2 size={17} className="animate-spin" /> Проверяю данные…</p>}
     {error && <p role="alert">{error}</p>}
@@ -355,9 +508,9 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       <button type="button" className="ds-btn ds-btn--ghost" onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>
     </div>}
     {currentCard?.booking_preview && currentCard.booking_operation ? <BookingSdkConfirmation
-      key={currentCard.confirmation_id + ':' + currentCard.revision}
+      key={currentCard.confirmation_id + ':' + currentCard.revision + (directRecovery ? ':recovery' : '')}
       operation={currentCard.booking_operation} preview={currentCard.booking_preview} businessId={businessId}
-      disabled={busy || !visible || currentCard.paid} state={currentCard.state}
+      disabled={busy || !visible || currentCard.paid} state={directRecovery ? 'confirmed' : currentCard.state}
       onConfirm={payload => structuredAction(payload, 'confirm')} onReceipt={payload => structuredAction(payload, 'result')}
       onEdit={pending ? () => { if (!request.current && !uncertain) onVoice() } : undefined} /> : currentCard && !currentCard.booking_preview && !currentCard.booking_operation && <div className="sched-dispatch-card" aria-label="Карточка записи">
       <div className="sched-dispatch-head">
@@ -391,11 +544,11 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (block.type === 'admin_booking_draft') {
         const numbers = privateNumbers.current.get(block.params.phone_hint ?? '')
         return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
-          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
+          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} book={(params, contact, original) => void bookDraft(params, contact, original)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
       }
       if (block.type === 'chips' && catalogueChoices(blocks[index - 1], block)) return null
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">
-        {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || draftDirty}
+        {block.items.filter(chip => !(hasDraft && chip.capability === 'create_booking')).map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain || draftDirty}
           onClick={() => sendChip(chip)}>{chip.label}</button>)}
       </div>
       if (block.type === 'clarification') return <div key={index} className="sched-dispatch-chips">
@@ -423,6 +576,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       .filter(b => b.type === 'chips').map((block, index) => block.type === 'chips' && <div className="sched-dispatch-chips" key={index}>
         {block.items.map((chip, i) => <button key={i} type="button" className="ds-btn ds-btn--ghost" disabled={busy || uncertain} onClick={() => sendChip(chip)}>{chip.label}</button>)}
       </div>)}
+    {!hasDraft && !currentCard && !busy && !uncertain && <button type="button" className="ds-btn ds-btn--ghost" onClick={onManual}>Записать вручную</button>}
     {pending && !showFollowup && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setShowFollowup(true); requestAnimationFrame(() => followupInput.current?.focus()) }}>Уточнить текстом</button>}
     {(!hasDraft && (!pending || showFollowup)) && <form className="sched-dispatch-followup" onSubmit={event => { event.preventDefault(); sendText(followup) }}>
       <label htmlFor="schedule-dispatch-followup">Уточнить или изменить</label>
