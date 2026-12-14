@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
-import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, type PhoneCountry } from './bookingContactPhone'
+import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, maskDictatedPhone, type PhoneParts, type PhoneCountry } from './bookingContactPhone'
 import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
 import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
@@ -44,32 +44,30 @@ function catalogueChoices(block: ScheduleDispatchBlock | undefined, next: Schedu
   return valid ? next.items : null
 }
 
-// Keep the full contact number in the private booking form, not in model history.
-function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
-  return text.replace(/(?<!\d)(?:\+375[ ()-]*\d(?:[ ()-]*\d){8}|(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9})(?!\d)/g, phone => {
-    const digits = phone.replace(/\D/g, '')
-    const hint = digits.slice(-4)
-    const numbers = privateNumbers.get(hint) ?? new Set<string>()
-    numbers.add(phone.startsWith('+375') ? '+' + digits : '+7' + digits.slice(1))
-    privateNumbers.set(hint, numbers)
-    return '…' + hint
-  })
-}
-
 type Draft = Extract<ScheduleDispatchBlock, { type: 'admin_booking_draft' }>
 
-function BookingDraft({ block, busy, privatePhone, apply, createContact, book, onVoice, onDirty }: {
-  block: Draft; busy: boolean; privatePhone: string; apply: (params: Record<string, string>) => void;
+type PrivateContact = { name: string; phone: PhoneParts; showNew: boolean; ambiguous: boolean }
+type ScopedContact = { messageId: string; contact: PrivateContact }
+const emptyPhone = () => phoneParts('', preferredPhoneCountry())
+const draftIn = (message?: ScheduleDispatchMessage) => message?.blocks.find((block): block is Draft => block.type === 'admin_booking_draft')
+
+function BookingDraft({ block, busy, privateContact, onPrivateChange, apply, createContact, book, onVoice, onDirty }: {
+  block: Draft; busy: boolean; privateContact?: PrivateContact; onPrivateChange: (contact: PrivateContact) => void; apply: (params: Record<string, string>) => void;
   createContact: (name: string, phone: string, params: Record<string, string>) => void;
   book: (params: Record<string, string>, contact: { name: string; phone: string } | null, original: Draft) => void;
-  onVoice: () => void; onDirty: (dirty: boolean) => void
+  onVoice: (params?: Record<string, string>) => void; onDirty: (dirty: boolean) => void
 }) {
   const [values, setValues] = useState(block.params)
-  const [phone, setPhone] = useState(() => phoneParts(privatePhone, preferredPhoneCountry()))
-  const number = phone.invalid ? null : fullPhone(phone.country, phone.digits)
-  const [name, setName] = useState(block.params.client_name ?? '')
+  const [phone, setPhone] = useState(() => privateContact?.phone ?? emptyPhone())
+  const [ambiguous, setAmbiguous] = useState(privateContact?.ambiguous ?? false)
+  const number = phone.invalid || ambiguous ? null : fullPhone(phone.country, phone.digits)
+  const missingDigits = nationalLength(phone.country) - phone.digits.length
+  const phoneError = ambiguous ? 'Номер не удалось однозначно определить. Уточните его полностью.' : phone.invalid ? 'Введите номер с кодом +7 или +375.' : phone.digits && !number
+    ? (missingDigits > 0 ? `Не хватает цифр: ${missingDigits}. Уточните номер.` : 'В номере лишние цифры. Уточните номер.') : ''
+  const [name, setName] = useState(privateContact?.name ?? block.params.client_name ?? '')
   const [clientQuery, setClientQuery] = useState(block.params.client_name ?? '')
-  const [showNewContact, setShowNewContact] = useState(!!block.params.client_name && !block.contacts.length)
+  const [showNewContact, setShowNewContact] = useState(privateContact?.showNew ?? (!!block.params.client_name && !block.contacts.length))
+  const [showSearch, setShowSearch] = useState(false)
   const needsClient = !values.contact_key
   const update = (key: string, value: string) => setValues(prev => {
     const next = { ...prev, [key]: value }
@@ -85,6 +83,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
   const selectedCustomer = block.contacts.some(item => item.key === values.contact_key && crmKey.test(item.key))
   const canBook = slotChecked && !!service && (selectedCustomer || needsClient && validNew)
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  useEffect(() => { onPrivateChange({ name, phone, showNew: showNewContact, ambiguous }) }, [name, phone, showNewContact, ambiguous, onPrivateChange])
   function searchClient() {
     if (busy || clientQuery.trim().length < 2 || clientQuery.trim().length > 100) return
     const next: Record<string, string> = { ...cleaned(), client_name: clientQuery.trim() }
@@ -95,19 +94,20 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
   return <section className="sched-dispatch-card" aria-label="Черновик записи">
     <div className="sched-dispatch-head"><h3>Новая запись</h3><span className="sched-draft-status">Черновик</span></div>
     <div className="sched-dispatch-fields">
-      <div className="sched-dispatch-field">
+      {(block.contacts.length > 0 || !showNewContact || !needsClient) && <div className="sched-dispatch-field">
         {block.contacts.length > 0 ? <BookingSdkPicker id="draft-contact" label="Клиент" value={values.contact_key ?? ''} disabled={busy}
           choices={block.contacts.map(contact => ({ value: contact.key, label: [contact.name, contact.phone_hint].filter(Boolean).join(' ') }))}
           onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next: Record<string, string> = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
-      </div>
+      </div>}
       {service && (service.price_estimate != null || service.duration_minutes != null) && <div className="sched-draft-summary">{service.duration_minutes != null && <span>{service.duration_minutes} мин</span>}{service.price_estimate != null && <span>{service.price_estimate} ₽ по каталогу</span>}</div>}
-      {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
+      {block.params.phone_hint && !(needsClient && showNewContact) && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
         choices={block.services.map(item => ({ value: item.id, label: item.name }))}
         onChange={value => update('service_id', value)} /></div>
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-resource" label="Мастер" value={values.resource_id ?? ''} disabled={busy}
         choices={block.resources.map(item => ({ value: item.id, label: item.name }))}
-        onChange={value => update('resource_id', value)} /></div>
+        onChange={value => update('resource_id', value)} />
+        {!values.resource_id && <small role="status">Уточните мастера или выберите его в карточке.</small>}</div>
       <div className="sched-dispatch-field"><label htmlFor="draft-day">Дата (Москва)</label><input id="draft-day" className="ds-input" type="date" disabled={busy}
         value={values.day ?? ''} onChange={event => update('day', event.target.value)} /></div>
       <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
@@ -125,31 +125,33 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
         : <p>Нет свободных вариантов. Выберите другую дату или мастера.</p>}
     </div>}
     {needsClient && <div className="sched-client-request">
-      <strong>Кого записать?</strong>
-      <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
+      {!showNewContact && <strong>Кого записать?</strong>}
+      {(!showNewContact || showSearch) && <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
         <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={100} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
         <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || clientQuery.trim().length < 2} aria-label="Найти клиента"><Search size={17}/></button>
-      </form>
+      </form>}
       <div className="sched-client-actions">
-        <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Назвать голосом</button>
+        <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => onVoice(dirty ? cleaned() : undefined)}><Mic size={16}/> {showNewContact ? 'Уточнить голосом' : 'Назвать голосом'}</button>
         {!showNewContact && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setName(clientQuery.trim()); setShowNewContact(true) }}>Новый клиент</button>}
+        {showNewContact && !showSearch && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setClientQuery(name); setShowSearch(true) }}>Найти в CRM</button>}
       </div>
     </div>}
     {showNewContact && needsClient && <div className="sched-dispatch-followup">
-      <label htmlFor="draft-name">Новый клиент — имя и телефон</label>
+      <label htmlFor="draft-name">Клиент</label>
       <input id="draft-name" aria-label="Имя нового клиента" className="ds-input" placeholder="Имя клиента" value={name} maxLength={160} disabled={busy} onChange={event => setName(event.target.value)} />
       <label htmlFor="draft-phone">Телефон</label>
       <div className="sched-phone-input">
         <select aria-label="Код страны" className="ds-input" value={phone.country} disabled={busy} onChange={event => {
           const country = event.target.value as PhoneCountry
           rememberPhoneCountry(country)
-          setPhone(prev => ({ country, digits: prev.digits }))
+          setAmbiguous(false)
+          setPhone(prev => ({ country, digits: prev.digits, invalid: prev.invalid }))
         }}><option value="+7">+7</option><option value="+375">+375</option></select>
         <input id="draft-phone" aria-label="Телефон нового клиента" type="tel" inputMode="tel" autoComplete="off" className="ds-input"
           placeholder={phonePlaceholder(phone.country)} value={formatNationalPhone(phone.country, phone.digits)}
-          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phone.invalid ? 'draft-phone-error' : undefined} />
+          maxLength={32} disabled={busy} onChange={event => { setAmbiguous(false); setPhone(phoneParts(event.target.value, phone.country)) }} aria-invalid={ambiguous || phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phoneError ? 'draft-phone-error' : undefined} />
       </div>
-      {phone.invalid && <small id="draft-phone-error" role="alert">Введите номер с кодом +7 или +375.</small>}
+      {phoneError && <small id="draft-phone-error" role="alert">{phoneError}</small>}
       {!slotChecked && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !validNew}
         onClick={() => { if (number) createContact(name.trim(), number, cleaned()) }}>Добавить клиента</button>}
     </div>}
@@ -157,7 +159,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
       {slotChecked && service && (!needsClient || showNewContact) && <button type="button" className="ds-btn ds-btn--primary sched-book-submit" disabled={busy || !canBook}
         onClick={event => { if (event.nativeEvent.isTrusted && canBook) book(cleaned(), needsClient && number ? { name: name.trim(), phone: number } : null, block) }}>Записать</button>}
       {dirty && !slotChecked && <button type="button" className="ds-btn ds-btn--primary" disabled={busy} onClick={() => apply(cleaned())}>Применить изменения</button>}
-      {!needsClient && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Уточнить голосом</button>}
+      {!needsClient && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => onVoice(dirty ? cleaned() : undefined)}><Mic size={16}/> Уточнить голосом</button>}
       {dirty && !slotChecked && !block.missing.length && <p>Перед записью проверьте изменённые параметры.</p>}
     </div>
   </section>
@@ -194,7 +196,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const [uncertain, setUncertain] = useState(false)
   const [structuredUnknown, setStructuredUnknown] = useState(false)
   const request = useRef<AbortController | null>(null)
-  const privateNumbers = useRef(new Map<string, Set<string>>())
+  const privateDraft = useRef<ScopedContact | null>(null)
   const [draftDirty, setDraftDirty] = useState(false)
   const [bookedId, setBookedId] = useState<number | null>(null)
   const [directRecovery, setDirectRecovery] = useState(false)
@@ -214,7 +216,24 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     onLock(true)
     if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); setUncertain(true) }
     try {
-      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text, privateNumbers.current) } : values
+      const previousMessage = messages[messages.length - 1]
+      const previousDraft = draftIn(previousMessage)
+      const previousPrivate = privateDraft.current?.messageId === previousMessage?.id ? privateDraft.current?.contact : undefined
+      const numbers = new Map<string, Set<string>>()
+      const text = operation === 'messages' && typeof values.text === 'string' ? values.text : null
+      const newBooking = text !== null && /^\s*(?:нов(?:ая|ую) запись|(?:ещ[её]|также)\s+(?:запиши|записать)|запиши\s+(?:другого|другую))/i.test(text)
+      const masked = text === null ? null : maskDictatedPhone(text, numbers, previousPrivate?.phone.country ?? preferredPhoneCountry(), !!previousDraft && !previousDraft.params.contact_key && !newBooking)
+      let payload = masked === null ? values : { ...values, text: masked }
+      // A standalone phone correction has exact semantics. Use the existing
+      // read-only draft preparation, rather than asking a model to infer which field changed.
+      const phoneOnly = masked?.match(/^\s*(?:(?:номер(?:\s+телефона)?|телефон)\s*[:=]?\s*)?…(\d{4})[.!?]?\s*$/i)
+      if (previousDraft && !newBooking && phoneOnly && numbers.size === 1 && numbers.get(phoneOnly[1])?.size === 1) {
+        const params: Record<string, string> = { ...previousDraft.params, phone_hint: phoneOnly[1] }
+        if (previousPrivate?.name.trim()) params.client_name = previousPrivate.name.trim()
+        delete params.contact_key
+        const { text: _text, ...rest } = values
+        payload = { ...rest, chip: { label: 'Уточнить телефон', capability: 'prepare_admin_booking_draft', params } }
+      }
       const result = await api.adminScheduleDispatch(businessId, operation, surface, payload, controller.signal)
       if (controller.signal.aborted) return
       if (!Array.isArray(result.messages)) throw new Error('Invalid dispatcher response')
@@ -224,6 +243,22 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const last = replies[replies.length - 1]
       const prev = replies[replies.length - 2]
       if (!replies.length) throw new Error('Empty dispatcher response')
+      const nextDraft = draftIn(last)
+      if (nextDraft && !nextDraft.params.contact_key) {
+        const sameName = !newBooking && !!previousDraft && (previousDraft.params.client_name ?? '').trim().toLowerCase() === (nextDraft.params.client_name ?? '').trim().toLowerCase()
+        const sameHint = !!previousDraft && (previousDraft.params.phone_hint ?? '') === (nextDraft.params.phone_hint ?? '')
+        const carried = sameName && sameHint && !previousDraft?.params.contact_key ? previousPrivate : undefined
+        const candidates = numbers.get(nextDraft.params.phone_hint ?? '')
+        const candidateCount = [...numbers.values()].reduce((count, items) => count + items.size, 0)
+        const recognized = candidateCount === 1 && candidates?.size === 1 && !!nextDraft.params.phone_hint ? [...candidates][0] : undefined
+        const ambiguous = candidateCount > 0 ? !recognized : carried?.ambiguous ?? false
+        const phone = recognized ? phoneParts(recognized, previousPrivate?.phone.country ?? preferredPhoneCountry()) : candidateCount ? emptyPhone() : carried?.phone ?? emptyPhone()
+        privateDraft.current = { messageId: last.id, contact: {
+          name: sameName ? previousPrivate?.name ?? nextDraft.params.client_name ?? '' : nextDraft.params.client_name ?? '',
+          phone, ambiguous,
+          showNew: !!recognized || ambiguous || !!carried?.showNew || (!!nextDraft.params.client_name && !nextDraft.contacts.length),
+        } }
+      } else privateDraft.current = null
       setMessages(operation === 'state' ? [prev, last].filter((m): m is ScheduleDispatchMessage => !!m) : replies)
       if (operation === 'confirm' || recover) {
         // A state read is not proof of an executed booking. Keep approval disabled
@@ -235,6 +270,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       setDraftDirty(false)
       setFollowup('')
       setShowFollowup(false)
+      return last
     } catch {
       if (controller.signal.aborted) return
       setError(operation === 'confirm' || recover
@@ -280,6 +316,18 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
   const latest = messages[messages.length - 1]
   function applyDraft(params: Record<string, string>) {
     sendChip({ label: 'Уточнить карточку записи', capability: 'prepare_admin_booking_draft', params })
+  }
+  async function clarifyDraft(params?: Record<string, string>) {
+    if (request.current || uncertain) return
+    if (params) {
+      const reply = await send('messages', { chip: { label: 'Уточнить карточку записи', capability: 'prepare_admin_booking_draft', params }, mode: 'text', client_key: crypto.randomUUID() })
+      const verified = draftIn(reply)
+      if (!verified || !['service_id', 'resource_id', 'day', 'time', 'contact_key'].every(key => (verified.params[key] ?? '') === (params[key] ?? ''))) {
+        setError('Проверьте изменённые параметры перед голосовым уточнением.')
+        return
+      }
+    }
+    onVoice()
   }
   async function createContact(name: string, phone: string, params: Record<string, string>) {
     if (request.current || uncertain) return
@@ -542,9 +590,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     </div>}
     {blocks.map((block, index) => {
       if (block.type === 'admin_booking_draft') {
-        const numbers = privateNumbers.current.get(block.params.phone_hint ?? '')
+        const local = privateDraft.current?.messageId === latest?.id ? privateDraft.current?.contact : undefined
         return <BookingDraft key={(latest?.id ?? '') + ':' + index} block={block} busy={busy || uncertain}
-          privatePhone={numbers?.size === 1 ? [...numbers][0] : ''} apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} book={(params, contact, original) => void bookDraft(params, contact, original)} onVoice={() => { if (!request.current && !uncertain) onVoice() }} onDirty={setDraftDirty} />
+          privateContact={local} onPrivateChange={contact => { if (latest) privateDraft.current = { messageId: latest.id, contact } }}
+          apply={applyDraft} createContact={(name, phone, params) => void createContact(name, phone, params)} book={(params, contact, original) => void bookDraft(params, contact, original)} onVoice={params => void clarifyDraft(params)} onDirty={setDraftDirty} />
       }
       if (block.type === 'chips' && catalogueChoices(blocks[index - 1], block)) return null
       if (block.type === 'chips') return <div key={index} className="sched-dispatch-chips">

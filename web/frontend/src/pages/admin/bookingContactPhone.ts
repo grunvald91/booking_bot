@@ -33,3 +33,57 @@ export function formatNationalPhone(country: PhoneCountry, digits: string) {
   return [digits.slice(0, first), digits.slice(first, first+3), digits.slice(first+3, first+5), digits.slice(first+5)]
     .filter(Boolean).map((part, i) => i === 0 ? part : (i === 1 ? ' ' : '-') + part).join('')
 }
+
+
+// The dispatcher receives only a suffix, even when dictation is incomplete.
+// Explicit repeat words carry evidence; a flattened "30" does not.
+const repeatCounts: Record<string, number> = { два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9 }
+const repeatDigits: Record<string, string> = {
+  нуля: '0', нулей: '0', единицы: '1', единиц: '1', двойки: '2', двоек: '2',
+  тройки: '3', троек: '3', четверки: '4', четверок: '4', пятерки: '5', пятерок: '5',
+  шестерки: '6', шестерок: '6', семерки: '7', семерок: '7', восьмерки: '8', восьмерок: '8', девятки: '9', девяток: '9',
+}
+const repeatCount = '(?:[2-9]|' + Object.keys(repeatCounts).join('|') + ')'
+const repeatDigit = '(?:' + Object.keys(repeatDigits).map(word => word.replace(/е/g, '[её]')).join('|') + ')'
+const repeatToken = repeatCount + '\\s+' + repeatDigit
+const repeatPattern = new RegExp('(' + repeatCount + ')\\s+(' + repeatDigit + ')(?![а-яё])', 'gi')
+// Do not consume a following clock time as part of a phone number.
+const token = '(?:' + repeatToken + '|\\d+(?![\\d:]))'
+const sequence = token + '(?:[ \\t()-]+(?!\\d{1,2}:)' + token + ')*'
+const labelledPhone = new RegExp('((?:^|[^а-яё])(?:номер(?:\\s+телефона)?|телефон)\\s*[:=]?\\s*)(\\+?' + sequence + ')(?![\\dа-яё])', 'gi')
+// A country/trunk prefix is strong evidence even without the word "phone".
+const prefixedPhone = new RegExp('(?<![\\dа-яё+])(?:\\+375|\\+7|8)[ \\t()-]*' + sequence + '(?![\\dа-яё])', 'gi')
+const onlyPhone = new RegExp('^\\s*(\\+?' + sequence + ')\\s*[.!?]?\\s*$', 'i')
+const expandRepeats = (raw: string) => raw.replace(repeatPattern, (_, count: string, digit: string) => {
+  const n = repeatCounts[count.toLowerCase()] ?? Number(count)
+  return repeatDigits[digit.toLowerCase().replace(/ё/g, 'е')].repeat(n)
+})
+
+// This map belongs to one dispatch turn, not the conversation history.
+// Never infer missing digits from the length of a phone number.
+export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<string>>, fallback: PhoneCountry, inDraft = false): string {
+  const capture = (raw: string) => {
+    const expanded = expandRepeats(raw)
+    const digits = expanded.replace(/\D/g, '')
+    const hint = digits.length >= 4 ? digits.slice(-4) : ''
+    const trunk = digits.startsWith('8') && (/^8[ \t()-]/.test(expanded) ||
+      digits.length === 11 || digits.length === 10 && fallback === '+7')
+    const normalized = expanded.startsWith('+') ? expanded.replace(/[^\d+]/g, '') :
+      digits.length === 12 && digits.startsWith('375') ? '+' + digits :
+      digits.length === 11 && digits.startsWith('7') ? '+' + digits :
+      trunk ? '+7' + digits.slice(1) : fallback + digits
+    const numbers = privateNumbers.get(hint) ?? new Set<string>()
+    numbers.add(normalized)
+    privateNumbers.set(hint, numbers)
+    return '…' + hint
+  }
+  const enoughDigits = (raw: string) => expandRepeats(raw).replace(/\D/g, '').length >= 7
+  // A standalone sequence in an open draft is a clarification, not a new
+  // booking or a time. Short numbers must not be interpreted as phones.
+  const standalone = inDraft ? text.match(onlyPhone) : null
+  if (standalone && enoughDigits(standalone[1]) && !/^20\d{6}$/.test(standalone[1])) return 'Телефон: ' + capture(standalone[1])
+  return text.replace(labelledPhone, (match, label: string, raw: string) => {
+    if (!/телефон/i.test(label) && !raw.startsWith('+') && !enoughDigits(raw)) return match
+    return label + capture(raw)
+  }).replace(prefixedPhone, raw => enoughDigits(raw) ? capture(raw) : raw)
+}

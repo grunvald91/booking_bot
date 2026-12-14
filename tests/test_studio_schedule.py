@@ -742,7 +742,7 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.json(), {"text": "Запиши на стрижку", "empty": False})
             self.assertEqual(result.headers["cache-control"], "no-store")
             recognize.assert_awaited_once_with(b"sample audio", "audio/webm", self.owner_id,
-                                              self.day, 1200, "v" * 40)
+                                              self.day, 1200, "v" * 40, ("Мария",), ("Стрижка",))
         async with self.sessions() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(Booking)), 4)
 
