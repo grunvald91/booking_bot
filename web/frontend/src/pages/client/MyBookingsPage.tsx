@@ -572,7 +572,7 @@ export function MyBookingsPage() {
   // ── Booking card renderer ──
   const renderBookingCard = (booking: Booking) => {
     const statusAllowsModify = booking.status === 'confirmed' || booking.status === 'pending'
-    const canCancel = online && (booking.can_cancel !== undefined ? booking.can_cancel : statusAllowsModify)
+    const canCancel = online && booking.can_cancel === true
     const canReschedule = online && (booking.can_reschedule !== undefined ? booking.can_reschedule : statusAllowsModify)
     const canModify = canCancel || canReschedule
     const canAddCalendar = booking.status !== 'cancelled' && booking.status !== 'completed' && !isPast(booking.date)

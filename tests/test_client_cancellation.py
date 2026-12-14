@@ -103,12 +103,14 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         self.http = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         self.addAsyncCleanup(self.http.aclose)
 
+        self.committed_deliveries = []
         # Verify the booking commit is visible from the delivery session.
         async def delivery(bookings, db, event, **kwargs):
             self.assertEqual(event, "booking_cancelled")
             saved = await db.get(Booking, bookings[0].id)
             self.assertEqual(saved.status, "cancelled")
             self.assertIsNone(saved.subscription_usage_id)
+            self.committed_deliveries.append(saved.id)
 
         self.dispatch = AsyncMock(side_effect=delivery)
         for target, value in (
@@ -336,3 +338,4 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(int(response.status_code == 200) + callback.message.edit_text.await_count, 1)
         await self.assert_saved(booking_id, "cancelled", sub_id, usage_id, version=2)
         self.dispatch.assert_awaited_once()
+        self.assertEqual(self.committed_deliveries, [booking_id])
