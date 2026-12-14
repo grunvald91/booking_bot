@@ -2,15 +2,26 @@ import { useEffect, useState } from 'react'
 
 type Result<T> = { status: 'loading' } | { status: 'success'; data: T } | { status: 'error'; error: unknown }
 
-/** A request belongs to a render scope, not merely to a mounted component. */
+/** A request belongs to a render scope, not merely to a mounted component.
+ * Pass a stable loader (module function or useCallback). */
 export function useScopedQuery<T>(scope: string | null, load: (signal: AbortSignal) => Promise<T>) {
-  const [attempt, setAttempt] = useState(0)
-  const [settled, setSettled] = useState<{ scope: string; attempt: number; result: Result<T> } | null>(null)
+  const [state, setState] = useState<{ scope: string | null; attempt: number; result: Result<T> }>(() => ({
+    scope, attempt: 0, result: { status: 'loading' },
+  }))
+  const attempt = state.attempt
+  if (state.scope !== scope) {
+    // Reset before commit, including A -> B -> A while B is pending.
+    setState({ scope, attempt: 0, result: { status: 'loading' } })
+  }
+
   useEffect(() => {
     if (scope === null) return
     const controller = new AbortController()
     const finish = (result: Result<T>) => {
-      if (!controller.signal.aborted) setSettled({ scope, attempt, result })
+      if (!controller.signal.aborted) {
+        setState(current => current.scope === scope && current.attempt === attempt
+          ? { ...current, result } : current)
+      }
     }
     void Promise.resolve().then(() => {
       controller.signal.throwIfAborted()
@@ -19,8 +30,10 @@ export function useScopedQuery<T>(scope: string | null, load: (signal: AbortSign
     return () => controller.abort()
   }, [scope, load, attempt])
 
-  // Never render A's result in the first render of B, even before effect cleanup.
-  const result: Result<T> = scope !== null && settled && settled.scope === scope && settled.attempt === attempt
-    ? settled.result : { status: 'loading' }
-  return { ...result, retry: () => setAttempt(n => n + 1) }
+  const result: Result<T> = scope !== null && state.scope === scope ? state.result : { status: 'loading' }
+  return {
+    ...result,
+    retry: () => setState(current => current.scope === scope
+      ? { ...current, attempt: current.attempt + 1, result: { status: 'loading' } } : current),
+  }
 }
