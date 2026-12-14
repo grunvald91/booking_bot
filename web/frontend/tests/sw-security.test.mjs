@@ -353,15 +353,15 @@ function manualClock() {
   }
 }
 
-test('stalled navigation is aborted, uses only the approved offline route and recovers on next request', async () => {
+test('stalled navigation preserves original request, falls back and recovers on next request', async () => {
   const clock = manualClock()
   let online = false
-  let aborted = 0
-  const h = createHarness(async (_request, { signal }) => {
+  let lateResponse
+  let discarded = 0
+  const h = createHarness(async (_request, options) => {
+    assert.equal(options, undefined, 'do not alter navigation Request metadata')
     if (online) return response('new live page', 'text/html')
-    return new Promise((_, reject) => {
-      signal.addEventListener('abort', () => { aborted++; reject(Error('aborted')) }, { once: true })
-    })
+    return new Promise(resolve => { lateResponse = resolve })
   }, { clock })
   await h.dispatch('install').done
   await h.dispatch('activate').done
@@ -371,9 +371,11 @@ test('stalled navigation is aborted, uses only the approved offline route and re
     assert.deepEqual(clock.delays(), [15000])
     clock.expire()
     assert.match(await (await pending).text(), expected)
+    lateResponse({ body: { cancel: async () => { discarded++ } } })
+    await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(clock.delays(), [])
   }
-  assert.equal(aborted, 2)
+  assert.equal(discarded, 2)
   assert.equal(h.networkRequests.length, before + 2, 'no automatic retries')
   online = true
   assert.equal(await (await h.request('/studio/team')).text(), 'new live page')
