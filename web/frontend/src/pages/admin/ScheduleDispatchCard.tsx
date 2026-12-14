@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
-import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, type PhoneCountry } from './bookingContactPhone'
+import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, maskDictatedPhone, type PhoneCountry } from './bookingContactPhone'
 import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
 import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
@@ -44,18 +44,6 @@ function catalogueChoices(block: ScheduleDispatchBlock | undefined, next: Schedu
   return valid ? next.items : null
 }
 
-// Keep the full contact number in the private booking form, not in model history.
-function maskPhone(text: string, privateNumbers: Map<string, Set<string>>) {
-  return text.replace(/(?<!\d)(?:\+375[ ()-]*\d(?:[ ()-]*\d){8}|(?:\+7|8)[ ()-]*\d(?:[ ()-]*\d){9})(?!\d)/g, phone => {
-    const digits = phone.replace(/\D/g, '')
-    const hint = digits.slice(-4)
-    const numbers = privateNumbers.get(hint) ?? new Set<string>()
-    numbers.add(phone.startsWith('+375') ? '+' + digits : '+7' + digits.slice(1))
-    privateNumbers.set(hint, numbers)
-    return '…' + hint
-  })
-}
-
 type Draft = Extract<ScheduleDispatchBlock, { type: 'admin_booking_draft' }>
 
 function BookingDraft({ block, busy, privatePhone, apply, createContact, book, onVoice, onDirty }: {
@@ -67,6 +55,9 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
   const [values, setValues] = useState(block.params)
   const [phone, setPhone] = useState(() => phoneParts(privatePhone, preferredPhoneCountry()))
   const number = phone.invalid ? null : fullPhone(phone.country, phone.digits)
+  const missingDigits = nationalLength(phone.country) - phone.digits.length
+  const phoneError = phone.invalid ? 'Введите номер с кодом +7 или +375.' : phone.digits && !number
+    ? (missingDigits > 0 ? `Не хватает цифр: ${missingDigits}. Уточните номер.` : 'В номере лишние цифры. Уточните номер.') : ''
   const [name, setName] = useState(block.params.client_name ?? '')
   const [clientQuery, setClientQuery] = useState(block.params.client_name ?? '')
   const [showNewContact, setShowNewContact] = useState(!!block.params.client_name && !block.contacts.length)
@@ -101,7 +92,7 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
           onChange={value => { const contact = block.contacts.find(item => item.key === value); setValues(prev => { const next: Record<string, string> = { ...prev, contact_key: value }; delete next.phone_hint; delete next.client_name; if (contact) next.client_name = contact.name; return next }) }} /> : <><small>Клиент</small><strong>{block.params.client_name || 'Не указан'}</strong></>}
       </div>
       {service && (service.price_estimate != null || service.duration_minutes != null) && <div className="sched-draft-summary">{service.duration_minutes != null && <span>{service.duration_minutes} мин</span>}{service.price_estimate != null && <span>{service.price_estimate} ₽ по каталогу</span>}</div>}
-      {block.params.phone_hint && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
+      {block.params.phone_hint && !(needsClient && showNewContact) && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
         choices={block.services.map(item => ({ value: item.id, label: item.name }))}
         onChange={value => update('service_id', value)} /></div>
@@ -125,13 +116,13 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
         : <p>Нет свободных вариантов. Выберите другую дату или мастера.</p>}
     </div>}
     {needsClient && <div className="sched-client-request">
-      <strong>Кого записать?</strong>
-      <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
+      {!showNewContact && <strong>Кого записать?</strong>}
+      {!showNewContact && <form className="sched-client-search" onSubmit={event => { event.preventDefault(); searchClient() }}>
         <input aria-label="Поиск клиента по имени" className="ds-input" value={clientQuery} maxLength={100} placeholder="Имя клиента" disabled={busy} onChange={event => setClientQuery(event.target.value)} />
         <button type="submit" className="ds-btn ds-btn--ghost" disabled={busy || clientQuery.trim().length < 2} aria-label="Найти клиента"><Search size={17}/></button>
-      </form>
+      </form>}
       <div className="sched-client-actions">
-        <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> Назвать голосом</button>
+        <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || dirty} onClick={onVoice}><Mic size={16}/> {showNewContact ? 'Уточнить голосом' : 'Назвать голосом'}</button>
         {!showNewContact && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy} onClick={() => { setName(clientQuery.trim()); setShowNewContact(true) }}>Новый клиент</button>}
       </div>
     </div>}
@@ -147,9 +138,10 @@ function BookingDraft({ block, busy, privatePhone, apply, createContact, book, o
         }}><option value="+7">+7</option><option value="+375">+375</option></select>
         <input id="draft-phone" aria-label="Телефон нового клиента" type="tel" inputMode="tel" autoComplete="off" className="ds-input"
           placeholder={phonePlaceholder(phone.country)} value={formatNationalPhone(phone.country, phone.digits)}
-          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phone.invalid ? 'draft-phone-error' : undefined} />
+          maxLength={32} disabled={busy} onChange={event => setPhone(phoneParts(event.target.value, phone.country))} aria-invalid={phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phoneError ? 'draft-phone-error' : undefined} />
       </div>
-      {phone.invalid && <small id="draft-phone-error" role="alert">Введите номер с кодом +7 или +375.</small>}
+      {phoneError && <small id="draft-phone-error" role="alert">{phoneError}</small>}
+      {!values.resource_id && <small role="status">Уточните мастера или выберите его в карточке.</small>}
       {!slotChecked && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !validNew}
         onClick={() => { if (number) createContact(name.trim(), number, cleaned()) }}>Добавить клиента</button>}
     </div>}
@@ -214,7 +206,7 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
     onLock(true)
     if (operation === 'confirm') { blockedConfirm.current = String(values.confirmation_id); setUncertain(true) }
     try {
-      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskPhone(values.text, privateNumbers.current) } : values
+      const payload = operation === 'messages' && typeof values.text === 'string' ? { ...values, text: maskDictatedPhone(values.text, privateNumbers.current, preferredPhoneCountry()) } : values
       const result = await api.adminScheduleDispatch(businessId, operation, surface, payload, controller.signal)
       if (controller.signal.aborted) return
       if (!Array.isArray(result.messages)) throw new Error('Invalid dispatcher response')
