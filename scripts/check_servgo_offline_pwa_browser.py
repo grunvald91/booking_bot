@@ -81,6 +81,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"detail":"Temporary payment-check failure"}')
             return
+        if self.path.startswith("/api/auth/me"):
+            gate = getattr(self.server, "auth_me_gate", None)
+            if gate is not None:
+                gate.wait(12)
         if self.path.startswith("/api/auth/session"):
             cookie = self.headers.get("Cookie", "")
             if "sg_shared=slow" in cookie:
@@ -883,7 +887,22 @@ def main(voice_only=False):
               "url": response.url.split("?", 1)[0],
               "status": response.status,
             }) if "/api/" in response.url else None)
-            page.goto(url + "/my", wait_until="load")
+            # A saved token is not proof of the current identity. Hold the
+            # actual auth response while inspecting the first rendered frame.
+            server.auth_me_gate = threading.Event()
+            seen_requests = []
+            page.on("request", lambda request: seen_requests.append(request.url))
+            try:
+                page.goto(url + "/my", wait_until="domcontentloaded")
+                page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+                assert page.locator("body > .bf-root").count() == 1
+                assert page.locator(".bf-tabbar").is_visible()
+                assert page.get_by_role("link", name="Профиль", exact=True).count() == 0
+                assert page.get_by_text(SERVICE, exact=False).count() == 0
+                assert not any("/api/my/bookings" in request for request in seen_requests)
+            finally:
+                server.auth_me_gate.set()
+                server.auth_me_gate = None
             try:
                 page.get_by_text(SERVICE, exact=False).first.wait_for(timeout=12000)
             except Exception:
@@ -991,6 +1010,10 @@ def main(voice_only=False):
             }) if "/api/" in response.url else None)
             owner_page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
             owner_page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+            assert owner_page.locator("body > .bf-root").count() == 1
+            assert owner_page.locator(".bf-tabbar").is_visible()
+            assert owner_page.locator(".ds-screen").count() == 0
+            assert owner_page.get_by_role("link", name="Профиль", exact=True).count() == 0
             owner_page.wait_for_timeout(3400)
             assert owner_page.url.endswith("/admin/schedule"), "Slow cookie login redirected prematurely"
             try:
