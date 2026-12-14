@@ -9,7 +9,9 @@ import vm from 'node:vm'
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const match = html.match(/<script id="seo-route-bootstrap">([\s\S]*?)<\/script>/)
 assert.ok(match, 'route-aware SEO script must be embedded in the HTML head')
-assert.ok(html.indexOf('id="seo-route-bootstrap"') < html.indexOf('/src/main.tsx'),
+const entryTag = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="\/src\/main\.tsx"[^>]*>/)
+assert.ok(entryTag, 'React module entry must exist')
+assert.ok(html.indexOf('id="seo-route-bootstrap"') < entryTag.index,
   'canonical must be set before React loads')
 
 function bootstrap(pathname) {
