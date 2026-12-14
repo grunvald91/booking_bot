@@ -71,7 +71,7 @@ test('caller cancellation is not a network timeout and pre-abort skips fetch', a
   assert.deepEqual(clock.delays(), [])
 })
 
-function apiHarness({ fetch, snapshot = null, offlineReadable = false }) {
+function apiHarness({ fetch, snapshot = null, offlineReadable = false, loadSnapshot, saveSnapshot }) {
   const clock = timers()
   let token = 'A'
   let loads = 0
@@ -80,9 +80,9 @@ function apiHarness({ fetch, snapshot = null, offlineReadable = false }) {
   const offline = {
     canSaveOffline: () => offlineReadable,
     offlineAccessStamp: () => 'stamp',
-    loadOfflineSnapshot: async () => { loads++; return snapshot },
+    loadOfflineSnapshot: async () => { loads++; return loadSnapshot ? loadSnapshot() : snapshot },
     publishOfflineSnapshotUsed: () => events.push('snapshot'),
-    saveOfflineSnapshot: async () => {},
+    saveOfflineSnapshot: async () => { if (saveSnapshot) await saveSnapshot() },
     invalidateOfflineAccess: async () => {},
   }
   const { api } = moduleFor('api/client.ts', {
@@ -223,4 +223,68 @@ test('network failure is not an empty result; retry can return a genuine zero', 
   await settle()
   assert.equal(h.render('stats').status, 'success')
   assert.equal(h.render('stats').data, 0)
+})
+
+test('deadline rejects non-cooperative work and cancellation does not hang', async () => {
+  const clock = timers()
+  const { withRequestDeadline } = moduleFor('api/requestDeadline.ts', clock)
+  const never = () => new Promise(() => {})
+  const pending = withRequestDeadline(50, false, undefined, never)
+  clock.fire()
+  await assert.rejects(pending, { name: 'RequestTimeoutError' })
+  const caller = new AbortController()
+  const cancelled = withRequestDeadline(50, false, caller.signal, never)
+  caller.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  assert.deepEqual(clock.delays(), [])
+})
+
+test('stalled successful response body can use authorized offline data', async () => {
+  const h = apiHarness({
+    fetch: async (_url, init) => ({ status: 200, ok: true, json: () => pendingUntilAbort(init.signal) }),
+    snapshot: { savedAt: 123, data: [{ id: 1 }] }, offlineReadable: true,
+  })
+  const pending = h.api.getAdminBookings('business_id=1')
+  await settle()
+  h.clock.fire()
+  assert.deepEqual(await pending, [{ id: 1 }])
+  assert.equal(h.loads(), 1)
+  assert.ok(!h.events.includes('servgo-api-online'))
+})
+
+test('stalled HTTP 401 body preserves auth error, never uses offline data', async () => {
+  const h = apiHarness({
+    fetch: async () => ({ status: 401, ok: false, text: () => new Promise(() => {}) }),
+    snapshot: { savedAt: 123, data: [{ id: 1 }] }, offlineReadable: true,
+  })
+  const pending = h.api.getAdminBookings('business_id=1')
+  await settle()
+  h.clock.fire()
+  await assert.rejects(pending, { name: 'ApiError', status: 401 })
+  assert.equal(h.loads(), 0)
+})
+
+test('stalled offline snapshot lookup has separate bounded deadline', async () => {
+  const h = apiHarness({
+    fetch: (_url, init) => pendingUntilAbort(init.signal),
+    offlineReadable: true, loadSnapshot: () => new Promise(() => {}),
+  })
+  const pending = h.api.getAdminBookings('business_id=1')
+  h.clock.fire()
+  await settle()
+  assert.deepEqual(h.clock.delays(), [2000])
+  h.clock.fire()
+  await assert.rejects(pending, { name: 'RequestTimeoutError', timeoutMs: 15000 })
+})
+
+test('stalled cache write does not hide valid network response', async () => {
+  const h = apiHarness({
+    fetch: async () => ({ status: 200, ok: true, json: async () => [{ id: 2 }] }),
+    offlineReadable: true, saveSnapshot: () => new Promise(() => {}),
+  })
+  const pending = h.api.getAdminBookings('business_id=1')
+  await settle()
+  assert.deepEqual(h.clock.delays(), [2000])
+  h.clock.fire()
+  assert.deepEqual(await pending, [{ id: 2 }])
 })
