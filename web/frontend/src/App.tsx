@@ -187,9 +187,9 @@ function App() {
       controller.abort()
       setAuthRestoring(false)
     }
-    const onExternalLogin = () => { if (!committing) finish() }
+    const onExternalLogin = () => { if (!committing && !revoking) finish() }
     const onAccountChanged = () => {
-      if (committing) return
+      if (committing || revoking) return
       finish()
       // Login callbacks own their navigation; do not remount them mid-submit.
       if (!window.location.pathname.startsWith('/login')) setSessionVersion(n => n + 1)
