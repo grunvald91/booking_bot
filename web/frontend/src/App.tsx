@@ -169,18 +169,18 @@ function App() {
       controller.abort()
       setAuthRestoring(false)
     }
-    const onExternalLogin = () => {
+    const onExternalLogin = () => { if (!committing) finish() }
+    const onAccountChanged = () => {
       if (committing) return
       finish()
       // Login callbacks own their navigation; do not remount them mid-submit.
       if (!window.location.pathname.startsWith('/login')) setSessionVersion(n => n + 1)
     }
-    const onLogout = () => {
-      finish()
-      // The explicit logout route must finish its server cleanup itself.
-      if (window.location.pathname !== '/logout') setSessionVersion(n => n + 1)
-    }
+    // Preserve the established logout contract: the calling screen finishes
+    // remote cookie cleanup before navigating. Only cancel a pending restore.
+    const onLogout = () => finish()
     window.addEventListener('servgo-login-saved', onExternalLogin)
+    window.addEventListener('servgo-account-changed', onAccountChanged)
     window.addEventListener('servgo-logout', onLogout)
     const commit = (login: Awaited<ReturnType<typeof api.sharedSession>>) => {
       if (!current()) return false
@@ -244,6 +244,7 @@ function App() {
       active = false
       controller.abort()
       window.removeEventListener('servgo-login-saved', onExternalLogin)
+      window.removeEventListener('servgo-account-changed', onAccountChanged)
       window.removeEventListener('servgo-logout', onLogout)
     }
   }, [])
