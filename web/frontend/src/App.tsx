@@ -3,6 +3,8 @@ import { Routes, Route, Navigate, useSearchParams, useLocation, useNavigate } fr
 import { api, ApiError } from './api/client'
 import { clearLogin, saveLogin } from './authUtils'
 import { Layout } from './components/Layout'
+import { AdminShell } from './components/AdminShell'
+import { ClientShell } from './components/ClientShell'
 import { OfflineNotice } from './components/OfflineNotice'
 import { cleanupExpiredOfflineSnapshots } from './utils/offlineStore'
 import { HomePage } from './pages/client/HomePage'
@@ -80,16 +82,16 @@ function explicitlyLoggedOut() {
 }
 
 /** A neutral frame with real navigation, but no account or company data. */
-function StartupShell({ restoring = true }: { restoring?: boolean }) {
+function StartupShell() {
   const { pathname } = useLocation()
   const workspace = pathname.startsWith('/admin') || pathname.startsWith('/workspace')
   const title = workspace ? 'Рабочее пространство' : pathname === '/my' ? 'Мои записи' : 'ServGo'
-  return <AirFrame label={title} tabs sessionPending={restoring}>
+  return <AirFrame label={title} tabs sessionPending>
     <section className="bf-screen" aria-label={title}>
       <div className="bf-inner bf-page bf-shell-page">
         <h1 className="bf-h2">{title}</h1>
         <div role="status" aria-live="polite" aria-busy="true">
-          <p className="bf-intro">{restoring ? 'Восстанавливаем вход…' : 'Загружаем раздел…'}</p>
+          <p className="bf-intro">Восстанавливаем вход…</p>
           <div className="bf-list" aria-hidden="true">
             {[1, 2, 3].map(i => <div key={i} className="bf-biz is-skeleton">
               <span className="bf-thumb bf-skel" />
@@ -101,6 +103,19 @@ function StartupShell({ restoring = true }: { restoring?: boolean }) {
       </div>
     </section>
   </AirFrame>
+}
+
+/** Only used inside the already-authorized route, never during session restore. */
+function SectionLoading({ title, admin = false, tabs = true }: { title: string; admin?: boolean; tabs?: boolean }) {
+  const content = <div role="status" aria-busy="true" aria-live="polite">
+    <p className="ds-sub">Загружаем раздел…</p>
+    <div aria-hidden="true" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+      {[1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 84, borderRadius: 'var(--r-lg)' }} />)}
+    </div>
+  </div>
+  return admin
+    ? <AdminShell title={title} loadingOnly>{content}</AdminShell>
+    : <ClientShell title={title} tabs={tabs}>{content}</ClientShell>
 }
 
 function ProtectedRoute({ children, restorationPending, loginPath }: { children: React.ReactNode; restorationPending: boolean; loginPath?: string }) {
@@ -259,14 +274,16 @@ function App() {
 
   return (
     <><OfflineNotice /><RouteSeo />{!authRestoring && !explicitlyLoggedOut() && <AdminPaymentAttention />}{pending ? <StartupShell /> :
-      <Suspense fallback={<StartupShell restoring={false} />}><Routes key={sessionVersion}>
+      <Routes key={sessionVersion}>
       <Route element={<Layout />}>
         {/* Client routes */}
         <Route path="/" element={<HomePage key={catalogKey} />} />
         <Route path="/business/:id" element={<BusinessPage key={catalogKey} />} />
         <Route path="/business/:id/blog" element={<BusinessBlogPage key={catalogKey} />} />
         <Route path="/business/:id/blog/:slug" element={<BusinessBlogPage key={catalogKey} />} />
-        <Route path="/book/:businessId" element={<BookingPage />} />
+        <Route path="/book/:businessId" element={
+          <Suspense fallback={<SectionLoading title="Онлайн-запись" tabs={false} />}><BookingPage /></Suspense>
+        } />
         <Route path="/b/:token" element={<BookingStatusPage />} />
         <Route path="/rental/b/:token" element={<RentalBookingStatusPage />} />
         <Route
@@ -292,7 +309,9 @@ function App() {
         <Route path="/workspace/mail" element={<AdminRoute restorationPending={authRestoring}><OwnerMailPage /></AdminRoute>} />
         <Route path="/workspace/growth" element={<AdminRoute restorationPending={authRestoring}><GrowthWorkspacePage /></AdminRoute>} />
         <Route path="/account" element={<ProtectedRoute restorationPending={authRestoring}><AccountPage /></ProtectedRoute>} />
-        <Route path="/master" element={<ProtectedRoute restorationPending={authRestoring}><MasterPage /></ProtectedRoute>} />
+        <Route path="/master" element={<ProtectedRoute restorationPending={authRestoring}>
+          <Suspense fallback={<SectionLoading title="Моё расписание" />}><MasterPage /></Suspense>
+        </ProtectedRoute>} />
         <Route path="/admin/prepayments" element={<AdminRoute restorationPending={authRestoring}><PrepaymentsPage /></AdminRoute>} />
 
         {/* Legacy redirects */}
@@ -316,7 +335,7 @@ function App() {
           path="/admin/schedule"
           element={
             <AdminRoute restorationPending={authRestoring}>
-              <SchedulePage />
+              <Suspense key="schedule" fallback={<SectionLoading title="Расписание" admin />}><SchedulePage /></Suspense>
             </AdminRoute>
           }
         />
@@ -349,7 +368,7 @@ function App() {
           path="/admin/settings"
           element={
             <AdminRoute restorationPending={authRestoring}>
-              <SettingsPage />
+              <Suspense key="settings" fallback={<SectionLoading title="Настройки" admin />}><SettingsPage /></Suspense>
             </AdminRoute>
           }
         />
@@ -363,7 +382,7 @@ function App() {
         />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
-    </Routes></Suspense>}</>
+    </Routes>}</>
   )
 }
 
