@@ -77,16 +77,16 @@ for (const path of [
 const recovery = html.match(/<script id="sg-boot-recovery">([\s\S]*?)<\/script>/)
 assert.ok(recovery)
 function boot({path = '/admin/schedule', search = '', offline = false, blockedStorage = false,
-  memory = new Map()} = {}) {
+  memory = new Map(), readyState = 'complete', confirm = true} = {}) {
   const events = new Map(), docEvents = new Map(), navigations = []
   const panel = {hidden:true}, button = {addEventListener() {}}
   let watchdog, cleared = false
   const location = new URL('https://servgo.test' + path + search)
   location.replace = url => navigations.push(url)
-  const document = {readyState:'complete',
+  const document = {readyState,
     getElementById: id => id === 'sg-boot-recovery-panel' ? panel : button,
     addEventListener: (type, fn) => docEvents.set(type, fn)}
-  const window = {addEventListener: (type,fn) => events.set(type,fn), confirm: () => true}
+  const window = {addEventListener: (type,fn) => events.set(type,fn), confirm: () => confirm}
   const sessionStorage = {
     getItem: key => { if(blockedStorage) throw Error('disabled'); return memory.get(key) || null },
     setItem: (key,value) => memory.set(key,value),
@@ -95,7 +95,7 @@ function boot({path = '/admin/schedule', search = '', offline = false, blockedSt
   vm.runInNewContext(recovery[1], {window,document,location,navigator:{onLine:!offline},
     sessionStorage,URL,setTimeout: fn => {watchdog=fn;return 1},
     clearTimeout: () => {cleared=true}})
-  return {events,panel,navigations,memory,watchdog,cleared:()=>cleared,
+  return {events,docEvents,panel,navigations,memory,watchdog,cleared:()=>cleared,
     fail: (src='/assets/index-abc.js') => events.get('error')({target:{tagName:'SCRIPT',type:'module',src}})}
 }
 test('entry module failure gets exactly one automatic navigation across reloads',()=>{
@@ -143,4 +143,16 @@ test('unrelated external or non-module script failure cannot trigger a retry',()
   h.events.get('servgo:app-ready')()
   h.fail()
   assert.equal(h.navigations.length,0)
+})
+
+test('watchdog and refresh work even when module loading delays DOMContentLoaded',()=>{
+  const h=boot({readyState:'loading'})
+  h.watchdog()
+  assert.equal(h.panel.hidden,false)
+  h.docEvents.get('click')({target:{id:'sg-boot-refresh'}})
+  assert.equal(h.navigations.length,1)
+  const cancelled=boot({readyState:'loading',confirm:false})
+  cancelled.watchdog()
+  cancelled.docEvents.get('click')({target:{id:'sg-boot-refresh'}})
+  assert.equal(cancelled.navigations.length,0)
 })
