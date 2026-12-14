@@ -1,7 +1,8 @@
 """Bounded retry worker for durable client cancellation deliveries.
 
-Claim/attempt count is committed before I/O. A worker crash leaves a lease
-that becomes retryable. A second lock fences stale claims while sending.
+Reservation is separate from the durable start of a send attempt. A crash
+before starting the attempt does not consume the retry budget. Expired leases
+are recovered; row locks fence stale workers while sending.
 Remote acceptance followed by a lost response/commit can still duplicate
 a notification: Telegram sendMessage has no idempotency key.
 """
@@ -10,7 +11,8 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import timedelta, timezone
+from email.utils import parsedate_to_datetime
 from uuid import uuid4
 
 import httpx
@@ -29,6 +31,7 @@ MAX_ATTEMPTS = 6
 LEASE_SECONDS = 60
 BACKOFF_SECONDS = (15, 60, 300, 900, 3600)
 SEND_TIMEOUT = 20
+_worker_ready = False
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,21 @@ class Result:
     state: str  # delivered / retry / failed
     error: str | None = None
     retry_after: int = 0
+
+
+def retry_after_seconds(value):
+    """Retry-After can be delay-seconds or an HTTP date."""
+    try:
+        seconds = int(value)
+    except (ValueError, TypeError, OverflowError):
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            seconds = int((when - utc_now().replace(tzinfo=timezone.utc)).total_seconds()) + 1
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            return 0
+    return max(0, seconds)
 
 
 def status_result(status, *, retry_after=0):
@@ -62,12 +80,17 @@ async def send_telegram(job):
             body = {}
         if response.status_code == 200 and body.get("ok") is True:
             return Result("delivered")
-        status = body.get("error_code", response.status_code)
-        if not isinstance(status, int) or status == 200:
-            return Result("retry", "telegram_response_unknown")
+        status = response.status_code
+        if status == 200:
+            status = body.get("error_code")
+            if not isinstance(status, int) or status == 200:
+                return Result("retry", "telegram_response_unknown")
         parameters = body.get("parameters") or {}
         retry_after = parameters.get("retry_after", 0) if isinstance(parameters, dict) else 0
-        return status_result(status, retry_after=retry_after if isinstance(retry_after, int) else 0)
+        return status_result(status, retry_after=max(
+            retry_after_seconds(retry_after),
+            retry_after_seconds(response.headers.get("Retry-After")),
+        ))
     except httpx.TimeoutException:
         return Result("retry", "telegram_timeout_unknown")
     except httpx.RequestError:
@@ -105,7 +128,8 @@ async def send_push(job, db):
         status = _status_from_exception(exc)
         if status in (404, 410):
             sub.is_active = False
-        result = status_result(status)
+        headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+        result = status_result(status, retry_after=retry_after_seconds(headers.get("Retry-After")))
     except Exception:
         result = Result("retry", "push_transport_unknown")
     sub.failure_count = (sub.failure_count or 0) + 1
@@ -129,16 +153,19 @@ def finish(job, state, error, now):
     # The message may contain personal data. Retain recipient, outcome and
     # attempt count, not the message body, after a terminal outcome.
     job.payload = {}
-    if state == "failed":
+
+
+def log_terminal_failure(job):
+    if job.state == "failed":
         logger.warning("Cancellation notification undelivered event=%s delivery=%s channel=%s attempts=%s reason=%s",
-                       job.event_id, job.id, job.channel, job.attempts, error)
+                       job.event_id, job.id, job.channel, job.attempts, job.last_error)
 
 
 async def claim(sessions):
     async with sessions() as db:
         now = utc_now()
         job = (await db.execute(select(CancellationDelivery).where(
-            CancellationDelivery.state.in_(("pending", "leased")),
+            CancellationDelivery.state.in_(("pending", "leased", "sending")),
             CancellationDelivery.next_attempt_at <= now,
         ).order_by(CancellationDelivery.next_attempt_at, CancellationDelivery.id)
             .limit(1).with_for_update(skip_locked=True))).scalar_one_or_none()
@@ -147,9 +174,9 @@ async def claim(sessions):
         if job.attempts >= MAX_ATTEMPTS:
             finish(job, "failed", "attempts_exhausted_after_lease", now)
             await db.commit()
+            log_terminal_failure(job)
             return (job.id, None)
         token = str(uuid4())
-        job.attempts += 1
         job.state = "leased"
         job.lease_token = token
         job.next_attempt_at = now + timedelta(seconds=LEASE_SECONDS)
@@ -158,13 +185,37 @@ async def claim(sessions):
         return job_id, token
 
 
-async def deliver(sessions, job_id, token, *, transport=send):
+async def locked_job(db, job_id):
+    return (await db.execute(select(CancellationDelivery).where(
+        CancellationDelivery.id == job_id
+    ).with_for_update())).scalar_one_or_none()
+
+
+def owns_lease(job, token, state):
+    return (job is not None and job.state == state and job.lease_token == token
+            and job.next_attempt_at > utc_now())
+
+
+async def begin_attempt(sessions, job_id, token):
     async with sessions() as db:
-        job = (await db.execute(select(CancellationDelivery).where(
-            CancellationDelivery.id == job_id
-        ).with_for_update())).scalar_one_or_none()
-        if (job is None or job.state != "leased" or job.lease_token != token
-                or job.next_attempt_at <= utc_now()):
+        job = await locked_job(db, job_id)
+        if not owns_lease(job, token, "leased"):
+            return False
+        # Persist only actually started attempts. A lost reservation has not
+        # called the provider and can be reclaimed without consuming an attempt.
+        job.attempts += 1
+        job.state = "sending"
+        job.next_attempt_at = utc_now() + timedelta(seconds=LEASE_SECONDS)
+        await db.commit()
+        return True
+
+
+async def deliver(sessions, job_id, token, *, transport=send):
+    if not await begin_attempt(sessions, job_id, token):
+        return
+    async with sessions() as db:
+        job = await locked_job(db, job_id)
+        if not owns_lease(job, token, "sending"):
             return
         try:
             result = await asyncio.wait_for(transport(job, db), timeout=SEND_TIMEOUT)
@@ -185,6 +236,7 @@ async def deliver(sessions, job_id, token, *, transport=send):
             delay = max(BACKOFF_SECONDS[job.attempts - 1], result.retry_after)
             job.next_attempt_at = now + timedelta(seconds=delay)
         await db.commit()
+        log_terminal_failure(job)
 
 
 async def drain(sessions, *, limit=20, transport=send):
@@ -199,4 +251,14 @@ async def drain(sessions, *, limit=20, transport=send):
 
 async def run_cancellation_notifications():
     from database.database import async_session_maker
-    await drain(async_session_maker)
+    global _worker_ready
+    try:
+        await drain(async_session_maker)
+    except Exception as exc:
+        # SQLAlchemy errors can contain serialized private notification bodies.
+        logger.error("Cancellation outbox worker failed: %s", type(exc).__name__)
+        _worker_ready = False
+        return
+    if not _worker_ready:
+        logger.info("Cancellation outbox worker ready")
+        _worker_ready = True

@@ -398,7 +398,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         # Simulate hard stop after durable claim and before transport.
         async with self.sessions() as db:
             row = await db.get(CancellationDelivery, job_id)
-            self.assertEqual(row.attempts, 1)
+            self.assertEqual(row.attempts, 0)
             row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
             await db.commit()
         new_id, new_token = await worker.claim(self.sessions)
@@ -409,6 +409,26 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         transport.assert_not_awaited()
         await worker.deliver(self.sessions, job_id, new_token, transport=transport)
         transport.assert_awaited_once()
+        job = (await self.deliveries(booking_id))[0]
+        self.assertEqual((job.state, job.attempts), ("delivered", 1))
+
+    async def test_crash_after_attempt_start_recovers_with_new_token(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        job_id, token = await worker.claim(self.sessions)
+        self.assertTrue(await worker.begin_attempt(self.sessions, job_id, token))
+        async with self.sessions() as db:
+            row = await db.get(CancellationDelivery, job_id)
+            self.assertEqual((row.state, row.attempts), ("sending", 1))
+            row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
+            await db.commit()
+        new_id, new_token = await worker.claim(self.sessions)
+        self.assertEqual(new_id, job_id)
+        transport = AsyncMock(return_value=worker.Result("delivered"))
+        await worker.deliver(self.sessions, job_id, token, transport=transport)
+        transport.assert_not_awaited()
+        await worker.deliver(self.sessions, job_id, new_token, transport=transport)
+        self.assertEqual(transport.await_count, 1)
         job = (await self.deliveries(booking_id))[0]
         self.assertEqual((job.state, job.attempts), ("delivered", 2))
 
