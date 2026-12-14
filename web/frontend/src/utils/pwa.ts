@@ -27,6 +27,14 @@ function bodyOf(subscription: PushSubscription, notifyToken?: string | null): Su
 }
 let tail: Promise<unknown> = Promise.resolve()
 let generation = 0
+// Observe account changes even when another tab performs the login/logout.
+// A restored token must not make an older in-flight operation current again.
+const invalidateIdentity = () => { generation += 1 }
+window.addEventListener('servgo-logout', invalidateIdentity)
+window.addEventListener('servgo-account-changed', invalidateIdentity)
+window.addEventListener('storage', event => {
+  if (event.key === 'token' || event.key === 'servgoExplicitLogout' || event.key === null) invalidateIdentity()
+})
 // Serialize local changes and, where supported, cross-tab changes. No tokens,
 // subscription endpoints or booking credentials are persisted by this module.
 async function serialized<T>(task: () => Promise<T>): Promise<T> {
@@ -104,14 +112,24 @@ function identity(notifyToken?: string | null) {
 export async function servGoPushEnabled(notifyToken?: string | null): Promise<boolean> {
   const context = identity(notifyToken)
   if (!supportsWebPush() || Notification.permission !== 'granted' || !context.allowed) return false
-  return serialized(async () => {
-    if (!context.current()) return false
+  let expired = false
+  const current = () => !expired && context.current()
+  // The read must not wait forever behind a browser subscription operation.
+  // Leave the actual lifecycle lock intact; expired queued reads do no work.
+  const check = serialized(async () => {
+    if (!current()) return false
     const reg = await registration()
+    if (!current()) return false
     const sub = reg && await bounded(reg.pushManager.getSubscription())
-    if (!sub) return false
+    if (!sub || !current()) return false
     const status = await request<{enabled:boolean}>('subscription-status',bodyOf(sub,notifyToken),context.token)
-    return context.current() && status.enabled === true
+    return current() && status?.enabled === true
   })
+  try {
+    return await bounded(check, 12000)
+  } finally {
+    expired = true
+  }
 }
 export async function enableServGoPush(notifyToken?: string | null) {
   if (!supportsWebPush()) throw new Error('Web Push не поддерживается этим браузером')
