@@ -293,3 +293,23 @@ test('stalled cache write does not hide valid network response', async () => {
   h.clock.fire()
   assert.deepEqual(await pending, [{ id: 2 }])
 })
+
+test('isolated HTTP 503 must not disable voice or other online workflows', async () => {
+  const h = apiHarness({
+    fetch: async () => ({ status: 503, ok: false, text: async () => 'temporarily unavailable' }),
+  })
+  await assert.rejects(h.api.prepaymentAttention(), { status: 503 })
+  assert.ok(!h.events.includes('servgo-api-offline'))
+  assert.ok(h.events.includes('servgo-api-online'))
+})
+
+test('gateway failure with a valid offline snapshot still reports offline use', async () => {
+  const h = apiHarness({
+    fetch: async () => ({ status: 503, ok: false, text: async () => 'temporarily unavailable' }),
+    offlineReadable: true, snapshot: { savedAt: 123, data: [{ id: 1 }] },
+  })
+  assert.deepEqual(await h.api.getAdminBookings('business_id=1'), [{ id: 1 }])
+  assert.ok(h.events.includes('servgo-api-offline'))
+  assert.ok(h.events.includes('snapshot'))
+  assert.ok(!h.events.includes('servgo-api-online'))
+})
