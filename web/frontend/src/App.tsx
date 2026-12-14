@@ -154,6 +154,7 @@ function RouteSeo() {
 
 function App() {
   const [authRestoring, setAuthRestoring] = useState(true)
+  const [authRevoking, setAuthRevoking] = useState(false)
   const [sessionVersion, setSessionVersion] = useState(0)
   const location = useLocation()
   const navigate = useNavigate()
@@ -176,6 +177,7 @@ function App() {
   useEffect(() => {
     let active = true
     let committing = false
+    let revoking = false
     const controller = new AbortController()
     const originalToken = localStorage.getItem('token')
     const current = () => active && !controller.signal.aborted &&
@@ -194,7 +196,7 @@ function App() {
     }
     // Preserve the established logout contract: the calling screen finishes
     // remote cookie cleanup before navigating. Only cancel a pending restore.
-    const onLogout = () => finish()
+    const onLogout = () => { if (!revoking) finish() }
     window.addEventListener('servgo-login-saved', onExternalLogin)
     window.addEventListener('servgo-account-changed', onAccountChanged)
     window.addEventListener('servgo-logout', onLogout)
@@ -241,7 +243,19 @@ function App() {
             // Keep the existing token-scoped offline policy for temporary
             // network failures; a confirmed denial must remove local access.
             if (!(error instanceof ApiError) || ![401, 403].includes(error.status)) return
-            void clearLogin().catch(error => console.warn('Offline cleanup after expired login:', error))
+            // The logout tombstone is written synchronously, but server cookie
+            // cleanup is asynchronous. Do not mount a new login screen while
+            // the old logout can still clear the new session.
+            revoking = true
+            setAuthRevoking(true)
+            try {
+              await clearLogin()
+            } catch (cleanupError) {
+              console.warn('Offline cleanup after expired login:', cleanupError)
+            } finally {
+              revoking = false
+              if (active) setAuthRevoking(false)
+            }
             return
           }
         }
@@ -266,7 +280,7 @@ function App() {
   }, [])
 
   const token = localStorage.getItem('token')
-  const pending = showStartupShell(location.pathname, token, Boolean(window.Telegram?.WebApp?.initData),
+  const pending = authRevoking || showStartupShell(location.pathname, token, Boolean(window.Telegram?.WebApp?.initData),
     authRestoring, explicitlyLoggedOut())
   // Only public catalog screens may mount before restoration, without a
   // local token or Telegram identity. If login is restored, refetch under
@@ -277,7 +291,7 @@ function App() {
     authRestoring, explicitlyLoggedOut()) === 'allow'
 
   return (
-    <><OfflineNotice /><RouteSeo />{!authRestoring && !explicitlyLoggedOut() && <AdminPaymentAttention />}{pending ? <StartupShell /> :
+    <><OfflineNotice /><RouteSeo />{!authRestoring && !authRevoking && !explicitlyLoggedOut() && <AdminPaymentAttention />}{pending ? <StartupShell /> :
       <RecoveryBoundary resetKey={location.key + ':' + sessionVersion} fallback={
         adminRecovery
           ? <AdminShell title="Рабочее пространство" loadingOnly><RecoveryActions /></AdminShell>
