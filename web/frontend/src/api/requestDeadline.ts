@@ -22,24 +22,23 @@ export async function withRequestDeadline<T>(
   work: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController()
-  let timedOut = false
-  const cancel = () => controller.abort(caller?.reason)
-  if (caller?.aborted) cancel()
-  else caller?.addEventListener('abort', cancel, { once: true })
+  let rejectDeadline: (reason: unknown) => void = () => {}
+  const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject })
+  const cancel = () => {
+    controller.abort(caller?.reason)
+    rejectDeadline(controller.signal.reason)
+  }
+  if (caller?.aborted) caller.throwIfAborted()
+  caller?.addEventListener('abort', cancel, { once: true })
   const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
+    const error = new RequestTimeoutError(timeoutMs, mutation)
+    controller.abort(error)
+    rejectDeadline(error)
   }, timeoutMs)
   try {
+    const result = await Promise.race([deadline, work(controller.signal)])
     controller.signal.throwIfAborted()
-    const result = await work(controller.signal)
-    if (caller?.aborted) caller.throwIfAborted()
-    // A caller may deliberately return an authorized offline snapshot after a timeout.
     return result
-  } catch (error) {
-    if (caller?.aborted) caller.throwIfAborted()
-    if (timedOut) throw new RequestTimeoutError(timeoutMs, mutation)
-    throw error
   } finally {
     clearTimeout(timer)
     caller?.removeEventListener('abort', cancel)
