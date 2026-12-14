@@ -361,6 +361,7 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(slots["resource_id"], self.master_id)
         self.assertEqual(slots["times"][:3], ["11:00", "12:00", "13:00"])
         self.assertIn("11:15", slots["times"])
+        self.assertLess(slots["times"].index("11:15"), slots["times"].index("00:00"))
         self.assertNotIn("10:30", slots["times"])
         self.assertNotIn("09:59", slots["times"])
         self.assertNotIn("anna@example.com",available.text)
@@ -386,10 +387,25 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options(user_id=self.stranger_id).status_code,403)
 
 
+    async def test_complex_booking_options_preserve_public_slot_policy(self):
+        async with self.sessions() as db:
+            business = await db.get(Business, self.business_id)
+            business.prepayment_enabled = True
+            sid = await db.scalar(select(Service.id).where(Service.business_id == self.business_id))
+            await db.commit()
+        response = self.client.get("/internal/studio/booking-options", headers={"X-Studio-Key":KEY},
+            params={"business_id":self.business_id,"user_id":self.owner_id,
+                    "day":self.day.isoformat(),"service_id":sid,"resource_id":self.master_id})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()["slots"][0]["times"],["11:00","13:00"])
+
     async def test_admin_voice_and_manual_share_off_grid_availability(self):
         from database.models import EmployeeDayOff
         from web.api.routes.client import get_slots
         from database.booking_safety import resource_overlap_exists
+        from web.api.routes.admin import insert_manual_visit
+        from web.api.schemas import ManualBookingIn
+        from fastapi import HTTPException
         async with self.sessions() as db:
             client = await db.scalar(select(User).where(User.telegram_id == 3))
             service = await db.scalar(select(Service).where(Service.business_id == self.business_id))
@@ -431,6 +447,20 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         after = self.client.get("/internal/studio/booking-options",params=query,headers=headers)
         self.assertNotIn("11:15",after.json()["slots"][0]["times"])
         self.assertEqual(post("booking-preview",choice).status_code,409)
+        # A manual insert cannot reserve the interval after the voice write.
+        # Conversely a manual insert blocks a subsequent voice preview.
+        async with self.sessions() as db:
+            data = ManualBookingIn(business_id=self.business_id,service_id=sid,
+                employee_id=self.master_id,date=self.day,time="11:16",client_name="Fixture")
+            with self.assertRaises(HTTPException) as conflict:
+                await insert_manual_visit(db,data,await db.get(User,cid),await db.get(Service,sid),
+                    [self.day],time(11,16))
+            self.assertEqual(conflict.exception.status_code,409)
+            data = data.model_copy(update={"time":"12:15"})
+            await insert_manual_visit(db,data,await db.get(User,cid),await db.get(Service,sid),
+                [self.day],time(12,15))
+            await db.commit()
+        self.assertEqual(post("booking-preview",{**choice,"time":"12:15"}).status_code,409)
 
     async def test_studio_booking_confirmation_and_receipt(self):
         from database.models import StudioBookingRequest
