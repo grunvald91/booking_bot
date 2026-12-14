@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isTrustedStudioTicketUrl } from '../utils/studioTicketUrl'
 
 type Scope = string | number | null | undefined
@@ -7,7 +7,9 @@ type Ticket = (signal: AbortSignal) => Promise<{ url: string }>
 /** One navigation attempt, scoped to the mounted screen, account and company. */
 export function useStudioTicket(scope: Scope, failureMessage: string) {
   const live = useRef(false)
-  const currentScope = useRef<Scope>(scope)
+  // Distinguish A→B→A: equal company IDs do not authorize a callback from the old mount scope.
+  const scopeStamp = useMemo(() => ({ scope }), [scope])
+  const currentScope = useRef(scopeStamp)
   const pending = useRef<AbortController | null>(null)
   const identity = useRef(0)
   const [identityVersion, setIdentityVersion] = useState(0)
@@ -16,7 +18,7 @@ export function useStudioTicket(scope: Scope, failureMessage: string) {
 
   useLayoutEffect(() => {
     live.current = true
-    currentScope.current = scope
+    currentScope.current = scopeStamp
     setBusy(false)
     setError('')
     const invalidate = () => {
@@ -41,10 +43,10 @@ export function useStudioTicket(scope: Scope, failureMessage: string) {
       window.removeEventListener('servgo-account-changed', invalidate)
       window.removeEventListener('storage', stored)
     }
-  }, [scope])
+  }, [scopeStamp])
 
   const open = useCallback(async (issue: Ticket) => {
-    if (!live.current || currentScope.current !== scope || identity.current !== identityVersion || pending.current) return
+    if (!live.current || currentScope.current !== scopeStamp || identity.current !== identityVersion || pending.current) return
     const token = localStorage.getItem('token')
     if (!token || localStorage.getItem('servgoExplicitLogout') === '1') {
       setError('Войдите в ServGo, чтобы открыть Studio.')
@@ -53,7 +55,7 @@ export function useStudioTicket(scope: Scope, failureMessage: string) {
     const controller = new AbortController()
     pending.current = controller
     const current = () => live.current && pending.current === controller
-      && !controller.signal.aborted && currentScope.current === scope
+      && !controller.signal.aborted && currentScope.current === scopeStamp
       && identity.current === identityVersion && token === localStorage.getItem('token')
       && localStorage.getItem('servgoExplicitLogout') !== '1'
     setBusy(true)
@@ -73,7 +75,7 @@ export function useStudioTicket(scope: Scope, failureMessage: string) {
         if (live.current) setBusy(false)
       }
     }
-  }, [scope, identityVersion, failureMessage])
+  }, [scopeStamp, identityVersion, failureMessage])
 
   return { open, busy, error, setError, identityVersion }
 }
