@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.deploy_business_creation_and_reminders import (  # noqa: E402
-    ROOT, WEB_SERVICE, BOT_SERVICE, connect, put, run, sha,
+    ROOT, WEB_SERVICE, BOT_SERVICE, connect, put, run,
     wait_web_ready, server_now, bot_polling_healthy,
 )
 
@@ -102,6 +102,7 @@ def release(client, sftp, targets, old, *, apply=False):
 
     stamp = str(time.time_ns())
     backups = {}
+    modified = []
     created = []
     stopping = False
     try:
@@ -127,6 +128,7 @@ def release(client, sftp, targets, old, *, apply=False):
                 mode = 0o644
             else:
                 mode = sftp.stat(target).st_mode & 0o777
+                modified.append(path)
             put(sftp, target, targets[path], mode)
         for path in FILES:
             if read_remote(sftp, path) != targets[path]:
@@ -144,8 +146,8 @@ def release(client, sftp, targets, old, *, apply=False):
         if stopping:
             try:
                 run(client, "systemctl stop " + " ".join(SERVICES), timeout=90)
-                for path, backup in backups.items():
-                    run(client, "cp -p " + shlex.quote(backup) + " " + shlex.quote(ROOT + "/" + path))
+                for path in modified:
+                    run(client, "cp -p " + shlex.quote(backups[path]) + " " + shlex.quote(ROOT + "/" + path))
                 for path in created:
                     run(client, "rm -f " + shlex.quote(ROOT + "/" + path))
                 since = server_now(client)

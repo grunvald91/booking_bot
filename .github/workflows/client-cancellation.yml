@@ -10,6 +10,10 @@ on:
       - 'web/frontend/src/pages/client/MyBookingsPage.tsx'
       - 'tests/test_client_cancellation.py'
       - '.github/workflows/client-cancellation.yml'
+      - '.github/workflows/deploy.yml'
+      - '.github/workflows/client-cancellation-preflight.yml'
+      - 'scripts/deploy_client_cancellation.py'
+      - 'tests/test_client_cancellation_deploy.py'
   workflow_dispatch:
 permissions:
   contents: read

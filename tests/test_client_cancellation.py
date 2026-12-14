@@ -37,6 +37,14 @@ NOW = datetime(2030, 1, 7, 10, 0)
 PG_URL = os.getenv("SERVGO_CANCEL_TEST_DATABASE_URL")
 
 
+class MockClock:
+    def __init__(self, value):
+        self.value = value
+
+    def now(self):
+        return self.value
+
+
 class CancellationPolicyTest(unittest.TestCase):
     def test_strict_boundary_and_statuses(self):
         for status in ("pending", "confirmed", "completed", "cancelled",
@@ -321,6 +329,38 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         await self.assert_saved(booking_id, "cancelled", version=2)
         self.assertEqual((await self.web_cancel(booking_id)).status_code, 400)
         self.dispatch.assert_awaited_once()
+
+    @unittest.skipUnless(PG_URL, "requires real PostgreSQL row locks")
+    async def test_deadline_is_rechecked_after_waiting_for_row_lock(self):
+        booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
+        clock = MockClock(NOW)
+        with patch("database.client_cancellation.local_now", clock.now):
+            async with self.sessions() as blocker:
+                await blocker.execute(select(Booking).where(Booking.id == booking_id).with_for_update())
+                task = asyncio.create_task(self.web_cancel(booking_id))
+                await asyncio.sleep(0.1)
+                self.assertFalse(task.done())
+                clock.value = NOW + timedelta(minutes=1)
+                await blocker.commit()
+            response = await asyncio.wait_for(task, timeout=15)
+        self.assertEqual(response.status_code, 400, response.text)
+        await self.assert_saved(booking_id, "confirmed", sub_id, usage_id)
+        self.dispatch.assert_not_awaited()
+
+    async def test_preloaded_booking_is_refreshed_before_mutation(self):
+        booking_id, _, _ = await self.make_booking(121)
+        async with self.sessions() as stale:
+            old_booking = await stale.get(Booking, booking_id)
+            async with self.sessions() as other:
+                current = await other.get(Booking, booking_id)
+                current.status = "completed"
+                await other.commit()
+            self.assertEqual(old_booking.status, "confirmed")
+            with self.assertRaises(operation.ClientCancellationError) as error:
+                await operation.cancel_client_booking(stale, booking_id, self.customer_id)
+            self.assertEqual(error.exception.reason, CancellationDenial.INVALID_STATUS)
+        await self.assert_saved(booking_id, "completed")
+        self.dispatch.assert_not_awaited()
 
     @unittest.skipUnless(PG_URL, "requires real PostgreSQL row locks")
     async def test_concurrent_web_and_telegram_only_one_winner(self):
