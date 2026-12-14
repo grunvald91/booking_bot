@@ -72,7 +72,11 @@ export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<
     turn.set(hint, numbers)
     return '…' + hint
   }
-  const masked = text.replace(labelledPhone, (_, label: string, raw: string) => label + capture(raw, true))
+  const masked = text.replace(labelledPhone, (match, label: string, raw: string) => {
+    // Bare «номер» also means a booking/order number; do not mask short IDs.
+    if (!/телефон/i.test(label) && !raw.startsWith('+') && raw.replace(/\D/g, '').length < 7 && !raw.match(new RegExp(repeatToken, 'i'))) return match
+    return label + capture(raw, true)
+  })
     .replace(completePhone, raw => capture(raw, false))
   for (const [hint, numbers] of turn) {
     const previous = privateNumbers.get(hint)
