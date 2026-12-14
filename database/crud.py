@@ -1531,7 +1531,9 @@ async def use_subscription_service(
 
 async def release_subscription_usage(
     session: AsyncSession,
-    usage_id: int
+    usage_id: int,
+    *,
+    commit: bool = True,
 ) -> None:
     """Освободить визит абонемента (например, при отмене связанной записи).
 
@@ -1547,6 +1549,33 @@ async def release_subscription_usage(
         return
 
     client_subscription_id = usage.client_subscription_id
+    if not commit:
+        # The client cancellation operation owns the transaction. Serialize
+        # restorations of different bookings using the same subscription.
+        client_sub = (await session.execute(
+            select(ClientSubscription)
+            .where(ClientSubscription.id == client_subscription_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+        await session.delete(usage)
+        await session.flush()
+        if client_sub and client_sub.status == "depleted":
+            # Query current counts rather than possibly cached ORM collections.
+            counts = await session.execute(
+                select(SubscriptionService.quantity, func.count(SubscriptionUsage.id))
+                .outerjoin(SubscriptionUsage, and_(
+                    SubscriptionUsage.client_subscription_id == client_subscription_id,
+                    SubscriptionUsage.service_id == SubscriptionService.service_id,
+                ))
+                .where(SubscriptionService.subscription_id == client_sub.subscription_id)
+                .group_by(SubscriptionService.id, SubscriptionService.quantity)
+            )
+            if any(quantity > used for quantity, used in counts):
+                client_sub.status = "active"
+        return
+
+    # Preserve the existing standalone behavior for other callers.
     await session.delete(usage)
     await session.commit()
 

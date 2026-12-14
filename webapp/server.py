@@ -39,6 +39,9 @@ from bot.services.notifications import (
 )
 from database import async_session_maker
 from database.models import MarketingLead
+from database.booking_changes import local_now
+from database.client_cancellation_policy import cancellation_denial
+from database.client_cancellation import ClientCancellationError, cancel_client_booking
 from database.crud import (
     get_administrator_by_telegram_id,
     get_administrators_by_telegram_id,
@@ -2540,7 +2543,7 @@ async def api_client_my_bookings(request: web.Request) -> web.Response:
                     continue
 
                 # Определяем, можно ли отменить/перенести
-                can_cancel = booking.status in ('pending', 'confirmed')
+                can_cancel = cancellation_denial(booking, db_user.id, local_now()) is None
                 can_reschedule = booking.status in ('pending', 'confirmed')
 
                 result.append({
@@ -2586,20 +2589,10 @@ async def api_client_cancel_booking(request: web.Request) -> web.Response:
             if not db_user:
                 return web.json_response({'error': 'User not found'}, status=404)
 
-            booking = await get_booking_by_id(session, booking_id)
-            if not booking:
-                return web.json_response({'error': 'Booking not found'}, status=404)
-
-            # Проверяем, что запись принадлежит пользователю
-            if booking.client_id != db_user.id:
-                return web.json_response({'error': 'Access denied'}, status=403)
-
-            # Проверяем, можно ли отменить
-            if booking.status not in ('pending', 'confirmed'):
-                return web.json_response({'error': 'Cannot cancel this booking'}, status=400)
-
-            # Отменяем запись
-            await update_booking_status(session, booking_id, 'cancelled')
+            try:
+                await cancel_client_booking(session, booking_id, db_user.id)
+            except ClientCancellationError as exc:
+                return web.json_response({'error': exc.detail}, status=exc.status_code)
 
             return web.json_response({
                 'success': True,
