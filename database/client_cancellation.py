@@ -68,11 +68,14 @@ async def cancel_client_booking(
 
     try:
         from bot.services.notification_events import dispatch_booking_event
-        await dispatch_booking_event(
-            [booking], db, "booking_cancelled",
-            include_client=True, staff_audience="all",
-            send_client_telegram=send_client_telegram,
-        )
+        # A delivery rollback must not expire the committed booking returned
+        # to the HTTP/Telegram adapter. Use a separate post-commit session.
+        async with AsyncSession(bind=db.bind, expire_on_commit=False) as delivery_db:
+            await dispatch_booking_event(
+                [booking], delivery_db, "booking_cancelled",
+                include_client=True, staff_audience="all",
+                send_client_telegram=send_client_telegram,
+            )
     except Exception:
         logger.exception("Booking-cancelled notification failed for booking %s", booking_id)
     return booking
