@@ -1,10 +1,14 @@
 // Keep the deadline active until the response body has been consumed.
 export class RequestTimeoutError extends Error {
-  constructor(readonly timeoutMs: number, readonly mutation: boolean) {
+  readonly timeoutMs: number
+  readonly mutation: boolean
+  constructor(timeoutMs: number, mutation: boolean) {
     super(mutation
       ? 'Сервер не ответил вовремя. Результат операции неизвестен; проверьте данные перед повтором.'
       : 'Сервер не ответил вовремя. Попробуйте ещё раз.')
     this.name = 'RequestTimeoutError'
+    this.timeoutMs = timeoutMs
+    this.mutation = mutation
   }
 }
 
