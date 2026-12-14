@@ -38,7 +38,7 @@ def test_classification_refuses_drift_and_missing_existing():
 def test_preflight_has_no_writes():
     old, target, remote = fixture_files()
     with patch.object(deploy, "read_remote", side_effect=lambda _, p: remote.get(p)), \
-         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), \
+         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), patch.object(deploy, "verify_public_routes"), \
          patch.object(deploy, "put") as put, patch.object(deploy, "run") as run:
         deploy.release(Mock(), Mock(), target, old, apply=False)
         put.assert_not_called()
@@ -49,7 +49,7 @@ def test_drift_stops_before_writes():
     old, target, remote = fixture_files()
     remote[deploy.EXISTING[0]] = b"unexpected"
     with patch.object(deploy, "read_remote", side_effect=lambda _, p: remote.get(p)), \
-         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), \
+         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), patch.object(deploy, "verify_public_routes"), \
          patch.object(deploy, "put") as put, patch.object(deploy, "run") as run:
         with pytest.raises(RuntimeError, match="Production drift"):
             deploy.release(Mock(), Mock(), target, old, apply=True)
@@ -81,7 +81,7 @@ def test_failed_health_check_restores_all_files_before_restart():
     sftp = Mock()
     sftp.stat.return_value.st_mode = 0o644
     with patch.object(deploy, "read_remote", side_effect=lambda _, p: remote.get(p)), \
-         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), \
+         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), patch.object(deploy, "verify_public_routes"), \
          patch.object(deploy, "put", side_effect=put), patch.object(deploy, "run", side_effect=run), \
          patch.object(deploy, "server_now", return_value="now"), \
          patch.object(deploy, "verify_backend", side_effect=[RuntimeError("health failure"), None]):
@@ -120,3 +120,13 @@ def test_subsequent_release_recognizes_previous_main_version():
             deploy.classify_file(path, None, b"previous-release", b"next")
         with pytest.raises(RuntimeError, match="Production drift"):
             deploy.classify_file(path, b"unknown", b"previous-release", b"next")
+
+def test_legacy_http_boundary_checked_after_deploy():
+    with patch.object(deploy, "run", side_effect=["410"] * 4 + [
+        "302 https://servgo.ru/admin/schedule", "302 https://servgo.ru/admin/analytics",
+    ]) as run:
+        deploy.verify_legacy_retired(Mock())
+        assert run.call_count == 6
+    with patch.object(deploy, "run", return_value="401"):
+        with pytest.raises(RuntimeError, match="expected 410"):
+            deploy.verify_legacy_retired(Mock())

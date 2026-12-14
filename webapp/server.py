@@ -3679,11 +3679,54 @@ async def api_client_prepayment_sent(request: web.Request) -> web.Response:
         return web.json_response({'error': str(e)}, status=500)
 
 
+# The old booking/calendar UI is retired. This process still hosts public
+# landings, blog, onboarding, shared authentication and Telegram media.
+_LEGACY_UI_REDIRECTS = {
+    "/book": "/book",
+    "/calendar": "/admin/schedule",
+    "/schedule": "/admin/schedule",
+    "/analytics": "/admin/analytics",
+    "/login": "/login",
+}
+_LEGACY_API_PREFIXES = (
+    "/api/client", "/api/calendar", "/api/booking", "/api/day",
+    "/api/analytics", "/api/admin/booking",
+)
+_LEGACY_ASSETS = {
+    "/static/js/booking.js", "/static/js/calendar.js", "/static/js/analytics.js",
+    "/static/css/booking.css", "/static/css/calendar.css", "/static/css/analytics.css",
+}
+
+
+@web.middleware
+async def retired_webapp_middleware(request, handler):
+    path = request.path.rstrip("/") or "/"
+    # Nginx normally strips /legacy; also refuse direct requests to the alias.
+    api_path = "/api/" + path.removeprefix("/api/legacy/") if path.startswith("/api/legacy/") else path
+    if any(api_path == p or api_path.startswith(p + "/") for p in _LEGACY_API_PREFIXES):
+        return web.json_response({"error": "Legacy WebApp retired", "app_url": "https://servgo.ru/"}, status=410,
+                                 headers={"Cache-Control": "no-store"})
+    if path in _LEGACY_ASSETS:
+        return web.Response(status=410, headers={"Cache-Control": "no-store"})
+    if path in _LEGACY_UI_REDIRECTS and request.method in ("GET", "HEAD"):
+        target = _LEGACY_UI_REDIRECTS[path]
+        if path in ("/schedule", "/calendar") and request.query.get("role") == "master":
+            target = "/master"
+        query = request.rel_url.raw_query_string
+        # The canonical PWA serves these destinations, not this legacy process.
+        # Avoid a redirect loop if a proxy is misconfigured on the canonical host.
+        if request.host.split(":", 1)[0].lower() == "servgo.ru" and path == target:
+            return web.Response(status=410, headers={"Cache-Control": "no-store"})
+        raise web.HTTPFound("https://servgo.ru" + target + ("?" + query if query else ""),
+                            headers={"Cache-Control": "no-store"})
+    return await handler(request)
+
+
 def create_webapp() -> web.Application:
-    """Создание веб-приложения"""
+    """Public/service routes; retired booking UI/API are fenced at the HTTP boundary."""
     import os
 
-    app = web.Application()
+    app = web.Application(middlewares=[retired_webapp_middleware])
     try:
         init_shared_auth_tables()
     except Exception as e:

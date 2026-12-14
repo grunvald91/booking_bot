@@ -22,7 +22,7 @@ from scripts.deploy_business_creation_and_reminders import (  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 BASE_REF = "fa97bdff94c71c27d927bce15d621fac66f0f3cd"
 EXISTING = ("database/client_cancellation_policy.py", "database/client_cancellation.py",
-            "bot/services/scheduler.py")
+            "bot/services/scheduler.py", "webapp/server.py")
 NEW = (
     "database/client_cancellation_outbox.py",
     "bot/services/cancellation_notification_plan.py",
@@ -86,8 +86,42 @@ def verify_routes(client):
     ):
         code = run(client, "curl -sS --max-time 5 -X POST -o /dev/null "
                    "-w '%{http_code}' " + shlex.quote(f"http://127.0.0.1:{port}{route}"))
-        if code != "401":
-            raise RuntimeError(f"Unauthenticated cancellation route {port} returned {code}, expected 401")
+        expected = ("401", "410") if port == 8080 else ("401",)
+        if code not in expected:
+            raise RuntimeError(f"Unauthenticated cancellation route {port} returned {code}, expected {expected}")
+
+
+def verify_public_routes(client):
+    # The legacy process is also the public site/media/onboarding service.
+    for path in ("/", "/beauty", "/robots.txt"):
+        code = run(client, "curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "
+                   + shlex.quote("http://127.0.0.1:8080" + path))
+        if code != "200":
+            raise RuntimeError(f"Shared public route {path} returned {code}")
+    # Prove the canonical PWA is not served by the legacy redirect.
+    for path in ("/login", "/admin/schedule", "/admin/analytics"):
+        code = run(client, "curl -sS --max-time 10 --resolve servgo.ru:443:127.0.0.1 "
+                   "-o /dev/null -w '%{http_code}' " + shlex.quote("https://servgo.ru" + path))
+        if code != "200":
+            raise RuntimeError(f"Canonical PWA route {path} returned {code}")
+
+
+def verify_legacy_retired(client):
+    for method, path in (
+        ("POST", "/api/client/booking/0/cancel"),
+        ("POST", "/api/admin/booking"),
+        ("GET", "/api/calendar"),
+        ("GET", "/api/client/photo"),
+    ):
+        code = run(client, "curl -sS --max-time 5 -X " + method + " -o /dev/null "
+                   "-w '%{http_code}' " + shlex.quote("http://127.0.0.1:8080" + path))
+        if code != "410":
+            raise RuntimeError(f"Legacy route {path} returned {code}, expected 410")
+    for path, target in (("/calendar", "/admin/schedule"), ("/analytics", "/admin/analytics")):
+        result = run(client, "curl -sS --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' "
+                     + shlex.quote("http://127.0.0.1:8080" + path))
+        if result != "302 https://servgo.ru" + target:
+            raise RuntimeError(f"Legacy redirect {path} not canonical")
 
 
 def verify_backend(client, since):
@@ -124,6 +158,7 @@ def release(client, sftp, targets, old, *, apply=False):
         if read_remote(sftp, dependency) is None:
             raise RuntimeError(f"Missing production dependency: {dependency}")
     verify_routes(client)
+    verify_public_routes(client)
     if not apply:
         print(f"preflight_ok=yes; would_deploy={len(todo)}; production_untouched=yes")
         return
@@ -178,7 +213,9 @@ def release(client, sftp, targets, old, *, apply=False):
         run(client, "systemctl start " + " ".join(SERVICES), timeout=90)
         verify_backend(client, since)
         verify_worker(client, since)
-        print("client_cancellation_outbox_deployed=yes; web_api_health=200; bot_polling=yes; outbox_worker_ready=yes; unauthenticated_routes=401")
+        verify_legacy_retired(client)
+        verify_public_routes(client)
+        print("client_cancellation_outbox_deployed=yes; web_api_health=200; bot_polling=yes; outbox_worker_ready=yes; legacy_booking_api=410; public_routes=200")
     except Exception:
         if stopping:
             try:
