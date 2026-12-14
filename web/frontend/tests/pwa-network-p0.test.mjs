@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+import ts from 'typescript'
+
+function moduleFor(path, globals = {}) {
+  const raw = readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
+  const js = ts.transpileModule(raw, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const exports = {}
+  vm.runInNewContext(js, { exports, AbortController, FormData, setTimeout, clearTimeout, ...globals })
+  return exports
+}
+
+function timers() {
+  let seq = 0
+  const pending = new Map()
+  return {
+    setTimeout(fn, ms) { const id = ++seq; pending.set(id, { fn, ms }); return id },
+    clearTimeout(id) { pending.delete(id) },
+    fire() { const item = pending.entries().next().value; assert.ok(item); pending.delete(item[0]); item[1].fn() },
+    delays() { return [...pending.values()].map(item => item.ms) },
+  }
+}
+
+function pendingUntilAbort(signal) {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason)
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+}
+
+test('deadline policy separates reads, mutations and slow voice/media requests', () => {
+  const { requestTimeoutMs } = moduleFor('api/requestDeadline.ts')
+  assert.equal(requestTimeoutMs('/admin/dashboard', 'GET'), 15000)
+  assert.equal(requestTimeoutMs('/bookings', 'POST'), 60000)
+  assert.equal(requestTimeoutMs('/admin/schedule/dispatch/confirm?business_id=1', 'POST'), 120000)
+  assert.equal(requestTimeoutMs('/ai/chat', 'POST'), 120000)
+  assert.equal(requestTimeoutMs('/bookings/1/receipt', 'POST', new FormData()), 120000)
+})
+
+test('deadline stays active through body consumption and is cleaned up', async () => {
+  const clock = timers()
+  const { withRequestDeadline } = moduleFor('api/requestDeadline.ts', clock)
+  const pending = withRequestDeadline(50, false, undefined, async signal => {
+    await Promise.resolve({ status: 200 })
+    return pendingUntilAbort(signal)
+  })
+  await Promise.resolve()
+  assert.deepEqual(clock.delays(), [50])
+  clock.fire()
+  await assert.rejects(pending, { name: 'RequestTimeoutError', mutation: false })
+  assert.deepEqual(clock.delays(), [])
+  assert.equal(await withRequestDeadline(50, false, undefined, async () => 42), 42)
+  assert.deepEqual(clock.delays(), [])
+})
+
+test('caller cancellation is not a network timeout and pre-abort skips fetch', async () => {
+  const clock = timers()
+  const { withRequestDeadline } = moduleFor('api/requestDeadline.ts', clock)
+  const caller = new AbortController()
+  let calls = 0
+  const work = signal => { calls++; return pendingUntilAbort(signal) }
+  const pending = withRequestDeadline(50, false, caller.signal, work)
+  caller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  await assert.rejects(withRequestDeadline(50, false, caller.signal, work), { name: 'AbortError' })
+  assert.equal(calls, 1)
+  assert.deepEqual(clock.delays(), [])
+})
+
+function apiHarness({ fetch, snapshot = null, offlineReadable = false }) {
+  const clock = timers()
+  let token = 'A'
+  let loads = 0
+  const events = []
+  const deadline = moduleFor('api/requestDeadline.ts', clock)
+  const offline = {
+    canSaveOffline: () => offlineReadable,
+    offlineAccessStamp: () => 'stamp',
+    loadOfflineSnapshot: async () => { loads++; return snapshot },
+    publishOfflineSnapshotUsed: () => events.push('snapshot'),
+    saveOfflineSnapshot: async () => {},
+    invalidateOfflineAccess: async () => {},
+  }
+  const { api } = moduleFor('api/client.ts', {
+    require(name) {
+      if (name === './requestDeadline') return deadline
+      if (name === '../utils/offlineStore') return offline
+      throw Error(name)
+    },
+    fetch, localStorage: { getItem: () => token }, navigator: { onLine: true },
+    window: { dispatchEvent: event => events.push(event.type) }, Event, console,
+  })
+  return { api, clock, events, loads: () => loads, switchAccount: () => { token = 'B' } }
+}
+
+test('timed-out eligible read may use only the authorized offline snapshot', async () => {
+  const h = apiHarness({
+    fetch: (_url, init) => pendingUntilAbort(init.signal),
+    snapshot: { savedAt: 123, data: [{ id: 1 }] }, offlineReadable: true,
+  })
+  const pending = h.api.getAdminBookings('business_id=1')
+  h.clock.fire()
+  assert.deepEqual(await pending, [{ id: 1 }])
+  assert.equal(h.loads(), 1)
+  assert.ok(h.events.includes('snapshot'))
+})
+
+test('caller cancellation and HTTP 403 never fall back to a snapshot', async () => {
+  const h = apiHarness({
+    fetch: (_url, init) => pendingUntilAbort(init.signal),
+    snapshot: { savedAt: 123, data: [{ id: 1 }] }, offlineReadable: true,
+  })
+  const controller = new AbortController()
+  const pending = h.api.getAdminBookings('business_id=1', controller.signal)
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(h.loads(), 0)
+  assert.deepEqual(h.events, [])
+  const denied = apiHarness({
+    fetch: async () => ({ status: 403, ok: false, text: async () => 'denied' }),
+    snapshot: { savedAt: 123, data: [{ id: 1 }] }, offlineReadable: true,
+  })
+  await assert.rejects(denied.api.getAdminBookings('business_id=1'), { status: 403 })
+  assert.equal(denied.loads(), 0)
+})
+
+test('late non-cacheable response is rejected after account changes', async () => {
+  let finish
+  const h = apiHarness({ fetch: () => new Promise(resolve => { finish = resolve }) })
+  const pending = h.api.getDashboard()
+  h.switchAccount()
+  finish({ status: 200, ok: true, json: async () => ({ today_bookings: 1 }) })
+  await assert.rejects(pending, { name: 'ApiError', status: 0 })
+})
+
+test('mutation timeout sends exactly one request and reports unknown outcome', async () => {
+  let calls = 0
+  const h = apiHarness({ fetch: (_url, init) => { calls++; return pendingUntilAbort(init.signal) } })
+  const pending = h.api.cancelBooking(123)
+  h.clock.fire()
+  await assert.rejects(pending, { name: 'RequestTimeoutError', mutation: true })
+  assert.equal(calls, 1)
+})
+
+function queryHarness() {
+  let state, dirty, cleanup, dependencies, effect
+  const react = {
+    useState(initial) {
+      if (state === undefined) state = initial()
+      return [state, update => {
+        const next = typeof update === 'function' ? update(state) : update
+        if (next !== state) { state = next; dirty = true }
+      }]
+    },
+    useEffect(fn, deps) { effect = { fn, deps } },
+  }
+  const { useScopedQuery } = moduleFor('hooks/useScopedQuery.ts', { require: () => react })
+  const requests = []
+  const load = signal => new Promise((resolve, reject) => { requests.push({ signal, resolve, reject }) })
+  function render(scope) {
+    let output
+    do { dirty = false; output = useScopedQuery(scope, load) } while (dirty)
+    if (!dependencies || effect.deps.some((value, i) => value !== dependencies[i])) {
+      cleanup?.()
+      cleanup = effect.fn()
+      dependencies = effect.deps
+    }
+    return output
+  }
+  return { render, requests }
+}
+async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve() }
+
+test('switching scopes aborts old request and never publishes old success', async () => {
+  const h = queryHarness()
+  assert.equal(h.render('A').status, 'loading')
+  await settle()
+  assert.equal(h.render('B').status, 'loading')
+  await settle()
+  assert.equal(h.requests[0].signal.aborted, true)
+  h.requests[0].resolve('old A')
+  h.requests[1].resolve('new B')
+  await settle()
+  assert.equal(h.render('B').data, 'new B')
+  assert.equal(h.render('A').status, 'loading')
+  await settle()
+  h.requests[2].resolve('new A')
+  await settle()
+  assert.equal(h.render('A').data, 'new A')
+})
+
+test('A-B-A cannot display A’s previously settled result while reloading', async () => {
+  const h = queryHarness()
+  h.render('A')
+  await settle()
+  h.requests[0].resolve('old A')
+  await settle()
+  assert.equal(h.render('A').data, 'old A')
+  assert.equal(h.render('B').status, 'loading')
+  await settle()
+  assert.equal(h.render('A').status, 'loading')
+  await settle()
+  assert.equal(h.requests[1].signal.aborted, true)
+})
+
+test('network failure is not an empty result; retry can return a genuine zero', async () => {
+  const h = queryHarness()
+  h.render('stats')
+  await settle()
+  h.requests[0].reject(new Error('offline'))
+  await settle()
+  const failed = h.render('stats')
+  assert.equal(failed.status, 'error')
+  assert.equal('data' in failed, false)
+  failed.retry()
+  assert.equal(h.render('stats').status, 'loading')
+  await settle()
+  h.requests[1].resolve(0)
+  await settle()
+  assert.equal(h.render('stats').status, 'success')
+  assert.equal(h.render('stats').data, 0)
+})
