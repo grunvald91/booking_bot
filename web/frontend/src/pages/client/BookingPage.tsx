@@ -153,7 +153,7 @@ class SuccessErrorBoundary extends Component<{ children: ReactNode; bookingId?: 
   state: { error: Error | null } = { error: null }
   static getDerivedStateFromError(error: Error) { return { error } }
   componentDidCatch(error: Error) {
-    try { console.error('Booking success render crashed:', error) } catch { /* noop */ }
+    try { console.error('Booking success render crashed:', error.name) } catch { /* noop */ }
   }
   render() {
     if (this.state.error) {
@@ -1977,41 +1977,8 @@ function BookingPageInner() {
   )
 }
 
-// Глобальный ErrorBoundary на всю страницу: если main render падает, клиент
-// видит сообщение + ссылку на главную, а не белый экран.
-class PageErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state: { error: Error | null } = { error: null }
-  static getDerivedStateFromError(error: Error) { return { error } }
-  componentDidCatch(error: Error, info: { componentStack?: string }) {
-    try {
-      console.error('BookingPage crashed:', error)
-      console.error('Component stack:', info?.componentStack)
-    } catch { /* noop */ }
-  }
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="bf-root">
-          <div className="bf-device">
-            <div className="bf-fallback">
-              <h2 className="bf-h2">Не удалось открыть форму записи</h2>
-              <p className="bf-intro">Произошла ошибка. Попробуйте обновить страницу или вернуться на главную.</p>
-              <p className="mono">{String(this.state.error?.message || this.state.error)}</p>
-              <button type="button" className="bf-primary" style={{ flex: 'none', width: '100%' }} onClick={() => window.location.reload()}>Обновить</button>
-              <Link to="/" className="bf-text-alt">На главную</Link>
-            </div>
-          </div>
-        </div>
-      )
-    }
-    return this.props.children
-  }
-}
-
+// The common route recovery boundary owns screen failures. Keep the
+// dedicated success boundary above, so a saved booking stays acknowledged.
 export function BookingPage() {
-  return (
-    <PageErrorBoundary>
-      <BookingPageInner />
-    </PageErrorBoundary>
-  )
+  return <BookingPageInner />
 }
