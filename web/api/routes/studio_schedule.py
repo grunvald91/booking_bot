@@ -1,8 +1,8 @@
-"""Read-only schedule for the marketing studio's dispatcher.
+"""Authenticated Studio scheduling and booking operations.
 
-One internal method, called by the studio server with the private key (same key as the sign-in check).
-It only reads: bookings for a period and, on request, free start times. Free times come from the existing
-public slot calculation (`get_slots`), so there is no second availability engine. Nothing here changes a booking.
+Calendar reads retain public slot policy. Administrative booking options and
+signed create previews share the overlap policy of the manual booking form.
+Writes require separate confirmation and the existing transactional insert.
 
 Client name, phone and e-mail are included on purpose (owner decision of 22.10.2026) so the dispatcher can answer
 "who is next". Notes, payment details and Telegram ids are not sent.
@@ -274,7 +274,7 @@ async def _admin_booking_starts(db, business, resource, service, day):
     step = step if 0 < step <= 1440 else 30
     start = business.working_hours_start or time(9)
     end = business.working_hours_end or time(18)
-    preferred, other = [], []
+    preferred, in_hours, other = [], [], []
     for minute in range(1440):
         candidate = midnight + timedelta(minutes=minute)
         finish = candidate + timedelta(minutes=duration)
@@ -282,11 +282,27 @@ async def _admin_booking_starts(db, business, resource, service, day):
             continue
         label = candidate.strftime("%H:%M")
         on_grid = (minute - (start.hour * 60 + start.minute)) % step == 0
-        if start <= candidate.time() < end and finish <= datetime.combine(day, end) and on_grid:
+        within_hours = start <= candidate.time() < end and finish <= datetime.combine(day, end)
+        if within_hours and on_grid:
             preferred.append(label)
+        elif within_hours:
+            in_hours.append(label)
         else:
             other.append(label)
-    return preferred + other
+    return preferred + in_hours + other
+
+
+def _simple_admin_business(business):
+    return not (business.prepayment_enabled or business.legal_documents_enabled
+        or business.business_type == "venue_rental"
+        or (business.working_hours_start and business.working_hours_end
+            and business.working_hours_end <= business.working_hours_start))
+
+
+async def _has_venue_time_price(db, resource_id):
+    from database.models import VenueTimePricing
+    return await db.scalar(select(VenueTimePricing.id).where(
+        VenueTimePricing.employee_id == resource_id).limit(1)) is not None
 
 
 @router.get("/internal/studio/booking-options", response_model=BookingOptionsResult)
@@ -335,11 +351,26 @@ async def studio_booking_options(
     selected = services[0] if len(services)==1 and service_id is not None else None
     slots = []
     if selected is not None and day is not None:
-        # The authenticated administrator can book any non-overlapping minute,
-        # just like the manual form. Public get_slots is intentionally unchanged.
+        from .client import get_slots
+        # The narrow signed create flow only supports simple fixed tariffs.
+        # Keep the pre-existing public consultation policy for other services
+        # (rental, prepayment, complex pricing); do not suggest manual overrides
+        # for a flow that cannot confirm them.
+        simple = _simple_admin_business(business) and _fixed_service(selected)
         for resource in resources:
-            available = await _admin_booking_starts(db, business, resource, selected, day)
-            slots.append({"resource_id":resource.id,"times":available})
+            if simple and not await _has_venue_time_price(db, resource.id):
+                times = await _admin_booking_starts(db, business, resource, selected, day)
+            else:
+                try:
+                    available = await get_slots(business_id=business_id,date=day,service_id=selected.id,
+                        employee_id=resource.id,duration_minutes=None,include_unavailable=False,
+                        exclude_booking_id=None,db=db)
+                except HTTPException as exc:
+                    if exc.status_code == 422:
+                        continue
+                    raise
+                times = [item.time for item in available]
+            slots.append({"resource_id":resource.id,"times":times})
     return JSONResponse({
         "business_id":business_id,"today":today.isoformat(),"timezone":SCHEDULE_TZ,
         "day":day.isoformat() if day else None,"service_id":service_id,
@@ -448,15 +479,11 @@ async def studio_new_booking_contact(body: StudioNewContact,business_id: int,use
 
 async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
     from .crm import _find, _row
-    from database.booking_safety import service_occupies_resource, resource_overlap_exists
-    from database.models import VenueTimePricing
+    from database.booking_safety import resource_overlap_exists
     business=await db.get(Business,business_id,populate_existing=True)
     if not business or not business.is_active:
         raise HTTPException(409,"Компания недоступна")
-    if (business.prepayment_enabled or business.legal_documents_enabled
-            or business.business_type=="venue_rental"
-            or (business.working_hours_start and business.working_hours_end
-                and business.working_hours_end<=business.working_hours_start)):
+    if not _simple_admin_business(business):
         raise HTTPException(422,"Для этого типа записи используйте штатную форму записи")
     today=datetime.now(ZoneInfo(SCHEDULE_TZ)).date()
     if not today<=choice.day<=today+timedelta(days=90):
@@ -468,11 +495,7 @@ async def _booking_preview(db,business_id,user_id,choice,key,expires_at):
         Employee.role.notin_(["administrator","admin"])))
     if not service or not resource:
         raise HTTPException(404,"Услуга или мастер не найдены")
-    if (service.pricing_type not in (None,"fixed") or service.tariff_description
-            or service.is_hourly_price or service.price is None or service.price<0
-            or service.group_pricing or service.duration_minutes is None or not 0<service.duration_minutes<=1440 or not service_occupies_resource(service)
-            or await db.scalar(select(VenueTimePricing.id).where(
-                VenueTimePricing.employee_id==resource.id).limit(1)) is not None):
+    if not _fixed_service(service) or await _has_venue_time_price(db, resource.id):
         raise HTTPException(422,"Сложный тариф: используйте штатную форму записи")
     user,meta=await _find(db,business_id,choice.contact_key)
     has_booking=user is not None and await db.scalar(select(Booking.id).where(Booking.business_id==business_id,
