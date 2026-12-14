@@ -670,85 +670,105 @@ export interface TelegramLoginPayload {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const method = (options?.method || 'GET').toUpperCase();
-  return withRequestDeadline(requestTimeoutMs(path, method, options?.body), method !== 'GET' && method !== 'HEAD', options?.signal,
-    signal => requestWithinDeadline<T>(path, { ...options, signal }, options?.signal));
-}
-
-async function requestWithinDeadline<T>(path: string, options: RequestInit, callerSignal?: AbortSignal | null): Promise<T> {
   const token = localStorage.getItem('token');
   const tgInitData = window.Telegram?.WebApp?.initData || '';
+  const callerSignal = options?.signal;
   const method = (options?.method || 'GET').toUpperCase();
+  const mutation = method !== 'GET' && method !== 'HEAD';
   const offlineReadable = method === 'GET' && !!token && canSaveOffline(path);
   const accessStamp = offlineReadable ? offlineAccessStamp(path) : '';
   const sameSession = () => localStorage.getItem('token') === token && (window.Telegram?.WebApp?.initData || '') === tgInitData;
-  const sameOfflineAccess = () => !callerSignal?.aborted && sameSession() && (!offlineReadable || offlineAccessStamp(path) === accessStamp);
+  const assertCurrent = () => {
+    callerSignal?.throwIfAborted();
+    if (!sameSession() || (offlineReadable && offlineAccessStamp(path) !== accessStamp)) {
+      throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+    }
+  };
 
-  // Offline writes are never queued or applied optimistically as server state.
-  if (method !== 'GET' && !navigator.onLine) {
+  callerSignal?.throwIfAborted();
+  if (mutation && !navigator.onLine) {
     throw new ApiError(0, 'Для изменения данных необходимо подключение к интернету.');
   }
 
-  let res: Response;
+  let status: number | undefined;
+  let data: T;
   try {
-    res = await fetch(`${API}${path}`, {
-      ...options,
-      ...(offlineReadable ? { cache: 'no-store' as const } : {}),
-      headers: {
-        ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
-        ...options?.headers,
-      },
+    data = await withRequestDeadline(requestTimeoutMs(path, method, options?.body), mutation, callerSignal, async signal => {
+      const res = await fetch(`${API}${path}`, {
+        ...options,
+        signal,
+        ...(offlineReadable ? { cache: 'no-store' as const } : {}),
+        headers: {
+          ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
+          ...options?.headers,
+        },
+      });
+      signal.throwIfAborted();
+      assertCurrent();
+      status = res.status;
+      if (!res.ok) {
+        if (offlineReadable && token && (status === 401 || status === 403)) {
+          void invalidateOfflineAccess(path, status, token, accessStamp).catch(error => console.warn('Offline access cleanup failed:', error));
+        }
+        // Preserve the status for auth failures even if the body stalls.
+        const text = await res.text();
+        signal.throwIfAborted();
+        throw new ApiError(status, text || `HTTP ${status}`);
+      }
+      const result = await res.json() as T;
+      signal.throwIfAborted();
+      assertCurrent();
+      return result;
     });
   } catch (error) {
-    if (callerSignal?.aborted || !sameSession()) throw error;
-    window.dispatchEvent(new Event('servgo-api-offline'))
-    // Only a transport failure can fall back to saved data: never HTTP 401/403.
-    if (offlineReadable && token) {
-      try {
-        const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp);
-        if (snapshot && sameOfflineAccess()) {
-          publishOfflineSnapshotUsed(snapshot.savedAt, path);
-          return snapshot.data;
+    callerSignal?.throwIfAborted();
+    if (!sameSession()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+    if (status === 401 || status === 403) {
+      // Invalidation may itself advance the access stamp. Never mask denial.
+      window.dispatchEvent(new Event('servgo-api-online'));
+      throw error instanceof ApiError ? error : new ApiError(status, `HTTP ${status}`);
+    }
+    assertCurrent();
+    const gatewayFailure = status !== undefined && [502, 503, 504].includes(status);
+    const transportFailure = (status === undefined || (status >= 200 && status < 300))
+      && !(error instanceof ApiError) && !(error instanceof SyntaxError);
+    if (transportFailure || gatewayFailure) {
+      window.dispatchEvent(new Event('servgo-api-offline'));
+      if (offlineReadable && token) {
+        try {
+          // Local IndexedDB operations must not keep the interface waiting indefinitely.
+          const snapshot = await withRequestDeadline(2_000, false, callerSignal,
+            () => loadOfflineSnapshot<T>(path, token, accessStamp));
+          assertCurrent();
+          if (snapshot) {
+            publishOfflineSnapshotUsed(snapshot.savedAt, path);
+            return snapshot.data;
+          }
+        } catch (storageError) {
+          assertCurrent();
+          console.warn('ServGo offline snapshot unavailable:', storageError);
         }
-      } catch (storageError) {
-        console.warn('ServGo offline snapshot unavailable:', storageError);
       }
+    } else if (status !== undefined) {
+      window.dispatchEvent(new Event('servgo-api-online'));
     }
     throw error;
   }
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
-  // Gateway outage: keep cached schedules readable, but never mask 401/403.
-  if ([502, 503, 504].includes(res.status) && offlineReadable && token) {
-    try {
-      const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp)
-      if (snapshot && sameOfflineAccess()) {
-        window.dispatchEvent(new Event('servgo-api-offline'))
-        publishOfflineSnapshotUsed(snapshot.savedAt, path)
-        return snapshot.data
-      }
-    } catch (storageError) {
-      console.warn('ServGo offline fallback unavailable:', storageError)
-    }
-  }
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
-  window.dispatchEvent(new Event('servgo-api-online'))
-  if (!res.ok) {
-    if (offlineReadable && token && (res.status === 401 || res.status === 403)) {
-      void invalidateOfflineAccess(path, res.status, token, accessStamp).catch(error => console.warn('Offline access cleanup failed:', error))
-    }
-    const text = await res.text();
-    throw new ApiError(res.status, text || `HTTP ${res.status}`);
-  }
-  const data = await res.json() as T;
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+
+  assertCurrent();
+  window.dispatchEvent(new Event('servgo-api-online'));
   if (offlineReadable && token) {
-    // Storage failures must not prevent the ordinary online booking workflow.
-    try { await saveOfflineSnapshot(path, data, token, accessStamp) }
-    catch (error) { console.warn('ServGo offline snapshot not saved:', error) }
+    try {
+      await withRequestDeadline(2_000, false, callerSignal,
+        () => saveOfflineSnapshot(path, data, token, accessStamp));
+    } catch (error) {
+      assertCurrent();
+      console.warn('ServGo offline snapshot not saved:', error);
+    }
   }
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+  assertCurrent();
   return data;
 }
 
