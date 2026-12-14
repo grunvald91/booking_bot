@@ -91,6 +91,19 @@ def verify_backend(client, since):
     verify_routes(client)
 
 
+def verify_worker(client, since):
+    # Poll the new worker's successful database/queue pass, not just bot polling.
+    for _ in range(20):
+        log = run(client, "journalctl -u " + BOT_SERVICE + " --since " + shlex.quote(since)
+                  + " --no-pager -o cat || true")
+        ready = log.rfind("Cancellation outbox worker ready")
+        failed = log.rfind("Cancellation outbox worker failed:")
+        if ready >= 0 and ready > failed:
+            return
+        time.sleep(2)
+    raise RuntimeError("Cancellation outbox worker did not report readiness")
+
+
 def release(client, sftp, targets, old, *, apply=False):
     assert_services(client)
     current = {path: read_remote(sftp, path) for path in FILES}
@@ -158,7 +171,8 @@ def release(client, sftp, targets, old, *, apply=False):
         since = server_now(client)
         run(client, "systemctl start " + " ".join(SERVICES), timeout=90)
         verify_backend(client, since)
-        print("client_cancellation_outbox_deployed=yes; web_api_health=200; bot_polling=yes; unauthenticated_routes=401")
+        verify_worker(client, since)
+        print("client_cancellation_outbox_deployed=yes; web_api_health=200; bot_polling=yes; outbox_worker_ready=yes; unauthenticated_routes=401")
     except Exception:
         if stopping:
             try:

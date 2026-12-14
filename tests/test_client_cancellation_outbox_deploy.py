@@ -97,3 +97,18 @@ def test_migration_additive_and_only_outbox_tables():
     assert "DROP" not in deploy.MIGRATION.upper()
     assert "DELETE" not in deploy.MIGRATION.upper()
     assert "UPDATE" not in deploy.MIGRATION.upper()
+
+def test_worker_readiness_requires_success_after_last_failure():
+    with patch.object(deploy, "run", side_effect=[
+        "Cancellation outbox worker ready\nCancellation outbox worker failed: OperationalError",
+        "Cancellation outbox worker ready\nCancellation outbox worker failed: OperationalError\nCancellation outbox worker ready",
+    ]) as run, patch.object(deploy.time, "sleep"):
+        deploy.verify_worker(Mock(), "now")
+        assert run.call_count == 2
+
+
+def test_worker_readiness_refuses_failed_worker():
+    with patch.object(deploy, "run", return_value="Cancellation outbox worker failed: OperationalError"), \
+         patch.object(deploy.time, "sleep"):
+        with pytest.raises(RuntimeError, match="did not report readiness"):
+            deploy.verify_worker(Mock(), "now")
