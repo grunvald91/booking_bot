@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 // Шрифты свои, а не с Google Fonts: у части российских провайдеров Google Fonts не открывается,
@@ -7,11 +7,26 @@ import '@fontsource-variable/onest/index.css'
 import '@fontsource-variable/montserrat/index.css'
 import './index.css'
 import App from './App'
+import { RecoveryBoundary, RootRecovery } from './components/RecoveryBoundary'
 import { initTelegramWebApp } from './utils/telegram'
 import { initializeServgoTheme } from './utils/servgoTheme'
 
-initTelegramWebApp()
-initializeServgoTheme()
+window.dispatchEvent(new Event('servgo:app-starting'))
+
+function BootCommitted() {
+  useEffect(() => {
+    window.dispatchEvent(new Event('servgo:app-ready'))
+  }, [])
+  return null
+}
+
+try {
+  initTelegramWebApp()
+  initializeServgoTheme()
+} catch (error) {
+  window.dispatchEvent(new Event('servgo:app-failed'))
+  throw error
+}
 
 // The shared core registers the root worker. Preserve recovery when the core asset is unavailable.
 if ('serviceWorker' in navigator) {
@@ -27,8 +42,11 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
+    <RecoveryBoundary fallback={<RootRecovery />}>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </RecoveryBoundary>
+    <BootCommitted />
   </StrictMode>,
 )
