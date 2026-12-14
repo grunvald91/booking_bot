@@ -903,6 +903,53 @@ def check_lazy_navigation(browser, url):
             ctx.close()
 
 
+def check_js_recovery(browser, url):
+    """Fail the real entry and lazy bundles; inspect the visible recovery UI."""
+    import re
+    entry = re.search(r'<script[^>]+type="module"[^>]+src="([^"]+)"',
+                      (DIST / "index.html").read_text(encoding="utf-8"))
+    assert entry, "Built module entry was not found"
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              service_workers="block")
+    try:
+        ctx.add_init_script("""
+          localStorage.setItem('token','owner-fixture-token');
+          localStorage.setItem('userRole','owner');
+          localStorage.setItem('servgoUserId','1');
+        """)
+        page = ctx.new_page()
+        failures = []
+        entry_url = url + entry.group(1)
+        def abort_entry(route):
+            failures.append(route.request.url)
+            route.abort()
+        page.route(entry_url, abort_entry)
+        page.goto(url + "/admin", wait_until="commit")
+        page.locator("#sg-boot-recovery-panel").wait_for(timeout=15000)
+        assert len(failures) == 2, "Entry failure must trigger exactly one cold retry"
+        page.wait_for_timeout(300)
+        assert len(failures) == 2, "Unbounded automatic reload"
+        page.unroute(entry_url, abort_entry)
+        page.locator("#sg-boot-refresh").click()
+        page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
+        assert page.locator("#sg-boot-recovery-panel").is_hidden()
+        page.wait_for_function("sessionStorage.getItem('servgo:boot-retry:v1') === null")
+        # A lazy module failure after mount must preserve navigation and not
+        # reload the document, even though React cannot retry a cached import.
+        page.evaluate("window.__recoverySentinel = 'same-document'")
+        page.route("**/assets/SchedulePage-*.js", lambda route: route.abort())
+        page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+        page.get_by_role("heading", name="Не удалось загрузить раздел", exact=True).wait_for(timeout=10000)
+        assert page.locator(".ds-bottomnav").is_visible()
+        assert page.evaluate("window.__recoverySentinel") == "same-document"
+        page.locator('.ds-bottomnav a[href="/admin"]').click()
+        page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=10000)
+        assert page.evaluate("window.__recoverySentinel") == "same-document"
+        print("PWA_BROWSER_JS_RECOVERY_OK", flush=True)
+    finally:
+        ctx.close()
+
+
 def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -1142,6 +1189,7 @@ def main(voice_only=False):
             print("PWA_BROWSER_BOOKING_REENTRY_AND_SEO_REF_OK", flush=True)
             client.close()
             check_lazy_navigation(browser, url)
+            check_js_recovery(browser, url)
             check_admin_voice(p, url)
             browser.close()
     finally:
