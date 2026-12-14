@@ -105,6 +105,7 @@ function ticketHarness() {
     useRef(initial){const i=index++;return slots[i]??(slots[i]={current:initial})},
     useState(initial){const i=index++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v}]},
     useCallback(fn){return fn},
+    useMemo(fn,deps){const i=index++;if(!slots[i]||deps.some((value,j)=>value!==slots[i].deps[j]))slots[i]={value:fn(),deps};return slots[i].value},
     useLayoutEffect(fn,deps){layout={fn,deps}}
   }
   const exports={}
@@ -194,4 +195,19 @@ test('duplicate click does not issue another ticket and explicit logout blocks e
   await h.render(1).open(h.issue)
   assert.equal(h.requests.length,1)
   assert.deepEqual(h.locations,[])
+})
+
+
+test('returning to the same company does not reactivate an obsolete callback',async()=>{
+  const h=ticketHarness()
+  const oldA=h.render(1)
+  h.render(2)
+  const newA=h.render(1)
+  await oldA.open(h.issue)
+  assert.equal(h.requests.length,0)
+  const opening=newA.open(h.issue)
+  assert.equal(h.requests.length,1)
+  h.requests[0].resolve({url:trustedTicket})
+  await opening
+  assert.deepEqual(h.locations,[trustedTicket])
 })
