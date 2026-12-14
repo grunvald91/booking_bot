@@ -930,6 +930,7 @@ def check_js_recovery(browser, url):
         page.wait_for_timeout(300)
         assert len(failures) == 2, "Unbounded automatic reload"
         page.unroute(entry_url, abort_entry)
+        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#sg-boot-refresh").click()
         page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
         assert page.locator("#sg-boot-recovery-panel").is_hidden()
