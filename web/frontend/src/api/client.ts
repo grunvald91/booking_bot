@@ -871,13 +871,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ phone, code }),
     }),
-  telegramAuth: (initData: string) =>
+  telegramAuth: (initData: string, signal?: AbortSignal) =>
     request<AuthResponse>('/auth/telegram', {
-      method: 'POST',
+      method: 'POST', signal,
       body: JSON.stringify({ init_data: initData }),
     }),
-  getMe: () => request<AuthResponse['user']>('/auth/me'),
-  sharedSession: () => request<AuthResponse>('/auth/session'),
+  getMe: (signal?: AbortSignal) => request<AuthResponse['user']>('/auth/me', { signal, cache: 'no-store' }),
+  sharedSession: (signal?: AbortSignal) => request<AuthResponse>('/auth/session', { signal, cache: 'no-store' }),
   telegramLogin: (data: TelegramLoginPayload) => request<AuthResponse>('/auth/telegram-login', {
     method: 'POST',
     body: JSON.stringify(data),
