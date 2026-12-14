@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'scripts/deploy_admin_schedule_voice.py'
+      - 'web/api/routes/admin_voice.py'
+      - 'web/api/main.py'
       - 'scripts/ci/admin_voice_public_smoke.py'
       - 'scripts/servgo_unified_api_release.py'
       - 'tests/test_admin_voice_release.py'
