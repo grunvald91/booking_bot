@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ClientShell } from '../../components/ClientShell'
-import { isTrustedMailTicketUrl } from '../../utils/mailTicketUrl'
+import { requestOwnerMailEntry } from '../../utils/mailEntry'
 
 type State = 'checking' | 'login' | 'denied' | 'error'
 
@@ -9,34 +9,55 @@ type State = 'checking' | 'login' | 'denied' | 'error'
 export function OwnerMailPage() {
   const [state, setState] = useState<State>(() => (localStorage.getItem('token') ? 'checking' : 'login'))
 
+  const [attempt, setAttempt] = useState(0)
+
   useEffect(() => {
     const token = localStorage.getItem('token')
-    if (!token) return
-    let active = true
-    fetch('/api/owner-mail/entry', {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { Authorization: 'Bearer ' + token },
+    if (!token || localStorage.getItem('servgoExplicitLogout') === '1') {
+      setState('login')
+      return
+    }
+    const controller = new AbortController()
+    const current = () => !controller.signal.aborted
+      && token === localStorage.getItem('token')
+      && localStorage.getItem('servgoExplicitLogout') !== '1'
+    const invalidate = () => {
+      controller.abort()
+      setState(localStorage.getItem('token') && localStorage.getItem('servgoExplicitLogout') !== '1' ? 'error' : 'login')
+    }
+    const stored = (event: StorageEvent) => {
+      if (event.key === 'token' || event.key === 'servgoExplicitLogout' || event.key === null) {
+        if (!current()) invalidate()
+      }
+    }
+    window.addEventListener('servgo-logout', invalidate)
+    window.addEventListener('servgo-account-changed', invalidate)
+    window.addEventListener('storage', stored)
+    setState('checking')
+    // Defer until effect setup survives StrictMode's immediate cleanup.
+    // Leaving the route or switching identity aborts the request and its body.
+    void Promise.resolve().then(async () => {
+      if (!current()) return
+      const installed = document.documentElement.dataset.pwaMode === 'installed'
+        || window.matchMedia('(display-mode: standalone)').matches
+        || window.matchMedia('(display-mode: fullscreen)').matches
+        || (navigator as Navigator & { standalone?: boolean }).standalone === true
+      try {
+        const result = await requestOwnerMailEntry(token, installed, controller.signal)
+        if (!current()) return
+        if (result.state === 'ready') window.location.assign(result.url)
+        else setState(result.state)
+      } catch {
+        if (current()) setState('error')
+      }
     })
-      .then(async (response) => {
-        if (!active || token !== localStorage.getItem('token')) return
-        if (response.status === 401) { setState('login'); return }
-        if (response.status === 403) { setState('denied'); return }
-        if (!response.ok) { setState('error'); return }
-        const data: { url?: string } = await response.json()
-        // Never take an installed ServGo app outside its origin. Keep the
-        // server-controlled legacy fallback for a normal browser only.
-        const installed = document.documentElement.dataset.pwaMode === 'installed'
-          || window.matchMedia('(display-mode: standalone)').matches
-          || window.matchMedia('(display-mode: fullscreen)').matches
-          || (navigator as Navigator & { standalone?: boolean }).standalone === true
-        if (!active || token !== localStorage.getItem('token')) return
-        if (!data.url || !isTrustedMailTicketUrl(data.url, installed)) setState('error')
-        else window.location.assign(data.url)
-      })
-      .catch(() => { if (active) setState('error') })
-    return () => { active = false }
-  }, [])
+    return () => {
+      controller.abort()
+      window.removeEventListener('servgo-logout', invalidate)
+      window.removeEventListener('servgo-account-changed', invalidate)
+      window.removeEventListener('storage', stored)
+    }
+  }, [attempt])
 
   return (
     <ClientShell title="Почта" backTo="/admin">
@@ -51,7 +72,12 @@ export function OwnerMailPage() {
             </>
           )}
           {state === 'denied' && <p>У этого аккаунта пока нет доступа к почте.</p>}
-          {state === 'error' && <p>Не удалось открыть почту. Попробуйте ещё раз через минуту.</p>}
+          {state === 'error' && (
+            <>
+              <p role="alert">Не удалось открыть почту. Попробуйте ещё раз.</p>
+              <button type="button" className="ds-btn" onClick={() => { setState('checking'); setAttempt(value => value + 1) }}>Повторить</button>
+            </>
+          )}
         </div>
       </div>
     </ClientShell>
