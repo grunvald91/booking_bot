@@ -436,7 +436,7 @@ def check_admin_voice(p, url):
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             missing_client_mode = False
             # An ambiguous numeric transcript must not be repaired by guessing.
-            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 30 00 01."
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 30 00 01 14:30."
             draft_mode = True
             hold()
             page.mouse.up()
@@ -447,12 +447,28 @@ def check_admin_voice(p, url):
             assert incomplete.get_by_role("button", name="Добавить клиента", exact=True).is_disabled()
             assert incomplete.get_by_role("button", name="Уточнить голосом", exact=True).is_visible()
             assert "8 900 30 00 01" not in dispatches[-1][1]["text"]
-            assert "…0001" in dispatches[-1][1]["text"]
-            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
-            # When the repeat phrase survives transcription, it is unambiguous.
-            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 три нуля 00 01."
-            hold()
-            page.mouse.up()
+            assert "…0001 14:30" in dispatches[-1][1]["text"]
+            previous_session = dispatches[-1][1]["session_id"]
+            # Phone-only follow-up on the SAME draft, without repeating "номер".
+            def clarify_phone(value, expected):
+                nonlocal voice_text
+                voice_text = value
+                incomplete.get_by_role("button", name="Уточнить голосом", exact=True).click()
+                page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+                page.wait_for_timeout(600)
+                page.get_by_role("button", name="Завершить", exact=True).click()
+                page.wait_for_function("(expected) => document.querySelector('#draft-phone')?.value === expected && !document.querySelector('.sched-dispatch-progress')", arg=expected, timeout=10000)
+                assert dispatches[-1][1]["session_id"] == previous_session
+                params = dispatches[-1][1]["chip"]["params"]
+                assert params["phone_hint"] == "0001" and params["client_name"] == "Марина"
+                assert params["time"] == "12:00" and params["resource_id"] == "22"
+                assert "text" not in dispatches[-1][1] or not dispatches[-1][1]["text"]
+                assert "phone" not in params
+            clarify_phone("8 900 три нуля 00 01", "900 000-00-01")
+            # A different full number with the same suffix replaces the active
+            # draft candidate; no historical suffix lookup may revive the old one.
+            clarify_phone("8 901 111 00 01", "901 111-00-01")
+            clarify_phone("8 900 три нуля 00 01", "900 000-00-01")
             draft = page.get_by_label("Черновик записи")
             draft.wait_for(timeout=10000)
             draft.locator('[data-booking-sdk-picker="draft-service"] select').wait_for()
@@ -464,7 +480,21 @@ def check_admin_voice(p, url):
             assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
             assert draft.get_by_label("Код страны").input_value() == "+7"
             assert draft.get_by_label("Телефон нового клиента").input_value() == "900 000-00-01"
-            assert dispatches[-1][0] == "message" and "три нуля" not in dispatches[-1][1]["text"] and "…0001" in dispatches[-1][1]["text"]
+            assert dispatches[-1][0] == "message" and dispatches[-1][1]["chip"]["params"]["phone_hint"] == "0001"
+            # Local contact edits survive an unrelated successful voice turn.
+            draft.get_by_label("Имя нового клиента").fill("Марина Иванова")
+            draft.get_by_label("Телефон нового клиента").fill("9022220001")
+            voice_text = "К Алексею"
+            draft.get_by_role("button", name="Уточнить голосом", exact=True).click()
+            page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+            page.wait_for_timeout(600)
+            page.get_by_role("button", name="Завершить", exact=True).click()
+            page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress') && document.querySelector('.sched-command-text')?.textContent === 'К Алексею'")
+            assert draft.get_by_label("Имя нового клиента").input_value() == "Марина Иванова"
+            assert draft.get_by_label("Телефон нового клиента").input_value() == "902 222-00-01"
+            assert draft.locator("#draft-time").input_value() == "12:00"
+            draft.get_by_label("Имя нового клиента").fill("Марина")
+            draft.get_by_label("Телефон нового клиента").fill("9000000001")
             service = draft.locator("#draft-service")
             service.focus()
             service.evaluate("(node) => { window.__sdkPickerBefore = node }")
