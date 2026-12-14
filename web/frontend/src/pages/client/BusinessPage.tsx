@@ -1,7 +1,8 @@
-import { useState, useEffect, type ReactNode } from 'react'
+import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { useParams, useSearchParams, Link } from 'react-router-dom'
 import { MapPin, Phone, Clock, Navigation, DoorOpen, X, ChevronRight, ArrowRight, Sparkles } from 'lucide-react'
-import { api, type BusinessDetail, type BlogArticleSummary, type EmployeeWithPricing } from '../../api/client'
+import { api, ApiError, type EmployeeWithPricing } from '../../api/client'
+import { useScopedQuery } from '../../hooks/useScopedQuery'
 import { AirFrame, HeroArt } from './AirFrame'
 import { parsePhotoList, photoSrc, photoThumbSrc } from './airPhotos'
 import { applySeo, shortText } from '../../utils/seo'
@@ -76,31 +77,32 @@ function ResourceSheet({ emp, isVenue, businessId, seoRef, onClose }: { emp: Emp
 
 export function BusinessPage() {
   const { id } = useParams<{ id: string }>()
+  return <BusinessPageContent key={id} id={id} />
+}
+
+function BusinessPageContent({ id }: { id?: string }) {
   const [searchParams] = useSearchParams()
   const candidate = searchParams.get('seo_ref')
   // The server verifies the signature; the browser only limits URL propagation.
   const seoRef = candidate && /^[A-Za-z0-9_.-]{1,512}$/.test(candidate) ? candidate : null
-  const [business, setBusiness] = useState<BusinessDetail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
   const [selectedEmp, setSelectedEmp] = useState<EmployeeWithPricing | null>(null)
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [blogArticles, setBlogArticles] = useState<BlogArticleSummary[]>([])
-
-  useEffect(() => {
-    if (!id) return
-    api
-      .getBusiness(Number(id))
-      .then(setBusiness)
-      .catch(() => setError(true))
-      .finally(() => setLoading(false))
-  }, [id])
+  const validId = !!id && Number.isSafeInteger(Number(id)) && Number(id) > 0
+  const loadBusiness = useCallback((signal: AbortSignal) => api.getBusiness(Number(id), signal), [id])
+  const loadBlog = useCallback((signal: AbortSignal) => api.getBusinessBlog(Number(id), signal), [id])
+  const businessQuery = useScopedQuery(validId ? id! : null, loadBusiness)
+  const blogQuery = useScopedQuery(validId ? id! : null, loadBlog)
+  const business = businessQuery.status === 'success' ? businessQuery.data : null
+  const loading = validId && businessQuery.status === 'loading'
+  const error = !validId || businessQuery.status === 'error'
+  const notFound = !validId || (businessQuery.status === 'error' && businessQuery.error instanceof ApiError && businessQuery.error.status === 404)
+  const blogArticles = blogQuery.status === 'success' ? blogQuery.data.articles : []
 
   useEffect(() => {
     if (!id) return
     // Aliases such as /business/0012 must not declare a separate canonical.
     const path = `/business/${business ? business.id : id}`
-    if (error) {
+    if (notFound) {
       applySeo({ path, noindex: true })
       return
     }
@@ -112,17 +114,8 @@ export function BusinessPage() {
       title: `${business.name} — онлайн-запись | ServGo`,
       description: shortText(business.description?.trim() || fallback),
     })
-  }, [id, business, error])
+  }, [id, business, notFound])
 
-
-  useEffect(() => {
-    if (!id || !Number.isSafeInteger(Number(id))) return
-    let active = true
-    api.getBusinessBlog(Number(id))
-      .then((result) => { if (active) setBlogArticles(result.articles) })
-      .catch(() => { if (active) setBlogArticles([]) })
-    return () => { active = false }
-  }, [id])
 
   if (loading) {
     return (
@@ -141,12 +134,13 @@ export function BusinessPage() {
 
   if (error || !business) {
     return (
-      <AirFrame label="Место не найдено" backTo="/">
+      <AirFrame label={notFound ? 'Место не найдено' : 'Ошибка загрузки'} backTo="/">
         <section className="bf-screen">
           <div className="bf-fallback">
             <span className="bf-stage-symbol"><MapPin /></span>
-            <h2 className="bf-h2">Место не найдено</h2>
-            <p className="bf-intro">Возможно, ссылка устарела или запись временно закрыта.</p>
+            <h2 className="bf-h2">{notFound ? 'Место не найдено' : 'Не удалось загрузить компанию'}</h2>
+            <p className="bf-intro">{notFound ? 'Возможно, ссылка устарела или запись временно закрыта.' : 'Проверьте интернет и попробуйте ещё раз.'}</p>
+            {!notFound && <button type="button" className="bf-primary" onClick={businessQuery.retry}>Повторить</button>}
             <Link to="/" className="bf-primary" style={{ flex: 'none', width: '100%' }}>На главную</Link>
           </div>
         </section>

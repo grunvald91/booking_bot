@@ -646,6 +646,8 @@ export interface AuthResponse {
 
 import { canSaveOffline, loadOfflineSnapshot, publishOfflineSnapshotUsed, saveOfflineSnapshot, offlineAccessStamp, invalidateOfflineAccess } from '../utils/offlineStore'
 
+import { requestTimeoutMs, withRequestDeadline } from './requestDeadline'
+
 const API = '/api';
 
 export class ApiError extends Error {
@@ -670,74 +672,106 @@ export interface TelegramLoginPayload {
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const token = localStorage.getItem('token');
   const tgInitData = window.Telegram?.WebApp?.initData || '';
+  const callerSignal = options?.signal;
   const method = (options?.method || 'GET').toUpperCase();
+  const mutation = method !== 'GET' && method !== 'HEAD';
   const offlineReadable = method === 'GET' && !!token && canSaveOffline(path);
   const accessStamp = offlineReadable ? offlineAccessStamp(path) : '';
-  const sameOfflineAccess = () => !offlineReadable || (localStorage.getItem('token') === token && offlineAccessStamp(path) === accessStamp);
+  const sameSession = () => localStorage.getItem('token') === token && (window.Telegram?.WebApp?.initData || '') === tgInitData;
+  const assertCurrent = () => {
+    callerSignal?.throwIfAborted();
+    if (!sameSession() || (offlineReadable && offlineAccessStamp(path) !== accessStamp)) {
+      throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+    }
+  };
 
-  // Offline writes are never queued or applied optimistically as server state.
-  if (method !== 'GET' && !navigator.onLine) {
+  callerSignal?.throwIfAborted();
+  if (mutation && !navigator.onLine) {
     throw new ApiError(0, 'Для изменения данных необходимо подключение к интернету.');
   }
 
-  let res: Response;
+  let status: number | undefined;
+  let data: T;
   try {
-    res = await fetch(`${API}${path}`, {
-      ...options,
-      ...(offlineReadable ? { cache: 'no-store' as const } : {}),
-      headers: {
-        ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
-        ...options?.headers,
-      },
+    data = await withRequestDeadline(requestTimeoutMs(path, method, options?.body), mutation, callerSignal, async signal => {
+      const res = await fetch(`${API}${path}`, {
+        ...options,
+        signal,
+        ...(offlineReadable ? { cache: 'no-store' as const } : {}),
+        headers: {
+          ...(options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
+          ...options?.headers,
+        },
+      });
+      signal.throwIfAborted();
+      assertCurrent();
+      status = res.status;
+      if (!res.ok) {
+        if (offlineReadable && token && (status === 401 || status === 403)) {
+          void invalidateOfflineAccess(path, status, token, accessStamp).catch(error => console.warn('Offline access cleanup failed:', error));
+        }
+        // Preserve the status for auth failures even if the body stalls.
+        const text = await res.text();
+        signal.throwIfAborted();
+        throw new ApiError(status, text || `HTTP ${status}`);
+      }
+      const result = await res.json() as T;
+      signal.throwIfAborted();
+      assertCurrent();
+      return result;
     });
   } catch (error) {
-    if (options?.signal?.aborted) throw error;
-    window.dispatchEvent(new Event('servgo-api-offline'))
-    // Only a transport failure can fall back to saved data: never HTTP 401/403.
-    if (offlineReadable && token) {
-      try {
-        const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp);
-        if (snapshot && sameOfflineAccess()) {
-          publishOfflineSnapshotUsed(snapshot.savedAt, path);
-          return snapshot.data;
+    callerSignal?.throwIfAborted();
+    if (!sameSession()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+    if (status === 401 || status === 403) {
+      // Invalidation may itself advance the access stamp. Never mask denial.
+      window.dispatchEvent(new Event('servgo-api-online'));
+      throw error instanceof ApiError ? error : new ApiError(status, `HTTP ${status}`);
+    }
+    assertCurrent();
+    const gatewayFailure = status !== undefined && [502, 503, 504].includes(status);
+    const transportFailure = (status === undefined || (status >= 200 && status < 300))
+      && !(error instanceof ApiError) && !(error instanceof SyntaxError);
+    if (transportFailure || gatewayFailure) {
+      // A single gateway/endpoint error does not mean the whole PWA is offline.
+      if (transportFailure) window.dispatchEvent(new Event('servgo-api-offline'));
+      if (offlineReadable && token) {
+        try {
+          // Local IndexedDB operations must not keep the interface waiting indefinitely.
+          const snapshot = await withRequestDeadline(2_000, false, callerSignal,
+            () => loadOfflineSnapshot<T>(path, token, accessStamp));
+          assertCurrent();
+          if (snapshot) {
+            if (gatewayFailure) window.dispatchEvent(new Event('servgo-api-offline'));
+            publishOfflineSnapshotUsed(snapshot.savedAt, path);
+            return snapshot.data;
+          }
+        } catch (storageError) {
+          assertCurrent();
+          console.warn('ServGo offline snapshot unavailable:', storageError);
         }
-      } catch (storageError) {
-        console.warn('ServGo offline snapshot unavailable:', storageError);
       }
+    }
+    if (!transportFailure && status !== undefined) {
+      window.dispatchEvent(new Event('servgo-api-online'));
     }
     throw error;
   }
-  // Gateway outage: keep cached schedules readable, but never mask 401/403.
-  if ([502, 503, 504].includes(res.status) && offlineReadable && token) {
-    try {
-      const snapshot = await loadOfflineSnapshot<T>(path, token, accessStamp)
-      if (snapshot && sameOfflineAccess()) {
-        window.dispatchEvent(new Event('servgo-api-offline'))
-        publishOfflineSnapshotUsed(snapshot.savedAt, path)
-        return snapshot.data
-      }
-    } catch (storageError) {
-      console.warn('ServGo offline fallback unavailable:', storageError)
-    }
-  }
-  window.dispatchEvent(new Event('servgo-api-online'))
-  if (!res.ok) {
-    if (offlineReadable && token && (res.status === 401 || res.status === 403)) {
-      void invalidateOfflineAccess(path, res.status, token, accessStamp).catch(error => console.warn('Offline access cleanup failed:', error))
-    }
-    const text = await res.text();
-    throw new ApiError(res.status, text || `HTTP ${res.status}`);
-  }
-  const data = await res.json() as T;
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+
+  assertCurrent();
+  window.dispatchEvent(new Event('servgo-api-online'));
   if (offlineReadable && token) {
-    // Storage failures must not prevent the ordinary online booking workflow.
-    try { await saveOfflineSnapshot(path, data, token, accessStamp) }
-    catch (error) { console.warn('ServGo offline snapshot not saved:', error) }
+    try {
+      await withRequestDeadline(2_000, false, callerSignal,
+        () => saveOfflineSnapshot(path, data, token, accessStamp));
+    } catch (error) {
+      assertCurrent();
+      console.warn('ServGo offline snapshot not saved:', error);
+    }
   }
-  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
+  assertCurrent();
   return data;
 }
 
@@ -818,13 +852,14 @@ export const api = {
     request<AdminBooking>(`/admin/bookings/${bookingId}/prepayment-review`, {
       method: 'POST', body: JSON.stringify({ decision, expected_version }),
     }).then(result => { window.dispatchEvent(new Event('servgo:payment-reviewed')); return result }),
-  downloadReceipt: async (receiptId: number) => {
+  downloadReceipt: async (receiptId: number) => withRequestDeadline(60_000, false, undefined, async signal => {
     const response = await fetch(`${API}/admin/receipts/${receiptId}`, {
+      signal,
       headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` },
     });
     if (!response.ok) throw new Error('Не удалось открыть чек');
     return response.blob();
-  },
+  }),
   // Auth
   loginPhone: (phone: string) =>
     request<{ message: string; fallback?: boolean }>('/auth/phone', {
@@ -864,8 +899,8 @@ export const api = {
 
   // Client
   getBusinesses: () => request<Business[]>('/businesses'),
-  getBusiness: (id: number) => request<BusinessDetail>(`/businesses/${id}`),
-  getBusinessBlog: (id: number) => request<BusinessBlogFeed>(`/businesses/${id}/blog/articles`),
+  getBusiness: (id: number, signal?: AbortSignal) => request<BusinessDetail>(`/businesses/${id}`, { signal }),
+  getBusinessBlog: (id: number, signal?: AbortSignal) => request<BusinessBlogFeed>(`/businesses/${id}/blog/articles`, { signal }),
   getBusinessBlogArticle: (id: number, slug: string) => request<BusinessBlogArticle>(
     `/businesses/${id}/blog/articles/${encodeURIComponent(slug)}`),
   getSlots: async (
@@ -926,12 +961,13 @@ export const api = {
     request<{ message: string }>(`/bookings/${id}/cancel`, { method: 'POST' }),
   prepaymentSent: (bookingId: number) =>
     request<{ message: string }>(`/bookings/${bookingId}/prepayment-sent`, { method: 'POST' }),
-  uploadReceipt: async (bookingId: number, file: File): Promise<{ message: string }> => {
+  uploadReceipt: async (bookingId: number, file: File): Promise<{ message: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/bookings/${bookingId}/receipt`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -944,16 +980,17 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   // QR/guest flow (no auth): identify the booking by its notify-token.
   getBookingByToken: (notifyToken: string) =>
     request<PublicBooking>(`/bookings/by-token/${notifyToken}`),
   prepaymentSentByToken: (notifyToken: string) =>
     request<{ message: string }>(`/bookings/by-token/${notifyToken}/prepayment-sent`, { method: 'POST' }),
-  uploadReceiptByToken: async (notifyToken: string, file: File): Promise<{ message: string }> => {
+  uploadReceiptByToken: async (notifyToken: string, file: File): Promise<{ message: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const res = await fetch(`${API}/bookings/by-token/${notifyToken}/receipt`, {
+      signal,
       method: 'POST',
       body: formData,
     });
@@ -962,7 +999,7 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
 
   // Subscriptions
   getSubscriptions: (businessId: number) =>
@@ -977,7 +1014,7 @@ export const api = {
     request<{ message: string }>(`/my/subscriptions/${clientSubId}/payment-sent`, { method: 'POST' }),
 
   // Admin
-  getDashboard: () => request<DashboardData>('/admin/dashboard'),
+  getDashboard: (signal?: AbortSignal) => request<DashboardData>('/admin/dashboard', { signal }),
   getCRMContacts: (bizId: number, q = '', stage = 'all', page = 1) =>
     request<{ items: CRMContact[]; total: number; page: number; page_size: number }>(
       `/admin/businesses/${bizId}/contacts?${new URLSearchParams({ q, stage, page: String(page) })}`),
@@ -993,8 +1030,8 @@ export const api = {
     }),
   deleteCRMContact: (bizId: number, key: string) =>
     request<{ ok: boolean }>(`/admin/businesses/${bizId}/contacts/${encodeURIComponent(key)}`, { method: 'DELETE' }),
-  getAdminBookings: (params?: string) =>
-    request<AdminBooking[]>(`/admin/bookings${params ? '?' + params : ''}`),
+  getAdminBookings: (params?: string, signal?: AbortSignal) =>
+    request<AdminBooking[]>(`/admin/bookings${params ? '?' + params : ''}`, { signal }),
   createManualBooking: (data: ManualBookingData) =>
     request<AdminBooking[]>('/admin/bookings', {
       method: 'POST',
@@ -1173,12 +1210,13 @@ export const api = {
     `/api/admin/businesses/${bizId}/qr?target=${target}`,
 
   // Business photo management
-  uploadBusinessPhoto: async (bizId: number, file: File): Promise<{ file_id: string; photos: string[] }> => {
+  uploadBusinessPhoto: async (bizId: number, file: File): Promise<{ file_id: string; photos: string[] }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/admin/businesses/${bizId}/photo`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1191,17 +1229,18 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   deleteBusinessPhoto: (bizId: number, photoIndex: number) =>
     request<{ photos: string[] }>(`/admin/businesses/${bizId}/photo/${photoIndex}`, { method: 'DELETE' }),
 
   // Employee photo management
-  uploadEmployeePhoto: async (bizId: number, empId: number, file: File): Promise<{ file_id: string; photos: string[]; primary_photo?: string }> => {
+  uploadEmployeePhoto: async (bizId: number, empId: number, file: File): Promise<{ file_id: string; photos: string[]; primary_photo?: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/admin/businesses/${bizId}/employees/${empId}/photo`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1214,7 +1253,7 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   deleteEmployeePhoto: (bizId: number, empId: number, photoIndex: number) =>
     request<{ photos: string[]; primary_photo?: string }>(`/admin/businesses/${bizId}/employees/${empId}/photo/${photoIndex}`, { method: 'DELETE' }),
   setEmployeePrimaryPhoto: (bizId: number, empId: number, fileId: string) =>

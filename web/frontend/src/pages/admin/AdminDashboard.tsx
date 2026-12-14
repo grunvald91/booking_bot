@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Calendar,
@@ -11,11 +11,12 @@ import {
   ChevronRight,
   Sparkles,
 } from 'lucide-react'
-import { api, type AdminBooking, type DashboardData } from '../../api/client'
+import { api, type AdminBooking, type Business } from '../../api/client'
 import { useAdminBusiness } from '../../hooks/useAdminBusiness'
 import { BusinessSelector } from '../../components/BusinessSelector'
 import { AdminShell } from '../../components/AdminShell'
 import { useOpenStudio } from '../../hooks/useOpenStudio'
+import { useScopedQuery } from '../../hooks/useScopedQuery'
 
 // Слова статусов по брендбуку ServGo Air: цвет точки никогда не единственный носитель смысла.
 const STATUS_WORDS: Record<string, string> = {
@@ -28,32 +29,32 @@ const statusWord = (status: string) => STATUS_WORDS[status] ?? 'Ожидает'
 
 export function AdminDashboard() {
   const { businesses, selectedId: businessId, selectBusiness } = useAdminBusiness()
+  return (
+    <AdminShell
+      title="Панель управления"
+      pageClassName="dash-page"
+      headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
+    >
+      <DashboardContent key={JSON.stringify([localStorage.getItem('token'), businessId])} businesses={businesses} businessId={businessId} />
+    </AdminShell>
+  )
+}
+
+function DashboardContent({ businesses, businessId }: { businesses: Business[]; businessId: number | null }) {
   const { open: openStudio, busy: studioBusy, error: studioError } = useOpenStudio(businessId)
-  const [data, setData] = useState<DashboardData | null>(null)
-  const [loading, setLoading] = useState(true)
   const [bizPhotos, setBizPhotos] = useState<string[]>([])
   const [photoUploading, setPhotoUploading] = useState(false)
   const photoInputRef = useRef<HTMLInputElement>(null)
-  const [todayBookings, setTodayBookings] = useState<AdminBooking[] | null>(null)
-
-  // Ближайшие записи на сегодня для верхнего блока «Сегодня в студии»
-  useEffect(() => {
-    if (!businessId) return
+  const loadBookings = useCallback((signal: AbortSignal) => {
     const d = new Date()
     const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    api
-      .getAdminBookings(`business_id=${businessId}&date=${today}`)
-      .then((list) => setTodayBookings(list))
-      .catch(() => setTodayBookings([]))
+    return api.getAdminBookings(`business_id=${businessId}&date=${today}`, signal)
   }, [businessId])
-
-  useEffect(() => {
-    api
-      .getDashboard()
-      .then(setData)
-      .catch(() => setData({ today_bookings: 0, total_revenue: 0, pending_count: 0, confirmed_count: 0 }))
-      .finally(() => setLoading(false))
-  }, [])
+  const bookingsQuery = useScopedQuery(businessId === null ? null : String(businessId), loadBookings)
+  const dashboardQuery = useScopedQuery(localStorage.getItem('token'), api.getDashboard)
+  const todayBookings: AdminBooking[] | null = bookingsQuery.status === 'success' ? bookingsQuery.data : null
+  const data = dashboardQuery.status === 'success' ? dashboardQuery.data : null
+  const loading = dashboardQuery.status === 'loading'
 
   useEffect(() => {
     if (!businessId) return
@@ -119,11 +120,7 @@ export function AdminDashboard() {
   const cover = bizPhotos[0]
 
   return (
-    <AdminShell
-      title="Панель управления"
-      pageClassName="dash-page"
-      headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
-    >
+    <>
       {/* Сегодня в студии */}
       <div className="ds-context dash-context">
         <div className="ds-context-eyebrow">Сегодня{businesses.find((b) => b.id === businessId)?.name ? ` · ${businesses.find((b) => b.id === businessId)?.name}` : ''}</div>
@@ -137,7 +134,11 @@ export function AdminDashboard() {
           </div>
           <div className="ds-context-hero-text">
             <div className="ds-context-headline">Ближайшие записи</div>
-            {todayBookings === null ? (
+            {businessId === null ? (
+              <div className="ds-context-help">Выберите компанию</div>
+            ) : bookingsQuery.status === 'error' ? (
+              <div role="alert" className="ds-context-help">Не удалось загрузить записи. <button type="button" onClick={bookingsQuery.retry}>Повторить</button></div>
+            ) : todayBookings === null ? (
               <div className="ds-context-help">Загружаем…</div>
             ) : upcoming.length === 0 ? (
               <div className="ds-context-help">На сегодня больше нет записей</div>
@@ -170,7 +171,9 @@ export function AdminDashboard() {
       {studioError && <p role="alert" className="ds-sub" style={{ color: 'var(--s-danger)', padding: '0 12px 8px' }}>{studioError}</p>}
       {/* Статистика */}
       <div className="ds-stats-grid dash-stats" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-        {loading
+        {dashboardQuery.status === 'error' ? (
+          <div role="alert" className="ds-card" style={{ gridColumn: '1 / -1', padding: 12 }}>Не удалось загрузить статистику. <button type="button" onClick={dashboardQuery.retry}>Повторить</button></div>
+        ) : loading
           ? [1, 2, 3, 4].map((i) => <div key={i} className="skeleton" style={{ height: 80, borderRadius: 14 }} />)
           : stats.map(({ label, value, Icon, color, to }) => (
               <Link key={label} to={to} className="ds-card dash-stat" style={{ padding: '9px 10px', minHeight: 78, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', borderRadius: 14, textDecoration: 'none', color: 'inherit' }}>
@@ -240,6 +243,6 @@ export function AdminDashboard() {
           </div>
         </div>
       )}
-    </AdminShell>
+    </>
   )
 }
