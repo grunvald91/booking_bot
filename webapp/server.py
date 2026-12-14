@@ -3764,6 +3764,14 @@ def create_webapp() -> web.Application:
     app.router.add_get('/api/media/{file_id}', api_media_proxy)
 
     # Статические файлы
+    # Explicit WebP MIME across OS/Python builds; preserve FileResponse range/cache.
+    async def voice_booking_poster(_request):
+        return web.FileResponse(
+            os.path.join(static_path, 'promo', 'voice-booking.webp'),
+            headers={'Content-Type': 'image/webp'},
+        )
+
+    app.router.add_get('/static/promo/voice-booking.webp', voice_booking_poster)
     app.router.add_static('/static', static_path)
 
     # Публичный SEO-блог: доступен без аккаунта и JavaScript.
