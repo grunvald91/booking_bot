@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import ts from 'typescript'
 
 const root = new URL('../src/', import.meta.url)
+const ticketSource = readFileSync(new URL('hooks/useStudioTicket.ts', root), 'utf8')
 const urlSource = readFileSync(new URL('utils/studioTicketUrl.ts', root), 'utf8')
 const js = urlSource.replace('raw: string', 'raw').replace('): boolean', ')')
 const { isTrustedStudioTicketUrl } = await import('data:text/javascript,' + encodeURIComponent(js))
@@ -33,9 +36,9 @@ test('PWA Growth entry issues fresh ticket, not an unauthenticated /studio redir
   assert.match(screen, /<Navigate to="\/workspace\/studio-entry" replace/)
   assert.match(screen, /<AdminShell title="AI Growth OS"/)
   assert.doesNotMatch(screen, /<ClientShell/)
-  assert.match(entry, /api\.studioTicket\(id\)/)
-  assert.match(entry, /isTrustedStudioTicketUrl\(url\)/)
-  assert.match(entry, /window\.location\.assign\(url\)/)
+  assert.match(entry, /api\.studioTicket\(id, signal\)/)
+  assert.match(entry, /useStudioTicket\(/)
+  assert.match(ticketSource, /window\.location\.assign\(url\)/)
 })
 
 
@@ -54,8 +57,8 @@ test('first visit uses native ServGo confirmation, no ticket or personal data in
 test('Growth entry from admin fails closed in the admin shell instead of legacy login', () => {
   const hook = readFileSync(new URL('hooks/useOpenStudio.ts', root), 'utf8')
   const dashboard = readFileSync(new URL('pages/admin/AdminDashboard.tsx', root), 'utf8')
-  assert.match(hook, /isTrustedStudioTicketUrl\(url\)/)
-  assert.match(hook, /setError\('Не удалось открыть маркетинг/)
+  assert.match(ticketSource, /isTrustedStudioTicketUrl\(url\)/)
+  assert.match(hook, /Не удалось открыть маркетинг/)
   assert.doesNotMatch(hook, /location\.assign\('https:\/\/growth\.servgo\.ru\/studio'\)/)
   assert.match(dashboard, /studioError && <p role="alert"/)
 })
@@ -87,9 +90,108 @@ test('general Studio entry never depends on a booking company', () => {
   const entry = readFileSync(new URL('pages/client/StudioSignInPage.tsx', root), 'utf8')
   const account = readFileSync(new URL('pages/client/AccountPage.tsx', root), 'utf8')
   const admin = readFileSync(new URL('components/AdminShell.tsx', root), 'utf8')
-  assert.match(entry, /api\.studioAccountTicket\(\)/)
-  assert.match(entry, /isTrustedStudioTicketUrl\(url\)/)
+  assert.match(entry, /api\.studioAccountTicket\(signal\)/)
+  assert.match(entry, /useStudioTicket\(/)
   assert.doesNotMatch(entry, /StudioEntry|studioBusinesses|businessId/)
   assert.match(account, /to="\/workspace\/studio-entry"/)
   assert.match(admin, /to="\/workspace\/studio-entry"/)
+})
+
+
+function ticketHarness() {
+  const slots=[],listeners=new Map(),storage=new Map([['token','A']]),locations=[],requests=[]
+  let index=0,layout,scopeDeps,cleanup
+  const react={
+    useRef(initial){const i=index++;return slots[i]??(slots[i]={current:initial})},
+    useState(initial){const i=index++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v}]},
+    useCallback(fn){return fn},
+    useLayoutEffect(fn,deps){layout={fn,deps}}
+  }
+  const exports={}
+  vm.runInNewContext(ts.transpileModule(ticketSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
+    exports,AbortController,localStorage:{getItem:key=>storage.get(key)??null},
+    window:{location:{assign:url=>locations.push(url)},
+      addEventListener(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn)},
+      removeEventListener(name,fn){listeners.get(name)?.delete(fn)}},
+    require(name){if(name==='react')return react;if(name==='../utils/studioTicketUrl')return {isTrustedStudioTicketUrl};throw Error(name)}
+  })
+  function render(scope) {
+    index=0
+    const result=exports.useStudioTicket(scope,'Не удалось открыть')
+    if(!scopeDeps||layout.deps.some((value,i)=>value!==scopeDeps[i])){
+      cleanup?.();cleanup=layout.fn();scopeDeps=layout.deps
+    }
+    return result
+  }
+  const issue=signal=>new Promise((resolve,reject)=>requests.push({signal,resolve,reject}))
+  const fire=(name,event={})=>{for(const fn of listeners.get(name)||[])fn(event)}
+  return {render,issue,fire,storage,locations,requests,unmount(){cleanup?.()}}
+}
+
+const trustedTicket='https://servgo.ru/studio/sso?t=a.b'
+
+test('Studio ticket from the old company cannot navigate after company switch',async()=>{
+  const h=ticketHarness()
+  const a=h.render(1).open(h.issue)
+  const b=h.render(2).open(h.issue)
+  assert.equal(h.requests[0].signal.aborted,true)
+  h.requests[0].resolve({url:trustedTicket})
+  await a
+  assert.deepEqual(h.locations,[])
+  h.requests[1].resolve({url:trustedTicket})
+  await b
+  assert.deepEqual(h.locations,[trustedTicket])
+})
+
+test('account invalidation aborts a pending ticket even if the old token returns',async()=>{
+  const h=ticketHarness()
+  const previous=h.render('account')
+  const opening=previous.open(h.issue)
+  h.storage.set('token','B')
+  h.fire('servgo-account-changed')
+  h.storage.set('token','A')
+  h.fire('servgo-account-changed')
+  assert.equal(h.requests[0].signal.aborted,true)
+  h.requests[0].resolve({url:trustedTicket})
+  await opening
+  await previous.open(h.issue)
+  assert.equal(h.requests.length,1)
+  assert.deepEqual(h.locations,[])
+  const next=h.render('account')
+  const retry=next.open(h.issue)
+  h.requests[1].resolve({url:trustedTicket})
+  await retry
+  assert.deepEqual(h.locations,[trustedTicket])
+})
+
+test('unmount aborts navigation and an untrusted ticket cannot redirect',async()=>{
+  const h=ticketHarness()
+  const opening=h.render(1).open(h.issue)
+  h.unmount()
+  h.requests[0].resolve({url:trustedTicket})
+  await opening
+  assert.equal(h.requests[0].signal.aborted,true)
+  assert.deepEqual(h.locations,[])
+  const other=ticketHarness()
+  const pending=other.render(1).open(other.issue)
+  other.requests[0].resolve({url:'https://evil.test/sso?t=x'})
+  await pending
+  assert.equal(other.render(1).error,'Не удалось открыть')
+  assert.equal(other.render(1).busy,false)
+  assert.deepEqual(other.locations,[])
+})
+
+test('duplicate click does not issue another ticket and explicit logout blocks entry',async()=>{
+  const h=ticketHarness()
+  const screen=h.render(1)
+  const first=screen.open(h.issue)
+  await screen.open(h.issue)
+  assert.equal(h.requests.length,1)
+  h.storage.set('servgoExplicitLogout','1')
+  h.fire('storage',{key:'servgoExplicitLogout'})
+  h.requests[0].resolve({url:trustedTicket})
+  await first
+  await h.render(1).open(h.issue)
+  assert.equal(h.requests.length,1)
+  assert.deepEqual(h.locations,[])
 })
