@@ -19,6 +19,7 @@ from scripts.servgo_unified_api_release import read
 
 MAIN = "web/api/main.py"
 ROUTE = "web/api/routes/admin_voice.py"
+BOOKING_POLICY_FILES = ("database/booking_safety.py", "web/api/routes/studio_schedule.py")
 REGISTRATION = b"from .routes import admin_voice\napp.include_router(admin_voice.router)\n"
 DROPIN = "/etc/systemd/system/booking-web-api.service.d/voice-schedule.conf"
 HANDOFF = "/opt/ai_growth_os/deploy/voice_api_key.env"
@@ -35,7 +36,7 @@ def plan_main(current: bytes, desired: bytes) -> bytes:
     return desired
 
 
-def reviewed_route_versions(root: Path, desired: bytes) -> tuple[bytes, ...]:
+def reviewed_route_versions(root: Path, desired: bytes, path: str = ROUTE) -> tuple[bytes, ...]:
     """Only exact route versions in the checked-out release's first-parent history.
 
     The production workflow checks out a main push with fetch-depth: 0.
@@ -44,16 +45,16 @@ def reviewed_route_versions(root: Path, desired: bytes) -> tuple[bytes, ...]:
     def git(*args: str) -> bytes:
         return subprocess.check_output(["git", *args], cwd=root)
 
-    if git("show", "HEAD:" + ROUTE) != desired:
+    if git("show", "HEAD:" + path) != desired:
         raise RuntimeError("Voice release candidate differs from checked-out commit")
     if git("rev-parse", "--is-shallow-repository").strip() != b"false":
         raise RuntimeError("Full release history required")
-    revisions = git("log", "--first-parent", "--format=%H", "HEAD", "--", ROUTE).decode("ascii").splitlines()
+    revisions = git("log", "--first-parent", "--format=%H", "HEAD", "--", path).decode("ascii").splitlines()
     # Ignore commits deleting the route; every other entry must be read exactly.
     versions = []
     for revision in revisions:
-        if git("ls-tree", revision, "--", ROUTE):
-            versions.append(git("show", revision + ":" + ROUTE))
+        if git("ls-tree", revision, "--", path):
+            versions.append(git("show", revision + ":" + path))
     if desired not in versions:
         raise RuntimeError("Voice candidate missing from release history")
     return tuple(dict.fromkeys(versions))
@@ -162,6 +163,15 @@ def probe(client, *, running: bool, routes: bool):
         raise RuntimeError("Admin voice transport preflight failed")
 
 
+def verify_mcp_socket(client):
+    if run(client, "systemctl is-active servgo-booking-mcp.socket") != "active":
+        raise RuntimeError("Private Booking MCP socket not active")
+    status = run(client, "curl -sS --max-time 20 --unix-socket /run/servgo-booking-mcp/mcp.sock -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/mcp", timeout=30)
+    if status != "401":
+        raise RuntimeError("Private Booking MCP authorization probe failed")
+    print("admin_booking_policy_mcp_probe=ok", flush=True)
+
+
 def release():
     root = Path(__file__).resolve().parents[1]
     main = (root / MAIN).read_bytes()
@@ -169,13 +179,17 @@ def release():
     compile(main, MAIN, "exec")
     compile(route, ROUTE, "exec")
     reviewed = reviewed_route_versions(root, route)
+    policy = {path: (root / path).read_bytes() for path in BOOKING_POLICY_FILES}
+    policy_versions = {path: reviewed_route_versions(root, data, path) for path, data in policy.items()}
+    for path, data in policy.items():
+        compile(data, path, "exec")
     password = os.environ.get("SERVGO_PASSWORD", "")
     if not password:
         raise RuntimeError("Missing SSH credential")
     apply = os.environ.get("APPLY", "false").lower() == "true"
     with connect(password) as client:
         with client.open_sftp() as sftp:
-            paths = [ROOT + "/" + MAIN, ROOT + "/" + ROUTE, DROPIN]
+            paths = [ROOT + "/" + MAIN, ROOT + "/" + ROUTE, DROPIN, *[ROOT + "/" + p for p in BOOKING_POLICY_FILES]]
             old = {path: read(sftp, path) for path in paths}
             if old[paths[0]] is None:
                 raise RuntimeError("Production API main.py missing")
@@ -185,8 +199,15 @@ def release():
                   "reviewed_versions=" + str(len(reviewed)), flush=True)
             if old[DROPIN] not in (None, DROPIN_DATA):
                 raise RuntimeError("Unexpected existing voice systemd drop-in; refusing overwrite")
-            desired = dict(zip(paths, [plan_main(old[paths[0]], main),
-                                       plan_route(live_route, route, reviewed), DROPIN_DATA]))
+            desired = dict(zip(paths[:3], [plan_main(old[paths[0]], main),
+                                           plan_route(live_route, route, reviewed), DROPIN_DATA]))
+            for path, data in policy.items():
+                remote = ROOT + "/" + path
+                live = old[remote]
+                if live is None:
+                    raise RuntimeError("Missing existing booking policy dependency: " + path)
+                desired[remote] = plan_route(live, data, policy_versions[path])
+                print("admin_booking_policy_file=" + path + " change=" + str(live != data).lower(), flush=True)
             if run(client, "systemctl is-active " + WEB_SERVICE) != "active":
                 raise RuntimeError("Booking API inactive")
             wait_web_ready(client)
@@ -217,12 +238,16 @@ def release():
                     if read(sftp, path) != desired[path]:
                         raise RuntimeError("Release verification mismatch")
                 if changes:
-                    run(client, "cd " + shlex.quote(ROOT) + " && ./venv/bin/python -m py_compile " + MAIN + " " + ROUTE)
+                    run(client, "cd " + shlex.quote(ROOT) + " && ./venv/bin/python -m py_compile " + " ".join((MAIN, ROUTE, *BOOKING_POLICY_FILES)))
                     if DROPIN in changes:
                         run(client, "systemctl daemon-reload")
                     run(client, "systemctl restart " + WEB_SERVICE, timeout=70)
                     wait_web_ready(client)
                 probe(client, running=True, routes=True)
+                if any(ROOT + "/" + path in changes for path in BOOKING_POLICY_FILES):
+                    # The private MCP service is PartOf the Booking API unit.
+                    # Verify its protected socket after the coordinated restart.
+                    verify_mcp_socket(client)
                 print("admin_voice_api_release=ok", flush=True)
             except Exception:
                 if changed:
@@ -235,6 +260,8 @@ def release():
                         run(client, "systemctl daemon-reload")
                     run(client, "systemctl restart " + WEB_SERVICE, timeout=70)
                     wait_web_ready(client)
+                    if any(ROOT + "/" + path in changed for path in BOOKING_POLICY_FILES):
+                        verify_mcp_socket(client)
                     print("admin_voice_api_rollback=ok", flush=True)
                 raise
 
