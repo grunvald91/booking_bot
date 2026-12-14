@@ -412,6 +412,47 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         job = (await self.deliveries(booking_id))[0]
         self.assertEqual((job.state, job.attempts), ("delivered", 2))
 
+    @unittest.skipUnless(PG_URL, "requires independent PostgreSQL worker locks")
+    async def test_parallel_workers_do_not_resend_a_claimed_delivery(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        started, release = asyncio.Event(), asyncio.Event()
+        async def transport(job, db):
+            started.set()
+            await release.wait()
+            return worker.Result("delivered")
+        first = asyncio.create_task(worker.drain(self.sessions, transport=transport))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            second = AsyncMock(return_value=worker.Result("delivered"))
+            await asyncio.wait_for(worker.drain(self.sessions, transport=second), 5)
+            second.assert_not_awaited()
+        finally:
+            release.set()
+            await asyncio.wait_for(first, 5)
+        job = (await self.deliveries(booking_id))[0]
+        self.assertEqual((job.state, job.attempts), ("delivered", 1))
+
+    async def test_push_staff_and_client_scopes_and_routes(self):
+        booking_id, _, _ = await self.make_booking(121)
+        owner = await self.add_push(self.owner_id, "account", "https://fcm.googleapis.com/fcm/send/owner")
+        client = await self.add_push(self.customer_id, f"booking:{booking_id}",
+                                     "https://fcm.googleapis.com/fcm/send/clientbooking")
+        await self.add_push(self.customer_id, f"booking:{booking_id+100}",
+                            "https://fcm.googleapis.com/fcm/send/otherbooking")
+        await self.tg_cancel(booking_id)
+        jobs = await self.deliveries(booking_id)
+        self.assertEqual({(j.audience, j.channel, j.recipient_id) for j in jobs},
+                         {("staff", "telegram", 101), ("staff", "webpush", owner),
+                          ("client", "webpush", client)})
+        from bot.services.push_routes import staff_push_url
+        staff = next(j for j in jobs if j.recipient_id == owner and j.channel == "webpush")
+        expected = staff_push_url(business_id=self.biz_id, booking_id=booking_id,
+                                  booking_date=(NOW + timedelta(minutes=121)).date(), owner=True, payment=False)
+        self.assertEqual(staff.payload["notification"]["url"], expected)
+        customer = next(j for j in jobs if j.recipient_id == client and j.channel == "webpush")
+        self.assertEqual(customer.payload["notification"]["url"], "/my")
+
     async def test_timeout_unknown_retries_and_exhaustion_is_terminal(self):
         booking_id, _, _ = await self.make_booking(121)
         await self.tg_cancel(booking_id)
@@ -441,7 +482,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
             sub = await db.get(PushSubscription, push_id)
             sub.user_id = self.stranger_id
             await db.commit()
-        with patch.object(worker, "send_telegram", AsyncMock(return_value=worker.Result("delivered"))), \\
+        with patch.object(worker, "send_telegram", AsyncMock(return_value=worker.Result("delivered"))), \
              patch.object(worker, "webpush_async", AsyncMock()) as push:
             await worker.drain(self.sessions)
             push.assert_not_awaited()
