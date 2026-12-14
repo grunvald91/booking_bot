@@ -69,6 +69,31 @@ async function fetchWithHeaderDeadline(request, timeoutMs) {
   }
 }
 
+// Do not reconstruct a navigation Request with RequestInit: Fetch would
+// change its navigate mode and referrer. Race the original network request
+// and discard a late response without retrying or caching it.
+async function fetchNavigationWithDeadline(request) {
+  let timer
+  let expired = false
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        expired = true
+        reject(new Error('ServGo navigation deadline exceeded'))
+      }, NAVIGATION_DEADLINE_MS)
+    })
+    const network = fetch(request).then(response => {
+      if (expired && response.body) {
+        response.body.cancel().catch(() => {})
+      }
+      return response
+    })
+    return await Promise.race([network, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function offlineNavigation(path) {
   try {
     const cache = await activeOfflineCache()
@@ -162,7 +187,7 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     // Always fetch live pages when online. Offline only: serve the prebuilt,
     // user-independent shell for BookingBot SPA routes. Never cache live HTML.
-    event.respondWith(fetchWithHeaderDeadline(request, NAVIGATION_DEADLINE_MS)
+    event.respondWith(fetchNavigationWithDeadline(request)
       .catch(() => offlineNavigation(url.pathname)))
     return
   }
