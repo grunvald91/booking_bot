@@ -860,6 +860,49 @@ def check_admin_voice(p, url):
         browser.close()
 
 
+def check_lazy_navigation(browser, url):
+    """Hold lazy route JS rather than guessing network delay from a timer."""
+    for width in (390, 1280):
+        ctx = browser.new_context(viewport={"width": width, "height": 844},
+                                  service_workers="block")
+        try:
+            ctx.add_init_script("""
+              localStorage.setItem('token','owner-fixture-token');
+              localStorage.setItem('userRole','owner');
+              localStorage.setItem('servgoUserId','1');
+            """)
+            page = ctx.new_page()
+            held = []
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route("**/assets/SchedulePage-*.js", lambda route: held.append(route))
+            page.goto(url + "/admin", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
+            page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+            page.get_by_text("Загружаем раздел…", exact=True).wait_for(timeout=10000)
+            page.get_by_role("heading", name="Расписание", exact=True).wait_for()
+            assert held, "The schedule chunk must actually be delayed"
+            assert page.locator(".ds-bottomnav").is_visible()
+            assert page.locator(".ds-screen:visible").count() == 1
+            assert page.locator(".bf-root:visible").count() == 0, "Admin route flashed a client frame"
+            # The placeholder navigation remains interactive. Leaving while
+            # loading must not mount the abandoned schedule afterward.
+            page.locator('.ds-bottomnav a[href="/admin"]').click()
+            page.get_by_role("heading", name="Панель управления", exact=True).wait_for()
+            for route in held:
+                route.continue_()
+            page.wait_for_function("location.pathname === '/admin'")
+            assert page.locator(".sched-screen:visible").count() == 0
+            page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+            page.locator(".sched-screen").wait_for(timeout=15000)
+            assert page.locator(".ds-bottomnav").is_visible()
+            assert page.locator(".ds-screen:visible").count() == 1
+            assert not errors, errors
+            print(f"PWA_BROWSER_LAZY_NAVIGATION_OK width={width}", flush=True)
+        finally:
+            ctx.close()
+
+
 def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -1098,6 +1141,7 @@ def main(voice_only=False):
             booking_page.wait_for_url(url + "/business/1?seo_ref=source.signature", timeout=10000)
             print("PWA_BROWSER_BOOKING_REENTRY_AND_SEO_REF_OK", flush=True)
             client.close()
+            check_lazy_navigation(browser, url)
             check_admin_voice(p, url)
             browser.close()
     finally:
