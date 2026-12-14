@@ -5,7 +5,7 @@ export type MailEntryResult = { state: 'login' | 'denied' | 'error' } | { state:
 
 /** Issue one ticket. A lost response never causes an automatic repeat POST. */
 export function requestOwnerMailEntry(token: string, installed: boolean, caller: AbortSignal): Promise<MailEntryResult> {
-  return withRequestDeadline(60_000, true, caller, async signal => {
+  return withRequestDeadline<MailEntryResult>(60_000, true, caller, async signal => {
     const response = await fetch('/api/owner-mail/entry', {
       method: 'POST',
       cache: 'no-store',
