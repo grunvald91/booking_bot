@@ -646,6 +646,8 @@ export interface AuthResponse {
 
 import { canSaveOffline, loadOfflineSnapshot, publishOfflineSnapshotUsed, saveOfflineSnapshot, offlineAccessStamp, invalidateOfflineAccess } from '../utils/offlineStore'
 
+import { requestTimeoutMs, withRequestDeadline } from './requestDeadline'
+
 const API = '/api';
 
 export class ApiError extends Error {
@@ -668,12 +670,19 @@ export interface TelegramLoginPayload {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const method = (options?.method || 'GET').toUpperCase();
+  return withRequestDeadline(requestTimeoutMs(path, method, options?.body), method !== 'GET' && method !== 'HEAD', options?.signal,
+    signal => requestWithinDeadline<T>(path, { ...options, signal }, options?.signal));
+}
+
+async function requestWithinDeadline<T>(path: string, options: RequestInit, callerSignal?: AbortSignal | null): Promise<T> {
   const token = localStorage.getItem('token');
   const tgInitData = window.Telegram?.WebApp?.initData || '';
   const method = (options?.method || 'GET').toUpperCase();
   const offlineReadable = method === 'GET' && !!token && canSaveOffline(path);
   const accessStamp = offlineReadable ? offlineAccessStamp(path) : '';
-  const sameOfflineAccess = () => !offlineReadable || (localStorage.getItem('token') === token && offlineAccessStamp(path) === accessStamp);
+  const sameSession = () => localStorage.getItem('token') === token && (window.Telegram?.WebApp?.initData || '') === tgInitData;
+  const sameOfflineAccess = () => !callerSignal?.aborted && sameSession() && (!offlineReadable || offlineAccessStamp(path) === accessStamp);
 
   // Offline writes are never queued or applied optimistically as server state.
   if (method !== 'GET' && !navigator.onLine) {
@@ -693,7 +702,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       },
     });
   } catch (error) {
-    if (options?.signal?.aborted) throw error;
+    if (callerSignal?.aborted || !sameSession()) throw error;
     window.dispatchEvent(new Event('servgo-api-offline'))
     // Only a transport failure can fall back to saved data: never HTTP 401/403.
     if (offlineReadable && token) {
@@ -709,6 +718,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     }
     throw error;
   }
+  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
   // Gateway outage: keep cached schedules readable, but never mask 401/403.
   if ([502, 503, 504].includes(res.status) && offlineReadable && token) {
     try {
@@ -722,6 +732,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       console.warn('ServGo offline fallback unavailable:', storageError)
     }
   }
+  if (!sameOfflineAccess()) throw new ApiError(0, 'Сеанс доступа изменился. Обновите страницу.');
   window.dispatchEvent(new Event('servgo-api-online'))
   if (!res.ok) {
     if (offlineReadable && token && (res.status === 401 || res.status === 403)) {
@@ -818,13 +829,14 @@ export const api = {
     request<AdminBooking>(`/admin/bookings/${bookingId}/prepayment-review`, {
       method: 'POST', body: JSON.stringify({ decision, expected_version }),
     }).then(result => { window.dispatchEvent(new Event('servgo:payment-reviewed')); return result }),
-  downloadReceipt: async (receiptId: number) => {
+  downloadReceipt: async (receiptId: number) => withRequestDeadline(60_000, false, undefined, async signal => {
     const response = await fetch(`${API}/admin/receipts/${receiptId}`, {
+      signal,
       headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` },
     });
     if (!response.ok) throw new Error('Не удалось открыть чек');
     return response.blob();
-  },
+  }),
   // Auth
   loginPhone: (phone: string) =>
     request<{ message: string; fallback?: boolean }>('/auth/phone', {
@@ -864,8 +876,8 @@ export const api = {
 
   // Client
   getBusinesses: () => request<Business[]>('/businesses'),
-  getBusiness: (id: number) => request<BusinessDetail>(`/businesses/${id}`),
-  getBusinessBlog: (id: number) => request<BusinessBlogFeed>(`/businesses/${id}/blog/articles`),
+  getBusiness: (id: number, signal?: AbortSignal) => request<BusinessDetail>(`/businesses/${id}`, { signal }),
+  getBusinessBlog: (id: number, signal?: AbortSignal) => request<BusinessBlogFeed>(`/businesses/${id}/blog/articles`, { signal }),
   getBusinessBlogArticle: (id: number, slug: string) => request<BusinessBlogArticle>(
     `/businesses/${id}/blog/articles/${encodeURIComponent(slug)}`),
   getSlots: async (
@@ -926,12 +938,13 @@ export const api = {
     request<{ message: string }>(`/bookings/${id}/cancel`, { method: 'POST' }),
   prepaymentSent: (bookingId: number) =>
     request<{ message: string }>(`/bookings/${bookingId}/prepayment-sent`, { method: 'POST' }),
-  uploadReceipt: async (bookingId: number, file: File): Promise<{ message: string }> => {
+  uploadReceipt: async (bookingId: number, file: File): Promise<{ message: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/bookings/${bookingId}/receipt`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -944,16 +957,17 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   // QR/guest flow (no auth): identify the booking by its notify-token.
   getBookingByToken: (notifyToken: string) =>
     request<PublicBooking>(`/bookings/by-token/${notifyToken}`),
   prepaymentSentByToken: (notifyToken: string) =>
     request<{ message: string }>(`/bookings/by-token/${notifyToken}/prepayment-sent`, { method: 'POST' }),
-  uploadReceiptByToken: async (notifyToken: string, file: File): Promise<{ message: string }> => {
+  uploadReceiptByToken: async (notifyToken: string, file: File): Promise<{ message: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const res = await fetch(`${API}/bookings/by-token/${notifyToken}/receipt`, {
+      signal,
       method: 'POST',
       body: formData,
     });
@@ -962,7 +976,7 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
 
   // Subscriptions
   getSubscriptions: (businessId: number) =>
@@ -977,7 +991,7 @@ export const api = {
     request<{ message: string }>(`/my/subscriptions/${clientSubId}/payment-sent`, { method: 'POST' }),
 
   // Admin
-  getDashboard: () => request<DashboardData>('/admin/dashboard'),
+  getDashboard: (signal?: AbortSignal) => request<DashboardData>('/admin/dashboard', { signal }),
   getCRMContacts: (bizId: number, q = '', stage = 'all', page = 1) =>
     request<{ items: CRMContact[]; total: number; page: number; page_size: number }>(
       `/admin/businesses/${bizId}/contacts?${new URLSearchParams({ q, stage, page: String(page) })}`),
@@ -993,8 +1007,8 @@ export const api = {
     }),
   deleteCRMContact: (bizId: number, key: string) =>
     request<{ ok: boolean }>(`/admin/businesses/${bizId}/contacts/${encodeURIComponent(key)}`, { method: 'DELETE' }),
-  getAdminBookings: (params?: string) =>
-    request<AdminBooking[]>(`/admin/bookings${params ? '?' + params : ''}`),
+  getAdminBookings: (params?: string, signal?: AbortSignal) =>
+    request<AdminBooking[]>(`/admin/bookings${params ? '?' + params : ''}`, { signal }),
   createManualBooking: (data: ManualBookingData) =>
     request<AdminBooking[]>('/admin/bookings', {
       method: 'POST',
@@ -1173,12 +1187,13 @@ export const api = {
     `/api/admin/businesses/${bizId}/qr?target=${target}`,
 
   // Business photo management
-  uploadBusinessPhoto: async (bizId: number, file: File): Promise<{ file_id: string; photos: string[] }> => {
+  uploadBusinessPhoto: async (bizId: number, file: File): Promise<{ file_id: string; photos: string[] }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/admin/businesses/${bizId}/photo`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1191,17 +1206,18 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   deleteBusinessPhoto: (bizId: number, photoIndex: number) =>
     request<{ photos: string[] }>(`/admin/businesses/${bizId}/photo/${photoIndex}`, { method: 'DELETE' }),
 
   // Employee photo management
-  uploadEmployeePhoto: async (bizId: number, empId: number, file: File): Promise<{ file_id: string; photos: string[]; primary_photo?: string }> => {
+  uploadEmployeePhoto: async (bizId: number, empId: number, file: File): Promise<{ file_id: string; photos: string[]; primary_photo?: string }> => withRequestDeadline(120_000, true, undefined, async signal => {
     const formData = new FormData();
     formData.append('file', file);
     const token = localStorage.getItem('token');
     const tgInitData = window.Telegram?.WebApp?.initData || '';
     const res = await fetch(`${API}/admin/businesses/${bizId}/employees/${empId}/photo`, {
+      signal,
       method: 'POST',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1214,7 +1230,7 @@ export const api = {
       throw new Error(text || `HTTP ${res.status}`);
     }
     return res.json();
-  },
+  }),
   deleteEmployeePhoto: (bizId: number, empId: number, photoIndex: number) =>
     request<{ photos: string[]; primary_photo?: string }>(`/admin/businesses/${bizId}/employees/${empId}/photo/${photoIndex}`, { method: 'DELETE' }),
   setEmployeePrimaryPhoto: (bizId: number, empId: number, fileId: string) =>
