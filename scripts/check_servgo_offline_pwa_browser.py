@@ -153,6 +153,7 @@ def check_admin_voice(p, url):
             voice_text = 'Запиши на массаж завтра'
             dispatch_failure = False
             draft_mode = False
+            draft_matches = False
             missing_client_mode = False
             direct_mode = False
             direct_price_changed = False
@@ -251,7 +252,7 @@ def check_admin_voice(p, url):
                                   "resource_query":"Алексей","day":"2099-12-01","time":"12:00", **(chip.get("params") or {})}
                         route.fulfill(json={"messages":[{"id":"draft-"+str(len(dispatches)), "seq":2,
                             "role":"assistant","text":"Проверьте карточку", "blocks":[{"type":"admin_booking_draft",
-                            "params":params,"contacts":[{"key":"m:3","name":"Марина","phone_hint":"•••• 0001"}] if params.get("contact_key") else [],
+                            "params":params,"contacts":[{"key":"m:3","name":"Марина","phone_hint":"•••• 0001"}] if params.get("contact_key") else ([{"key":"m:4","name":"Другой клиент","phone_hint":"•••• 0001"}] if draft_matches else []),
                             "services":[{"id":11,"name":"Диагностика 11"}],"resources":[{"id":22,"name":"Алексей"}],
                             "missing":[k for k in ("contact_key","service_id") if not params.get(k)],
                             "availability":("available" if params.get("time") == "12:30" else "unavailable") if params.get("service_id") else "incomplete",
@@ -438,6 +439,7 @@ def check_admin_voice(p, url):
             # An ambiguous numeric transcript must not be repaired by guessing.
             voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 30 00 01 14:30."
             draft_mode = True
+            draft_matches = True
             hold()
             page.mouse.up()
             incomplete = page.get_by_label("Черновик записи")
@@ -445,6 +447,8 @@ def check_admin_voice(p, url):
             incomplete.get_by_text("Не хватает цифр: 1. Уточните номер.", exact=True).wait_for()
             assert incomplete.get_by_label("Телефон нового клиента").input_value().replace(" ", "").replace("-", "") == "900300001"
             assert incomplete.get_by_role("button", name="Добавить клиента", exact=True).is_disabled()
+            assert incomplete.locator("#draft-contact").input_value() == ""
+            draft_matches = False
             assert incomplete.get_by_role("button", name="Уточнить голосом", exact=True).is_visible()
             assert "8 900 30 00 01" not in dispatches[-1][1]["text"]
             assert "…0001 14:30" in dispatches[-1][1]["text"]
@@ -468,6 +472,8 @@ def check_admin_voice(p, url):
             # A different full number with the same suffix replaces the active
             # draft candidate; no historical suffix lookup may revive the old one.
             clarify_phone("8 901 111 00 01", "901 111-00-01")
+            clarify_phone("8 900 30 00 01", "900 300-00-1")
+            incomplete.get_by_text("Не хватает цифр: 1. Уточните номер.", exact=True).wait_for()
             clarify_phone("8 900 три нуля 00 01", "900 000-00-01")
             draft = page.get_by_label("Черновик записи")
             draft.wait_for(timeout=10000)
@@ -488,7 +494,8 @@ def check_admin_voice(p, url):
             draft.get_by_role("button", name="Уточнить голосом", exact=True).click()
             page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
             page.wait_for_timeout(600)
-            page.get_by_role("button", name="Завершить", exact=True).click()
+            with page.expect_response(lambda response: "/api/admin/schedule/dispatch/messages" in response.url):
+                page.get_by_role("button", name="Завершить", exact=True).click()
             page.wait_for_function("() => !document.querySelector('.sched-dispatch-progress') && document.querySelector('.sched-command-text')?.textContent === 'К Алексею'")
             assert draft.get_by_label("Имя нового клиента").input_value() == "Марина Иванова"
             assert draft.get_by_label("Телефон нового клиента").input_value() == "902 222-00-01"
