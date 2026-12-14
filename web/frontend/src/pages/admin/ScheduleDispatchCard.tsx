@@ -106,7 +106,8 @@ function BookingDraft({ block, busy, privateContact, onPrivateChange, apply, cre
         onChange={value => update('service_id', value)} /></div>
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-resource" label="Мастер" value={values.resource_id ?? ''} disabled={busy}
         choices={block.resources.map(item => ({ value: item.id, label: item.name }))}
-        onChange={value => update('resource_id', value)} /></div>
+        onChange={value => update('resource_id', value)} />
+        {!values.resource_id && <small role="status">Уточните мастера или выберите его в карточке.</small>}</div>
       <div className="sched-dispatch-field"><label htmlFor="draft-day">Дата (Москва)</label><input id="draft-day" className="ds-input" type="date" disabled={busy}
         value={values.day ?? ''} onChange={event => update('day', event.target.value)} /></div>
       <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
@@ -151,7 +152,6 @@ function BookingDraft({ block, busy, privateContact, onPrivateChange, apply, cre
           maxLength={32} disabled={busy} onChange={event => { setAmbiguous(false); setPhone(phoneParts(event.target.value, phone.country)) }} aria-invalid={ambiguous || phone.invalid || phone.digits.length > 0 && !number || undefined} aria-describedby={phoneError ? 'draft-phone-error' : undefined} />
       </div>
       {phoneError && <small id="draft-phone-error" role="alert">{phoneError}</small>}
-      {!values.resource_id && <small role="status">Уточните мастера или выберите его в карточке.</small>}
       {!slotChecked && <button type="button" className="ds-btn ds-btn--ghost" disabled={busy || !validNew}
         onClick={() => { if (number) createContact(name.trim(), number, cleaned()) }}>Добавить клиента</button>}
     </div>}
@@ -221,12 +221,13 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const previousPrivate = privateDraft.current?.messageId === previousMessage?.id ? privateDraft.current?.contact : undefined
       const numbers = new Map<string, Set<string>>()
       const text = operation === 'messages' && typeof values.text === 'string' ? values.text : null
-      const masked = text === null ? null : maskDictatedPhone(text, numbers, previousPrivate?.phone.country ?? preferredPhoneCountry(), !!previousDraft)
+      const newBooking = text !== null && /^\s*(?:нов(?:ая|ую) запись|(?:ещ[её]|также)\s+(?:запиши|записать)|запиши\s+(?:другого|другую))/i.test(text)
+      const masked = text === null ? null : maskDictatedPhone(text, numbers, previousPrivate?.phone.country ?? preferredPhoneCountry(), !!previousDraft && !previousDraft.params.contact_key && !newBooking)
       let payload = masked === null ? values : { ...values, text: masked }
       // A standalone phone correction has exact semantics. Use the existing
       // read-only draft preparation, rather than asking a model to infer which field changed.
-      const phoneOnly = masked?.match(/^\s*(?:номер(?:\s+телефона)?|телефон)\s*[:=]?\s*…(\d{4})[.!?]?\s*$/i)
-      if (previousDraft && phoneOnly && numbers.size === 1 && numbers.get(phoneOnly[1])?.size === 1) {
+      const phoneOnly = masked?.match(/^\s*(?:(?:номер(?:\s+телефона)?|телефон)\s*[:=]?\s*)?…(\d{4})[.!?]?\s*$/i)
+      if (previousDraft && !newBooking && phoneOnly && numbers.size === 1 && numbers.get(phoneOnly[1])?.size === 1) {
         const params: Record<string, string> = { ...previousDraft.params, phone_hint: phoneOnly[1] }
         if (previousPrivate?.name.trim()) params.client_name = previousPrivate.name.trim()
         delete params.contact_key
@@ -244,12 +245,12 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       if (!replies.length) throw new Error('Empty dispatcher response')
       const nextDraft = draftIn(last)
       if (nextDraft && !nextDraft.params.contact_key) {
-        const sameName = !!previousDraft && (previousDraft.params.client_name ?? '') === (nextDraft.params.client_name ?? '')
+        const sameName = !newBooking && !!previousDraft && (previousDraft.params.client_name ?? '').trim().toLowerCase() === (nextDraft.params.client_name ?? '').trim().toLowerCase()
         const sameHint = !!previousDraft && (previousDraft.params.phone_hint ?? '') === (nextDraft.params.phone_hint ?? '')
         const carried = sameName && sameHint && !previousDraft?.params.contact_key ? previousPrivate : undefined
         const candidates = numbers.get(nextDraft.params.phone_hint ?? '')
         const candidateCount = [...numbers.values()].reduce((count, items) => count + items.size, 0)
-        const recognized = candidateCount === 1 && candidates?.size === 1 ? [...candidates][0] : undefined
+        const recognized = candidateCount === 1 && candidates?.size === 1 && !!nextDraft.params.phone_hint ? [...candidates][0] : undefined
         const ambiguous = candidateCount > 0 ? !recognized : carried?.ambiguous ?? false
         const phone = recognized ? phoneParts(recognized, previousPrivate?.phone.country ?? preferredPhoneCountry()) : candidateCount ? emptyPhone() : carried?.phone ?? emptyPhone()
         privateDraft.current = { messageId: last.id, contact: {
