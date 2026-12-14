@@ -17,6 +17,8 @@ const ACTIVE_CACHE_KEY = '/__servgo-active-cache__'
 const NEXT_CACHE_KEY = '/__servgo-next-cache__'
 const READY_KEY = '/__servgo-install-ready__'
 const PRECACHE = ['/index.html', '/offline.html', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css']
+const NAVIGATION_DEADLINE_MS = 15_000
+const STATIC_DEADLINE_MS = 15_000
 const PUBLIC_ICONS = new Set(['/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css'])
 
 function offlineAppRoute(path) {
@@ -42,6 +44,45 @@ function cacheableStaticResponse(response) {
   const contentType = response.headers.get('content-type') || ''
   return !/\b(?:private|no-store)\b/i.test(cacheControl)
     && !/\btext\/html\b/i.test(contentType)
+}
+
+// Bound the wait for response headers, not the consumption of a successful
+// streamed document. Never retry a request automatically from this worker.
+async function fetchWithHeaderDeadline(request, timeoutMs) {
+  const controller = new AbortController()
+  const original = request.signal
+  const forwardAbort = () => controller.abort()
+  let timer
+  try {
+    if (original?.aborted) controller.abort()
+    else original?.addEventListener('abort', forwardAbort, { once: true })
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error('ServGo network response deadline exceeded'))
+      }, timeoutMs)
+    })
+    return await Promise.race([fetch(request, { signal: controller.signal }), deadline])
+  } finally {
+    clearTimeout(timer)
+    original?.removeEventListener('abort', forwardAbort)
+  }
+}
+
+async function offlineNavigation(path) {
+  try {
+    const cache = await activeOfflineCache()
+    if (offlineAppRoute(path)) {
+      const appShell = await cache.match('/index.html')
+      if (appShell) return appShell
+    }
+    const fallback = await cache.match('/offline.html')
+    if (fallback) return fallback
+  } catch (_) { /* CacheStorage may be unavailable or evicted. */ }
+  return new Response('ServGo: нет соединения', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
 }
 
 // Every install stages into its own namespace. A failed upgrade must never
@@ -121,18 +162,8 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     // Always fetch live pages when online. Offline only: serve the prebuilt,
     // user-independent shell for BookingBot SPA routes. Never cache live HTML.
-    event.respondWith(fetch(request).catch(async () => {
-      const cache = await activeOfflineCache()
-      if (offlineAppRoute(url.pathname)) {
-        const appShell = await cache.match('/index.html')
-        if (appShell) return appShell
-      }
-      const fallback = await cache.match('/offline.html')
-      return fallback || new Response('ServGo: нет соединения', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      })
-    }))
+    event.respondWith(fetchWithHeaderDeadline(request, NAVIGATION_DEADLINE_MS)
+      .catch(() => offlineNavigation(url.pathname)))
     return
   }
 
@@ -146,7 +177,7 @@ self.addEventListener('fetch', (event) => {
     const cached = await cache.match(request)
     if (cached) return cached
 
-    const response = await fetch(request)
+    const response = await fetchWithHeaderDeadline(request, STATIC_DEADLINE_MS)
     if (cacheableStaticResponse(response)) {
       try { await cache.put(request, response.clone()) } catch (_) { /* quota / private mode */ }
     }
