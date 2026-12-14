@@ -5,6 +5,7 @@ import { clearLogin, saveLogin } from './authUtils'
 import { Layout } from './components/Layout'
 import { AdminShell } from './components/AdminShell'
 import { ClientShell } from './components/ClientShell'
+import { RecoveryBoundary, RecoveryActions } from './components/RecoveryBoundary'
 import { OfflineNotice } from './components/OfflineNotice'
 import { cleanupExpiredOfflineSnapshots } from './utils/offlineStore'
 import { HomePage } from './pages/client/HomePage'
@@ -271,10 +272,19 @@ function App() {
   // local token or Telegram identity. If login is restored, refetch under
   // the new session rather than publishing an earlier anonymous response.
   const catalogKey = token && !explicitlyLoggedOut() ? 'signed-in' : 'guest'
+  const adminPath = location.pathname.startsWith('/admin') || location.pathname.startsWith('/workspace')
+  const adminRecovery = adminPath && routeAccess(token, localStorage.getItem('userRole'), true,
+    authRestoring, explicitlyLoggedOut()) === 'allow'
 
   return (
     <><OfflineNotice /><RouteSeo />{!authRestoring && !explicitlyLoggedOut() && <AdminPaymentAttention />}{pending ? <StartupShell /> :
-      <Routes key={sessionVersion}>
+      <RecoveryBoundary resetKey={location.key + ':' + sessionVersion} fallback={
+        adminRecovery
+          ? <AdminShell title="Рабочее пространство" loadingOnly><RecoveryActions /></AdminShell>
+          : <AirFrame label="ServGo" tabs sessionPending={authRestoring}>
+              <section className="bf-screen"><div className="bf-inner bf-page"><RecoveryActions /></div></section>
+            </AirFrame>
+      }><Routes key={sessionVersion}>
       <Route element={<Layout />}>
         {/* Client routes */}
         <Route path="/" element={<HomePage key={catalogKey} />} />
@@ -382,7 +392,7 @@ function App() {
         />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
-    </Routes>}</>
+    </Routes></RecoveryBoundary>}</>
   )
 }
 
