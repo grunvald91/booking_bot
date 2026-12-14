@@ -265,8 +265,7 @@ async def _admin_booking_starts(db, business, resource, service, day):
     Every minute is a legitimate manual start, including off-grid times.
     Business hours and booking interval only order the suggestions.
     """
-    from database.booking_safety import busy_resource_intervals
-    from booking_intervals import intervals_overlap
+    from database.booking_safety import busy_resource_intervals, resource_interval_is_available
 
     duration = service.duration_minutes or 30  # same as insert_manual_visit
     busy = await busy_resource_intervals(db, employee_id=resource.id, dates=[day])
@@ -279,7 +278,7 @@ async def _admin_booking_starts(db, business, resource, service, day):
     for minute in range(1440):
         candidate = midnight + timedelta(minutes=minute)
         finish = candidate + timedelta(minutes=duration)
-        if any(intervals_overlap(candidate, finish, left, right) for left, right in busy):
+        if not resource_interval_is_available(candidate, duration, busy):
             continue
         label = candidate.strftime("%H:%M")
         on_grid = (minute - (start.hour * 60 + start.minute)) % step == 0
