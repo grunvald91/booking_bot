@@ -85,3 +85,24 @@ async def test_push_provider_error_classification(status, expected, active, monk
         assert result.retry_after == expected.retry_after
     assert sub.is_active is active
     assert sub.failure_count == 1
+
+@pytest.mark.asyncio
+async def test_readiness_is_reported_before_slow_delivery():
+    from unittest.mock import Mock
+    ready = Mock()
+    async def deliver(*args, **kwargs):
+        ready.assert_called_once()
+    with patch.object(worker, "claim", AsyncMock(side_effect=[(1, "token"), None])), \
+         patch.object(worker, "deliver", AsyncMock(side_effect=deliver)):
+        await worker.drain(None, on_ready=ready)
+    ready.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_readiness_not_reported_when_queue_claim_fails():
+    from unittest.mock import Mock
+    ready = Mock()
+    with patch.object(worker, "claim", AsyncMock(side_effect=RuntimeError("db unavailable"))):
+        with pytest.raises(RuntimeError):
+            await worker.drain(None, on_ready=ready)
+    ready.assert_not_called()

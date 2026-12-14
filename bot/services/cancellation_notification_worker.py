@@ -239,9 +239,11 @@ async def deliver(sessions, job_id, token, *, transport=send):
         log_terminal_failure(job)
 
 
-async def drain(sessions, *, limit=20, transport=send):
-    for _ in range(limit):
+async def drain(sessions, *, limit=20, transport=send, on_ready=None):
+    for index in range(limit):
         claimed = await claim(sessions)
+        if index == 0 and on_ready is not None:
+            on_ready()
         if claimed is None:
             break
         job_id, token = claimed
@@ -249,16 +251,21 @@ async def drain(sessions, *, limit=20, transport=send):
             await deliver(sessions, job_id, token, transport=transport)
 
 
+def mark_worker_ready():
+    global _worker_ready
+    if not _worker_ready:
+        logger.info("Cancellation outbox worker ready")
+        _worker_ready = True
+
+
 async def run_cancellation_notifications():
     from database.database import async_session_maker
     global _worker_ready
     try:
-        await drain(async_session_maker)
+        # A successful queue claim proves readiness without waiting for a long
+        # backlog of network calls. Subsequent failures invalidate readiness.
+        await drain(async_session_maker, on_ready=mark_worker_ready)
     except Exception as exc:
         # SQLAlchemy errors can contain serialized private notification bodies.
         logger.error("Cancellation outbox worker failed: %s", type(exc).__name__)
         _worker_ready = False
-        return
-    if not _worker_ready:
-        logger.info("Cancellation outbox worker ready")
-        _worker_ready = True

@@ -99,7 +99,7 @@ def verify_public_routes(client):
         if code != "200":
             raise RuntimeError(f"Shared public route {path} returned {code}")
     # Prove the canonical PWA is not served by the legacy redirect.
-    for path in ("/login", "/admin/schedule", "/admin/analytics"):
+    for path in ("/login", "/admin/schedule", "/admin/analytics", "/book/1"):
         code = run(client, "curl -sS --max-time 10 --resolve servgo.ru:443:127.0.0.1 "
                    "-o /dev/null -w '%{http_code}' " + shlex.quote("https://servgo.ru" + path))
         if code != "200":
@@ -117,7 +117,8 @@ def verify_legacy_retired(client):
                    "-w '%{http_code}' " + shlex.quote("http://127.0.0.1:8080" + path))
         if code != "410":
             raise RuntimeError(f"Legacy route {path} returned {code}, expected 410")
-    for path, target in (("/calendar", "/admin/schedule"), ("/analytics", "/admin/analytics")):
+    for path, target in (("/calendar", "/admin/schedule"), ("/analytics", "/admin/analytics"),
+                         ("/book?business_id=1", "/book/1?business_id=1")):
         result = run(client, "curl -sS --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' "
                      + shlex.quote("http://127.0.0.1:8080" + path))
         if result != "302 https://servgo.ru" + target:
@@ -165,7 +166,12 @@ def release(client, sftp, targets, old, *, apply=False):
     if not todo:
         # Idempotent schema verification even if files already match.
         run(client, "cd " + ROOT + " && ./venv/bin/python -c " + shlex.quote(MIGRATION), 60)
-        print("client_cancellation_outbox_already_deployed=yes")
+        verify_legacy_retired(client)
+        since = run(client, "systemctl show -p ActiveEnterTimestamp --value " + BOT_SERVICE)
+        if not since:
+            raise RuntimeError("Cannot determine running bot activation time")
+        verify_worker(client, since)
+        print("client_cancellation_outbox_already_deployed=yes; outbox_worker_ready=yes; legacy_booking_api=410")
         return
 
     stamp = str(time.time_ns())

@@ -124,9 +124,21 @@ def test_subsequent_release_recognizes_previous_main_version():
 def test_legacy_http_boundary_checked_after_deploy():
     with patch.object(deploy, "run", side_effect=["410"] * 4 + [
         "302 https://servgo.ru/admin/schedule", "302 https://servgo.ru/admin/analytics",
+        "302 https://servgo.ru/book/1?business_id=1",
     ]) as run:
         deploy.verify_legacy_retired(Mock())
-        assert run.call_count == 6
+        assert run.call_count == 7
     with patch.object(deploy, "run", return_value="401"):
         with pytest.raises(RuntimeError, match="expected 410"):
             deploy.verify_legacy_retired(Mock())
+
+def test_idempotent_release_checks_live_worker_and_legacy_routes():
+    old, targets, remote = fixture_files()
+    remote.update(targets)
+    with patch.object(deploy, "read_remote", side_effect=lambda _, p: remote.get(p)), \
+         patch.object(deploy, "assert_services"), patch.object(deploy, "verify_routes"), \
+         patch.object(deploy, "verify_public_routes"), patch.object(deploy, "verify_legacy_retired") as retired, \
+         patch.object(deploy, "verify_worker") as worker, patch.object(deploy, "run", side_effect=["schema", "now"]):
+        deploy.release(Mock(), Mock(), targets, old, apply=True)
+        retired.assert_called_once()
+        worker.assert_called_once()
