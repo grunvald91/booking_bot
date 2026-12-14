@@ -3679,11 +3679,58 @@ async def api_client_prepayment_sent(request: web.Request) -> web.Response:
         return web.json_response({'error': str(e)}, status=500)
 
 
+# The old booking/calendar UI is retired. This process still hosts public
+# landings, blog, onboarding, shared authentication and Telegram media.
+_LEGACY_UI_REDIRECTS = {
+    "/book": "/",
+    "/calendar": "/admin/schedule",
+    "/schedule": "/admin/schedule",
+    "/analytics": "/admin/analytics",
+    "/login": "/login",
+}
+_LEGACY_API_PREFIXES = (
+    "/api/client", "/api/calendar", "/api/booking", "/api/day",
+    "/api/analytics", "/api/admin/booking",
+)
+_LEGACY_ASSETS = {
+    "/static/js/booking.js", "/static/js/calendar.js", "/static/js/analytics.js",
+    "/static/css/booking.css", "/static/css/calendar.css", "/static/css/analytics.css",
+}
+
+
+@web.middleware
+async def retired_webapp_middleware(request, handler):
+    path = request.path.rstrip("/") or "/"
+    # Nginx normally strips /legacy; also refuse direct requests to the alias.
+    api_path = "/api/" + path.removeprefix("/api/legacy/") if path.startswith("/api/legacy/") else path
+    if any(api_path == p or api_path.startswith(p + "/") for p in _LEGACY_API_PREFIXES):
+        return web.json_response({"error": "Legacy WebApp retired", "app_url": "https://servgo.ru/"}, status=410,
+                                 headers={"Cache-Control": "no-store"})
+    if path in _LEGACY_ASSETS:
+        return web.Response(status=410, headers={"Cache-Control": "no-store"})
+    if path in _LEGACY_UI_REDIRECTS and request.method in ("GET", "HEAD"):
+        target = _LEGACY_UI_REDIRECTS[path]
+        if path in ("/schedule", "/calendar") and request.query.get("role") == "master":
+            target = "/master"
+        if path == "/book":
+            business_id = request.query.get("business_id", "")
+            if re.fullmatch(r"[1-9][0-9]{0,18}", business_id):
+                target = "/book/" + business_id
+        query = request.rel_url.raw_query_string
+        # The canonical PWA serves these destinations, not this legacy process.
+        # Avoid a redirect loop if a proxy is misconfigured on the canonical host.
+        if request.host.split(":", 1)[0].lower() == "servgo.ru" and path == target:
+            return web.Response(status=410, headers={"Cache-Control": "no-store"})
+        raise web.HTTPFound("https://servgo.ru" + target + ("?" + query if query else ""),
+                            headers={"Cache-Control": "no-store"})
+    return await handler(request)
+
+
 def create_webapp() -> web.Application:
-    """Создание веб-приложения"""
+    """Public/service routes; retired booking UI/API are fenced at the HTTP boundary."""
     import os
 
-    app = web.Application()
+    app = web.Application(middlewares=[retired_webapp_middleware])
     try:
         init_shared_auth_tables()
     except Exception as e:
@@ -3692,22 +3739,11 @@ def create_webapp() -> web.Application:
     # Статические файлы
     static_path = os.path.join(os.path.dirname(__file__), 'static')
 
-    # Роуты - Календарь
+    # Retired booking handlers are not registered at all. The middleware
+    # supplies redirects/410 responses even for old or cached URLs.
     app.router.add_get('/', index_handler)
-    app.router.add_get('/calendar', calendar_handler)
-    app.router.add_get('/api/calendar', api_calendar_data)
-    app.router.add_get('/api/booking/{booking_id}', api_booking_details)
-    app.router.add_post('/api/booking/{booking_id}/status', api_update_booking_status)
-    app.router.add_get('/api/day/{date}', api_day_bookings)
 
-    # Роуты - Аналитика
-    app.router.add_get('/analytics', analytics_handler)
-    app.router.add_get('/api/analytics/businesses', api_analytics_businesses)
-    app.router.add_get('/api/analytics/data', api_analytics_data)
-    app.router.add_get('/api/analytics/schedule', api_analytics_schedule)
-
-    # Роуты - Авторизация владельцев (веб)
-    app.router.add_get('/login', login_handler)
+    # Shared authentication and public services remain available.
     app.router.add_get('/auth/token/{token}', auth_token_handler)
     app["intake_guard"] = IntakeGuard()
 
@@ -3724,32 +3760,8 @@ def create_webapp() -> web.Application:
     app.router.add_post('/api/auth/logout', api_auth_logout)
     app.router.add_get('/api/auth/check', api_auth_check)
 
-    # Роуты - Расписание (страница расписания перенесена в React SPA web/frontend)
-    app.router.add_post('/api/admin/booking', api_admin_create_booking)
-
-    # Роуты - Клиентское бронирование
-    app.router.add_get('/book', booking_handler)
-    app.router.add_get('/api/client/businesses', api_client_businesses)
-    app.router.add_get('/api/client/last-bookings', api_client_last_bookings)
-    app.router.add_get('/api/client/photo', api_get_photo)
+    # Telegram media remains a shared dependency of the PWA.
     app.router.add_get('/api/media/{file_id}', api_media_proxy)
-    app.router.add_get('/api/client/business/{business_id}', api_client_business_details)
-    app.router.add_get('/api/client/business/{business_id}/services', api_client_business_details)  # Alias
-    app.router.add_get('/api/client/business/{business_id}/slots', api_client_slots)
-    app.router.add_get('/api/client/business/{business_id}/calculate-price', api_client_calculate_price)
-    app.router.add_post('/api/client/booking', api_client_create_booking)
-
-    # Роуты - Мои записи и абонементы (клиент)
-    app.router.add_get('/api/client/my-bookings', api_client_my_bookings)
-    app.router.add_post('/api/client/booking/{booking_id}/cancel', api_client_cancel_booking)
-    app.router.add_post('/api/client/booking/{booking_id}/reschedule', api_client_reschedule_booking)
-    app.router.add_post('/api/client/booking/{booking_id}/prepayment-sent', api_client_prepayment_sent)
-    app.router.add_get('/api/client/all-subscriptions', api_client_all_subscriptions)
-    app.router.add_get('/api/client/my-subscriptions', api_client_my_subscriptions)
-    app.router.add_get('/api/client/subscription/{subscription_id}', api_client_subscription_details)
-    app.router.add_post('/api/client/subscription/{subscription_id}/buy', api_client_buy_subscription)
-    app.router.add_post('/api/client/subscription/{client_sub_id}/payment-sent', api_client_subscription_payment_sent)
-    app.router.add_post('/api/client/subscription/{client_sub_id}/upload-receipt', api_client_subscription_upload_receipt)
 
     # Статические файлы
     app.router.add_static('/static', static_path)

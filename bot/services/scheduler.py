@@ -2,10 +2,12 @@
 Планировщик задач для автоматической отправки напоминаний
 """
 import logging
+from datetime import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
 from aiogram import Bot
+from bot.services.cancellation_notification_worker import run_cancellation_notifications
 from bot.services.notifications import check_and_send_reminders, auto_complete_bookings, check_and_send_subscription_reminders, expire_unpaid_bookings
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,17 @@ class ReminderScheduler:
             id='check_subscription_expiry',
             name='Check subscription expiry',
             replace_existing=True
+        )
+
+        # Persistent client cancellation deliveries; recover immediately at startup.
+        self.scheduler.add_job(
+            run_cancellation_notifications,
+            trigger=IntervalTrigger(seconds=5),
+            id='client_cancellation_outbox',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=datetime.now(self.scheduler.timezone),
         )
 
         self.scheduler.start()

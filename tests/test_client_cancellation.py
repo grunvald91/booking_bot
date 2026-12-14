@@ -6,6 +6,7 @@ Each PostgreSQL test uses its own temporary schema, never an existing table.
 """
 import asyncio
 import os
+import sys
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -26,8 +27,11 @@ from database import client_cancellation as operation
 from database.client_cancellation_policy import CancellationDenial, cancellation_denial
 from database.models import (
     Base, Booking, Business, ClientSubscription, Employee, Service,
-    Subscription, SubscriptionService, SubscriptionUsage, User,
+    Subscription, SubscriptionService, SubscriptionUsage, User, PushSubscription,
 )
+from database.client_cancellation_outbox import CancellationEvent, CancellationDelivery
+from bot.services import cancellation_notification_worker as worker
+from bot.services.cancellation_notification_plan import enqueue_cancellation
 from web.api.database import get_db
 from web.api.deps import get_current_user
 from web.api.routes import client as web
@@ -91,6 +95,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             db.add(SubscriptionService(subscription_id=plan.id, service_id=service.id, quantity=1))
             self.customer_id, self.stranger_id = customer.id, stranger.id
+            self.owner_id = owner.id
             self.biz_id, self.service_id, self.employee_id, self.plan_id = (
                 biz.id, service.id, employee.id, plan.id
             )
@@ -111,16 +116,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         self.http = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         self.addAsyncCleanup(self.http.aclose)
 
-        self.committed_deliveries = []
-        # Verify the booking commit is visible from the delivery session.
-        async def delivery(bookings, db, event, **kwargs):
-            self.assertEqual(event, "booking_cancelled")
-            saved = await db.get(Booking, bookings[0].id)
-            self.assertEqual(saved.status, "cancelled")
-            self.assertIsNone(saved.subscription_usage_id)
-            self.committed_deliveries.append(saved.id)
-
-        self.dispatch = AsyncMock(side_effect=delivery)
+        self.dispatch = AsyncMock(side_effect=AssertionError("Immediate notification is forbidden"))
         for target, value in (
             ("database.client_cancellation.local_now", lambda: NOW),
             ("web.api.routes.client.local_now", lambda: NOW),
@@ -190,6 +186,27 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(match_info={"booking_id": str(booking_id)})
         )
 
+    async def event_count(self):
+        async with self.sessions() as db:
+            return await db.scalar(select(func.count()).select_from(CancellationEvent))
+
+    async def deliveries(self, booking_id):
+        async with self.sessions() as db:
+            return list((await db.scalars(select(CancellationDelivery)
+                .join(CancellationEvent, CancellationDelivery.event_id == CancellationEvent.id)
+                .where(CancellationEvent.booking_id == booking_id)
+                .order_by(CancellationDelivery.id))).all())
+
+    async def add_push(self, user_id, scope, endpoint):
+        async with self.sessions() as db:
+            sub = PushSubscription(user_id=user_id, binding_scope=scope, endpoint=endpoint,
+                                   p256dh="test-key", auth="test-auth", is_active=True)
+            db.add(sub)
+            await db.flush()
+            sub_id = sub.id
+            await db.commit()
+            return sub_id
+
     async def assert_saved(self, booking_id, status, sub_id=None, usage_id=None, *, version=1):
         async with self.sessions() as db:
             booking = await db.get(Booking, booking_id)
@@ -215,7 +232,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
                 for channel in ("web", "telegram", "legacy"):
                     with self.subTest(channel=channel, minutes=minutes, status=status):
                         booking_id, _, _ = await self.make_booking(minutes, status)
-                        before = self.dispatch.await_count
+                        before = await self.event_count()
                         if channel == "web":
                             result = await self.web_cancel(booking_id)
                             self.assertEqual(result.status_code, 200 if allowed else 400, result.text)
@@ -229,16 +246,16 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(result.status, 200 if allowed else 400)
                         await self.assert_saved(booking_id, "cancelled" if allowed else status,
                                                 version=2 if allowed else 1)
-                        self.assertEqual(self.dispatch.await_count - before, int(allowed))
+                        self.assertEqual((await self.event_count()) - before, int(allowed))
 
         foreign, _, _ = await self.make_booking(121, foreign=True)
-        before = self.dispatch.await_count
+        before = await self.event_count()
         self.assertEqual((await self.web_cancel(foreign)).status_code, 403)
         self.assertEqual((await self.legacy_cancel(foreign)).status, 403)
         (await self.tg_cancel(foreign)).message.edit_text.assert_not_awaited()
         self.assertEqual((await self.web_cancel(999999)).status_code, 404)
         await self.assert_saved(foreign, "confirmed")
-        self.assertEqual(self.dispatch.await_count, before)
+        self.assertEqual(await self.event_count(), before)
 
     async def test_web_and_both_telegram_lists_hide_expired_button(self):
         allowed = (await self.make_booking(121, "pending"))[0]
@@ -270,7 +287,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
     async def test_subscription_return_once_and_rollback(self):
         for channel in ("web", "telegram", "legacy"):
             booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
-            before = self.dispatch.await_count
+            before = await self.event_count()
             if channel == "web":
                 self.assertEqual((await self.web_cancel(booking_id)).status_code, 200)
             elif channel == "telegram":
@@ -280,14 +297,14 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
             await self.assert_saved(booking_id, "cancelled", sub_id, usage_id, version=2)
             self.assertEqual((await self.web_cancel(booking_id)).status_code, 400)
             (await self.tg_cancel(booking_id)).message.edit_text.assert_not_awaited()
-            self.assertEqual(self.dispatch.await_count - before, 1)
+            self.assertEqual((await self.event_count()) - before, 1)
 
         late, sub_id, usage_id = await self.make_booking(120, subscription=True)
-        before = self.dispatch.await_count
+        before = await self.event_count()
         self.assertEqual((await self.web_cancel(late)).status_code, 400)
         (await self.tg_cancel(late)).message.edit_text.assert_not_awaited()
         await self.assert_saved(late, "confirmed", sub_id, usage_id)
-        self.assertEqual(self.dispatch.await_count, before)
+        self.assertEqual(await self.event_count(), before)
 
         booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
         real_release = operation.release_subscription_usage
@@ -301,7 +318,7 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(RuntimeError):
                     await operation.cancel_client_booking(db, booking_id, self.customer_id)
         await self.assert_saved(booking_id, "confirmed", sub_id, usage_id)
-        self.assertEqual(self.dispatch.await_count, before)
+        self.assertEqual(await self.event_count(), before)
 
     async def test_paid_confirmed_and_multi_service_visit_unchanged(self):
         first, _, _ = await self.make_booking(
@@ -315,20 +332,210 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paid.prepayment_amount, 100)
             self.assertEqual(paid.prepayment_confirmed_at, NOW - timedelta(days=1))
 
-    async def test_notification_failure_does_not_break_success(self):
-        booking_id, _, _ = await self.make_booking(121)
-
-        async def broken_delivery(bookings, db, event, **kwargs):
-            await db.get(Booking, bookings[0].id)
-            await db.rollback()
-            raise RuntimeError("simulated transport failure")
-
-        self.dispatch.side_effect = broken_delivery
+    async def test_queue_persists_without_transport_and_retries_only_failed_channel(self):
+        booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
+        push_id = await self.add_push(self.customer_id, "account", "https://fcm.googleapis.com/fcm/send/customer")
+        await self.add_push(self.customer_id, "legacy", "https://fcm.googleapis.com/fcm/send/legacy")
+        await self.add_push(self.stranger_id, "account", "https://fcm.googleapis.com/fcm/send/stranger")
         response = await self.web_cancel(booking_id)
         self.assertEqual(response.status_code, 200, response.text)
-        await self.assert_saved(booking_id, "cancelled", version=2)
-        self.assertEqual((await self.web_cancel(booking_id)).status_code, 400)
-        self.dispatch.assert_awaited_once()
+        self.dispatch.assert_not_awaited()
+        await self.assert_saved(booking_id, "cancelled", sub_id, usage_id, version=2)
+        self.assertEqual(await self.event_count(), 1)
+        jobs = await self.deliveries(booking_id)
+        self.assertEqual({(j.audience, j.channel, j.recipient_id) for j in jobs},
+                         {("staff", "telegram", 101), ("client", "telegram", 102),
+                          ("client", "webpush", push_id)})
+        self.assertTrue(all(j.state == "pending" and j.attempts == 0 for j in jobs))
+
+        # New worker/session after the request has completely finished.
+        calls = []
+        async def transport(job, db):
+            calls.append(job.id)
+            if job.channel == "webpush" and job.attempts == 1:
+                return worker.Result("retry", "http_503")
+            return worker.Result("delivered")
+
+        await worker.drain(self.sessions, transport=transport)
+        jobs = await self.deliveries(booking_id)
+        push = next(j for j in jobs if j.channel == "webpush")
+        self.assertEqual(push.state, "pending")
+        self.assertEqual(push.attempts, 1)
+        self.assertTrue(all(j.state == "delivered" for j in jobs if j.channel == "telegram"))
+        self.assertGreater(push.next_attempt_at, worker.utc_now())
+        await worker.drain(self.sessions, transport=transport)
+        self.assertEqual(len(calls), 3)
+        async with self.sessions() as db:
+            row = await db.get(CancellationDelivery, push.id)
+            row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
+            await db.commit()
+        await worker.drain(self.sessions, transport=transport)
+        self.assertEqual(calls.count(push.id), 2)
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(all(j.state == "delivered" for j in await self.deliveries(booking_id)))
+        self.assertTrue(all(j.payload == {} for j in await self.deliveries(booking_id)))
+
+    async def test_enqueue_failure_rolls_back_cancellation_subscription_and_event(self):
+        booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
+        async def fail(db, booking, **kwargs):
+            await enqueue_cancellation(db, booking, **kwargs)
+            raise RuntimeError("outbox insert failure")
+        with patch.object(operation, "enqueue_cancellation", fail):
+            async with self.sessions() as db:
+                with self.assertRaises(RuntimeError):
+                    await operation.cancel_client_booking(db, booking_id, self.customer_id)
+        await self.assert_saved(booking_id, "confirmed", sub_id, usage_id)
+        self.assertEqual(await self.event_count(), 0)
+        self.assertEqual(await self.deliveries(booking_id), [])
+
+    async def test_telegram_does_not_send_second_client_message_and_expired_lease_recovers(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        jobs = await self.deliveries(booking_id)
+        self.assertEqual([(j.audience, j.channel, j.recipient_id) for j in jobs],
+                         [("staff", "telegram", 101)])
+        job_id, old_token = await worker.claim(self.sessions)
+        # Simulate hard stop after durable claim and before transport.
+        async with self.sessions() as db:
+            row = await db.get(CancellationDelivery, job_id)
+            self.assertEqual(row.attempts, 0)
+            row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
+            await db.commit()
+        new_id, new_token = await worker.claim(self.sessions)
+        self.assertEqual(new_id, job_id)
+        self.assertNotEqual(new_token, old_token)
+        transport = AsyncMock(return_value=worker.Result("delivered"))
+        await worker.deliver(self.sessions, job_id, old_token, transport=transport)
+        transport.assert_not_awaited()
+        await worker.deliver(self.sessions, job_id, new_token, transport=transport)
+        transport.assert_awaited_once()
+        job = (await self.deliveries(booking_id))[0]
+        self.assertEqual((job.state, job.attempts), ("delivered", 1))
+
+    async def test_crash_after_attempt_start_recovers_with_new_token(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        job_id, token = await worker.claim(self.sessions)
+        self.assertTrue(await worker.begin_attempt(self.sessions, job_id, token))
+        async with self.sessions() as db:
+            row = await db.get(CancellationDelivery, job_id)
+            self.assertEqual((row.state, row.attempts), ("sending", 1))
+            row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
+            await db.commit()
+        new_id, new_token = await worker.claim(self.sessions)
+        self.assertEqual(new_id, job_id)
+        transport = AsyncMock(return_value=worker.Result("delivered"))
+        await worker.deliver(self.sessions, job_id, token, transport=transport)
+        transport.assert_not_awaited()
+        await worker.deliver(self.sessions, job_id, new_token, transport=transport)
+        self.assertEqual(transport.await_count, 1)
+        job = (await self.deliveries(booking_id))[0]
+        self.assertEqual((job.state, job.attempts), ("delivered", 2))
+
+    @unittest.skipUnless(PG_URL, "requires independent PostgreSQL worker locks")
+    async def test_parallel_workers_do_not_resend_a_claimed_delivery(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        started, release = asyncio.Event(), asyncio.Event()
+        async def transport(job, db):
+            started.set()
+            await release.wait()
+            return worker.Result("delivered")
+        first = asyncio.create_task(worker.drain(self.sessions, transport=transport))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            second = AsyncMock(return_value=worker.Result("delivered"))
+            await asyncio.wait_for(worker.drain(self.sessions, transport=second), 5)
+            second.assert_not_awaited()
+        finally:
+            release.set()
+            await asyncio.wait_for(first, 5)
+        job = (await self.deliveries(booking_id))[0]
+        self.assertEqual((job.state, job.attempts), ("delivered", 1))
+
+    async def test_push_staff_and_client_scopes_and_routes(self):
+        booking_id, _, _ = await self.make_booking(121)
+        owner = await self.add_push(self.owner_id, "account", "https://fcm.googleapis.com/fcm/send/owner")
+        client = await self.add_push(self.customer_id, f"booking:{booking_id}",
+                                     "https://fcm.googleapis.com/fcm/send/clientbooking")
+        await self.add_push(self.customer_id, f"booking:{booking_id+100}",
+                            "https://fcm.googleapis.com/fcm/send/otherbooking")
+        await self.tg_cancel(booking_id)
+        jobs = await self.deliveries(booking_id)
+        self.assertEqual({(j.audience, j.channel, j.recipient_id) for j in jobs},
+                         {("staff", "telegram", 101), ("staff", "webpush", owner),
+                          ("client", "webpush", client)})
+        from bot.services.push_routes import staff_push_url
+        staff = next(j for j in jobs if j.recipient_id == owner and j.channel == "webpush")
+        expected = staff_push_url(business_id=self.biz_id, booking_id=booking_id,
+                                  booking_date=(NOW + timedelta(minutes=121)).date(), owner=True, payment=False)
+        self.assertEqual(staff.payload["notification"]["url"], expected)
+        customer = next(j for j in jobs if j.recipient_id == client and j.channel == "webpush")
+        self.assertEqual(customer.payload["notification"]["url"], "/my")
+
+    async def test_timeout_unknown_retries_and_exhaustion_is_terminal(self):
+        booking_id, _, _ = await self.make_booking(121)
+        await self.tg_cancel(booking_id)
+        # Provider may accept the first message before its response is lost.
+        # Retry is intentionally at-least-once, not exactly-once.
+        transport = AsyncMock(return_value=worker.Result("retry", "telegram_timeout_unknown"))
+        for _ in range(worker.MAX_ATTEMPTS):
+            await worker.drain(self.sessions, transport=transport)
+            job = (await self.deliveries(booking_id))[0]
+            if job.state == "pending":
+                async with self.sessions() as db:
+                    row = await db.get(CancellationDelivery, job.id)
+                    row.next_attempt_at = worker.utc_now() - timedelta(seconds=1)
+                    await db.commit()
+        self.assertEqual(job.state, "failed")
+        self.assertEqual(job.last_error, "telegram_timeout_unknown")
+        self.assertEqual(job.attempts, worker.MAX_ATTEMPTS)
+        self.assertEqual(job.payload, {})
+        await worker.drain(self.sessions, transport=transport)
+        self.assertEqual(transport.await_count, worker.MAX_ATTEMPTS)
+
+    async def test_rebound_push_is_not_sent(self):
+        booking_id, _, _ = await self.make_booking(121)
+        push_id = await self.add_push(self.customer_id, "account", "https://fcm.googleapis.com/fcm/send/rebound")
+        await self.web_cancel(booking_id)
+        async with self.sessions() as db:
+            sub = await db.get(PushSubscription, push_id)
+            sub.user_id = self.stranger_id
+            await db.commit()
+        with patch.object(worker, "send_telegram", AsyncMock(return_value=worker.Result("delivered"))), \
+             patch.object(worker, "webpush_async", AsyncMock()) as push:
+            await worker.drain(self.sessions)
+            push.assert_not_awaited()
+        job = next(j for j in await self.deliveries(booking_id) if j.channel == "webpush")
+        self.assertEqual((job.state, job.last_error), ("failed", "push_subscription_changed"))
+
+    @unittest.skipUnless(PG_URL, "requires independent process with PostgreSQL")
+    async def test_process_exit_after_commit_then_worker_restart(self):
+        booking_id, sub_id, usage_id = await self.make_booking(121, subscription=True)
+        source = """
+import asyncio, os, sys
+from datetime import datetime
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from database import client_cancellation as operation
+async def main():
+    engine = create_async_engine(os.environ["SERVGO_CANCEL_TEST_DATABASE_URL"],
+        connect_args={"server_settings": {"search_path": sys.argv[1]}})
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    operation.local_now = lambda: datetime(2030, 1, 7, 10)
+    async with sessions() as db:
+        await operation.cancel_client_booking(db, int(sys.argv[2]), int(sys.argv[3]))
+        os._exit(0)
+asyncio.run(main())
+"""
+        process = await asyncio.create_subprocess_exec(sys.executable, "-c", source,
+            self.schema, str(booking_id), str(self.customer_id))
+        self.assertEqual(await asyncio.wait_for(process.wait(), 30), 0)
+        await self.assert_saved(booking_id, "cancelled", sub_id, usage_id, version=2)
+        self.assertEqual(await self.event_count(), 1)
+        transport = AsyncMock(return_value=worker.Result("delivered"))
+        await worker.drain(self.sessions, transport=transport)
+        self.assertEqual(transport.await_count, 2)
+        self.assertTrue(all(j.state == "delivered" for j in await self.deliveries(booking_id)))
 
     @unittest.skipUnless(PG_URL, "requires real PostgreSQL row locks")
     async def test_deadline_is_rechecked_after_waiting_for_row_lock(self):
@@ -377,5 +584,6 @@ class ClientCancellationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(response.status_code, (200, 400))
         self.assertEqual(int(response.status_code == 200) + callback.message.edit_text.await_count, 1)
         await self.assert_saved(booking_id, "cancelled", sub_id, usage_id, version=2)
-        self.dispatch.assert_awaited_once()
-        self.assertEqual(self.committed_deliveries, [booking_id])
+        self.dispatch.assert_not_awaited()
+        self.assertEqual(await self.event_count(), 1)
+        self.assertIn(len(await self.deliveries(booking_id)), (1, 2))

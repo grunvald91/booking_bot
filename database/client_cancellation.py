@@ -1,6 +1,4 @@
 """One transactional cancellation operation for authenticated clients."""
-import logging
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -10,7 +8,7 @@ from database.client_cancellation_policy import CancellationDenial, cancellation
 from database.crud import release_subscription_usage
 from database.models import Booking
 
-logger = logging.getLogger(__name__)
+from bot.services.cancellation_notification_plan import enqueue_cancellation
 
 _ERRORS = {
     CancellationDenial.NOT_FOUND: (404, "Booking not found"),
@@ -33,7 +31,7 @@ async def cancel_client_booking(
     """Owns the commit. Re-evaluates the rule after acquiring the row lock.
 
     Ordinary cancellation changes exactly one booking, not a payment/visit group.
-    The committed winner alone dispatches the cancellation event.
+    The committed winner alone enqueues the cancellation event.
     """
     try:
         booking = (await db.execute(
@@ -61,21 +59,10 @@ async def cancel_client_booking(
             # Remove the reverse FK before deleting the usage in the same transaction.
             booking.subscription_usage_id = None
             await release_subscription_usage(db, usage_id, commit=False)
+        await enqueue_cancellation(db, booking, send_client_telegram=send_client_telegram)
         await db.commit()
     except Exception:
         await db.rollback()
         raise
 
-    try:
-        from bot.services.notification_events import dispatch_booking_event
-        # A delivery rollback must not expire the committed booking returned
-        # to the HTTP/Telegram adapter. Use a separate post-commit session.
-        async with AsyncSession(bind=db.bind, expire_on_commit=False) as delivery_db:
-            await dispatch_booking_event(
-                [booking], delivery_db, "booking_cancelled",
-                include_client=True, staff_audience="all",
-                send_client_telegram=send_client_telegram,
-            )
-    except Exception:
-        logger.exception("Booking-cancelled notification failed for booking %s", booking_id)
     return booking
