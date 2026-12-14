@@ -66,9 +66,11 @@ export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<
     const expanded = expandRepeats(raw)
     const digits = expanded.replace(/\D/g, '')
     const hint = digits.length >= 4 ? digits.slice(-4) : ''
-    const trunk = digits.startsWith('8') && (digits.length === 11 ||
-      digits.length === 10 && (fallback === '+7' || /^8[ \t()-]/.test(expanded)))
+    const trunk = digits.startsWith('8') && (/^8[ \t()-]/.test(expanded) ||
+      digits.length === 11 || digits.length === 10 && fallback === '+7')
     const normalized = expanded.startsWith('+') ? expanded.replace(/[^\d+]/g, '') :
+      digits.length === 12 && digits.startsWith('375') ? '+' + digits :
+      digits.length === 11 && digits.startsWith('7') ? '+' + digits :
       trunk ? '+7' + digits.slice(1) : fallback + digits
     const numbers = privateNumbers.get(hint) ?? new Set<string>()
     numbers.add(normalized)
@@ -79,7 +81,7 @@ export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<
   // A standalone sequence in an open draft is a clarification, not a new
   // booking or a time. Short numbers must not be interpreted as phones.
   const standalone = inDraft ? text.match(onlyPhone) : null
-  if (standalone && enoughDigits(standalone[1])) return 'Телефон: ' + capture(standalone[1])
+  if (standalone && enoughDigits(standalone[1]) && !/^20\d{6}$/.test(standalone[1])) return 'Телефон: ' + capture(standalone[1])
   return text.replace(labelledPhone, (match, label: string, raw: string) => {
     if (!/телефон/i.test(label) && !raw.startsWith('+') && !enoughDigits(raw)) return match
     return label + capture(raw)
