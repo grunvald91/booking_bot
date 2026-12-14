@@ -735,7 +735,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     const transportFailure = (status === undefined || (status >= 200 && status < 300))
       && !(error instanceof ApiError) && !(error instanceof SyntaxError);
     if (transportFailure || gatewayFailure) {
-      window.dispatchEvent(new Event('servgo-api-offline'));
+      // A single gateway/endpoint error does not mean the whole PWA is offline.
+      if (transportFailure) window.dispatchEvent(new Event('servgo-api-offline'));
       if (offlineReadable && token) {
         try {
           // Local IndexedDB operations must not keep the interface waiting indefinitely.
@@ -743,6 +744,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
             () => loadOfflineSnapshot<T>(path, token, accessStamp));
           assertCurrent();
           if (snapshot) {
+            if (gatewayFailure) window.dispatchEvent(new Event('servgo-api-offline'));
             publishOfflineSnapshotUsed(snapshot.savedAt, path);
             return snapshot.data;
           }
@@ -751,7 +753,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
           console.warn('ServGo offline snapshot unavailable:', storageError);
         }
       }
-    } else if (status !== undefined) {
+    }
+    if (!transportFailure && status !== undefined) {
       window.dispatchEvent(new Event('servgo-api-online'));
     }
     throw error;
