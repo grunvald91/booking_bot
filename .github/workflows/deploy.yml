@@ -22,6 +22,7 @@ on:
       - 'webapp/static/**'
       - 'bot/**'
       - 'database/client_cancellation*.py'
+      - 'scripts/deploy_client_cancellation_outbox.py'
       - 'webapp/niches/**'
       - 'scripts/refresh_servgo_promo.sh'
       - 'web/frontend/**'
@@ -104,6 +105,16 @@ jobs:
           if printf '%s\n' "$CHANGED" | grep -Eq '^database/client_cancellation(_policy)?\.py$'; then
             CANCELLATION_CHANGED=1
           fi
+          OUTBOX_CHANGED=0
+          if [ -n "$BEFORE" ] && [ -n "$(git diff --name-only "$BEFORE" "$AFTER" -- 'database/client_cancellation_outbox.py' 'bot/services/cancellation_notification*.py' 'scripts/deploy_client_cancellation_outbox.py')" ]; then
+            OUTBOX_CHANGED=1
+          fi
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(database/client_cancellation_outbox\.py|bot/services/cancellation_notification[^/]*\.py|scripts/deploy_client_cancellation_outbox\.py)$'; then
+            OUTBOX_CHANGED=1
+          fi
+          if [ "$OUTBOX_CHANGED" = "1" ]; then
+            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)$' || true)
+          fi
           if [ "$CANCELLATION_CHANGED" = "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)
           fi
@@ -127,6 +138,7 @@ jobs:
             echo '__EOF__'
             echo "frontend_changed=$FRONTEND_CHANGED"
             echo "cancellation_changed=$CANCELLATION_CHANGED"
+            echo "outbox_changed=$OUTBOX_CHANGED"
             echo "promo_changed=$PROMO_CHANGED"
           } >> "$GITHUB_OUTPUT"
 
@@ -175,7 +187,7 @@ jobs:
           npm run build
 
       - name: Deploy client cancellation backend as one guarded release
-        if: steps.pick.outputs.cancellation_changed == '1'
+        if: steps.pick.outputs.cancellation_changed == '1' && steps.pick.outputs.outbox_changed != '1'
         env:
           SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
           APPLY: 'true'
@@ -183,6 +195,16 @@ jobs:
           python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
           python -m pytest -q tests/test_client_cancellation_deploy.py
           python scripts/deploy_client_cancellation.py
+
+      - name: Deploy cancellation outbox backend and additive schema
+        if: steps.pick.outputs.outbox_changed == '1'
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: 'true'
+        run: |
+          python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
+          python -m pytest -q tests/test_client_cancellation_outbox_deploy.py
+          python scripts/deploy_client_cancellation_outbox.py
 
       - name: Upload changed files (SCP)
         run: |

@@ -1,0 +1,28 @@
+name: Cancellation outbox production preflight
+on:
+  push:
+    branches: [fix/client-cancellation-outbox]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+      APPLY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest 'paramiko==3.5.1'
+      - run: python -m pytest -q tests/test_client_cancellation_outbox_deploy.py
+      - name: Read-only production preflight
+        run: python scripts/deploy_client_cancellation_outbox.py

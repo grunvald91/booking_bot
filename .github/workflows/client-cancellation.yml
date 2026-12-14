@@ -17,6 +17,9 @@ on:
       - '.github/workflows/client-cancellation-preflight.yml'
       - 'scripts/deploy_client_cancellation.py'
       - 'tests/test_client_cancellation_deploy.py'
+      - 'tests/test_client_cancellation_outbox_deploy.py'
+      - 'scripts/deploy_client_cancellation_outbox.py'
+      - '.github/workflows/client-cancellation-outbox-preflight.yml'
   workflow_dispatch:
 permissions:
   contents: read
