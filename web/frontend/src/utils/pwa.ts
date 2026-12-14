@@ -1,3 +1,5 @@
+import { withRequestDeadline } from '../api/requestDeadline'
+
 // Browser subscription possession is not proof of the current account binding.
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -42,17 +44,17 @@ function bounded<T>(promise: Promise<T>, ms = 8000): Promise<T> {
   })
 }
 async function request<T>(path: string, body?: SubscriptionBody, token?: string | null): Promise<T> {
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), 8000)
-  try {
+  // A read-only subscription-status POST does not change server state.
+  // Race the complete network operation, not just cooperative fetch abortion.
+  return withRequestDeadline<T>(8000, path === 'subscribe' || path === 'revoke', undefined, async signal => {
     const response = await fetch('/api/notifications/' + path, {
       method: body ? 'POST' : 'GET', cache: 'no-store', credentials: 'omit',
       headers: { ...(body ? {'Content-Type':'application/json'} : {}), ...(token ? {Authorization:'Bearer '+token} : {}) },
-      body: body ? JSON.stringify(body) : undefined, signal: controller.signal,
+      body: body ? JSON.stringify(body) : undefined, signal,
     })
     if (!response.ok) throw new Error('Не удалось проверить или изменить подписку (HTTP ' + response.status + ')')
     return await response.json() as T
-  } finally { window.clearTimeout(timer) }
+  })
 }
 async function registration(create = false): Promise<ServiceWorkerRegistration | undefined> {
   if (!supportsWebPush()) return undefined
@@ -139,7 +141,8 @@ export async function enableServGoPush(notifyToken?: string | null) {
     sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
     try {
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
-      await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      const acknowledgement = await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      if (acknowledgement?.ok !== true) throw new Error('Подключение уведомлений не подтверждено')
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
       return sub
     } catch (error) {
