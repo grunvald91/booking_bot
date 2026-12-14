@@ -6,10 +6,12 @@ source or key configuration; restore only the files touched on failure.
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import time
 
 from scripts.deploy_business_creation_and_reminders import ROOT, WEB_SERVICE, connect, put, run, wait_web_ready
@@ -31,6 +33,38 @@ def plan_main(current: bytes, desired: bytes) -> bytes:
     if current != desired.replace(REGISTRATION, b"", 1):
         raise ValueError("Unexpected live API main.py; do not overwrite")
     return desired
+
+
+def reviewed_route_versions(root: Path, desired: bytes) -> tuple[bytes, ...]:
+    """Only exact route versions in the checked-out release's first-parent history.
+
+    The production workflow checks out a main push with fetch-depth: 0.
+    Do not fetch arbitrary branches, use timestamps, or accept edited live code.
+    """
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=root)
+
+    if git("show", "HEAD:" + ROUTE) != desired:
+        raise RuntimeError("Voice release candidate differs from checked-out commit")
+    if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise RuntimeError("Full release history required")
+    revisions = git("log", "--first-parent", "--format=%H", "HEAD", "--", ROUTE).decode("ascii").splitlines()
+    # Ignore commits deleting the route; every other entry must be read exactly.
+    versions = []
+    for revision in revisions:
+        if git("ls-tree", revision, "--", ROUTE):
+            versions.append(git("show", revision + ":" + ROUTE))
+    if desired not in versions:
+        raise RuntimeError("Voice candidate missing from release history")
+    return tuple(dict.fromkeys(versions))
+
+
+def plan_route(current: bytes | None, desired: bytes, reviewed: tuple[bytes, ...]) -> bytes:
+    if desired not in reviewed:
+        raise ValueError("Unreviewed voice route candidate")
+    if current is None or current == desired or current in reviewed:
+        return desired
+    raise ValueError("Unrecognized live voice route; refusing overwrite")
 
 
 def remote_probe(require_running_voice: bool, require_booking_routes: bool) -> None:
@@ -134,6 +168,7 @@ def release():
     route = (root / ROUTE).read_bytes()
     compile(main, MAIN, "exec")
     compile(route, ROUTE, "exec")
+    reviewed = reviewed_route_versions(root, route)
     password = os.environ.get("SERVGO_PASSWORD", "")
     if not password:
         raise RuntimeError("Missing SSH credential")
@@ -144,9 +179,14 @@ def release():
             old = {path: read(sftp, path) for path in paths}
             if old[paths[0]] is None:
                 raise RuntimeError("Production API main.py missing")
-            desired = dict(zip(paths, [plan_main(old[paths[0]], main), route, DROPIN_DATA]))
-            if old[paths[1]] not in (None, route) or old[DROPIN] not in (None, DROPIN_DATA):
-                raise RuntimeError("Unexpected existing voice route or systemd drop-in")
+            live_route = old[paths[1]]
+            print("admin_voice_route_live_sha256=" + (hashlib.sha256(live_route).hexdigest() if live_route is not None else "absent"),
+                  "candidate_sha256=" + hashlib.sha256(route).hexdigest(),
+                  "reviewed_versions=" + str(len(reviewed)), flush=True)
+            if old[DROPIN] not in (None, DROPIN_DATA):
+                raise RuntimeError("Unexpected existing voice systemd drop-in; refusing overwrite")
+            desired = dict(zip(paths, [plan_main(old[paths[0]], main),
+                                       plan_route(live_route, route, reviewed), DROPIN_DATA]))
             if run(client, "systemctl is-active " + WEB_SERVICE) != "active":
                 raise RuntimeError("Booking API inactive")
             wait_web_ready(client)
@@ -167,7 +207,10 @@ def release():
                     if read(sftp, path) != old[path]:
                         raise RuntimeError("Live file changed after preflight")
                     if old[path] is not None:
-                        run(client, "cp -p -- " + shlex.quote(path) + " " + shlex.quote(backup + "/" + str(i)))
+                        backup_path = backup + "/" + str(i)
+                        run(client, "cp -p -- " + shlex.quote(path) + " " + shlex.quote(backup_path))
+                        if read(sftp, backup_path) != old[path] or read(sftp, path) != old[path]:
+                            raise RuntimeError("Voice backup or live file changed after preflight")
                     mode = sftp.stat(path).st_mode & 0o777 if old[path] is not None else (0o644 if path != DROPIN else 0o600)
                     changed.append(path)
                     put(sftp, path, desired[path], mode)
