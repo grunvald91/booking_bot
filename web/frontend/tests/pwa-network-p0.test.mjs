@@ -313,3 +313,90 @@ test('gateway failure with a valid offline snapshot still reports offline use', 
   assert.ok(h.events.includes('snapshot'))
   assert.ok(!h.events.includes('servgo-api-online'))
 })
+
+
+function mailEntryHarness(fetch) {
+  const clock = timers()
+  const deadline = moduleFor('api/requestDeadline.ts', clock)
+  const trusted = moduleFor('utils/mailTicketUrl.ts', { URL })
+  const { requestOwnerMailEntry } = moduleFor('utils/mailEntry.ts', {
+    fetch,
+    require(name) {
+      if (name === '../api/requestDeadline') return deadline
+      if (name === './mailTicketUrl') return trusted
+      throw Error(name)
+    },
+  })
+  return { requestOwnerMailEntry, clock }
+}
+
+test('Mail entry returns only a validated ticket and preserves authorization rejection', async () => {
+  const url = 'https://servgo.ru/api/owner-mail/claim?ticket=abc'
+  let calls = 0
+  const h = mailEntryHarness(async (path, init) => {
+    calls++
+    assert.equal(path, '/api/owner-mail/entry')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.cache, 'no-store')
+    assert.equal(init.headers.Authorization, 'Bearer A')
+    return { status: 200, ok: true, json: async () => ({ url }) }
+  })
+  const result = await h.requestOwnerMailEntry('A', true, new AbortController().signal)
+  assert.equal(result.state, 'ready')
+  assert.equal(result.url, url)
+  assert.equal(calls, 1)
+  for (const [status, expected] of [[401, 'login'], [403, 'denied'], [503, 'error']]) {
+    const denied = mailEntryHarness(async () => ({ status, ok: false, json: () => { throw Error('must not read error body') } }))
+    assert.equal((await denied.requestOwnerMailEntry('A', true, new AbortController().signal)).state, expected)
+  }
+  for (const bad of [null, {url: 42}, {url: 'https://evil.test/claim?ticket=x'}, {url: 'https://mail.servgo.ru/claim?ticket=x'}]) {
+    const invalid = mailEntryHarness(async () => ({ status: 200, ok: true, json: async () => bad }))
+    assert.equal((await invalid.requestOwnerMailEntry('A', true, new AbortController().signal)).state, 'error')
+  }
+})
+
+test('Mail ticket timeout includes body consumption; a late response never returns a ticket', async () => {
+  let signal, finish, calls = 0
+  const h = mailEntryHarness(async (_path, init) => {
+    signal = init.signal
+    calls++
+    return { status: 200, ok: true, json: () => new Promise(resolve => { finish = resolve }) }
+  })
+  const pending = h.requestOwnerMailEntry('A', true, new AbortController().signal)
+  await settle()
+  assert.deepEqual(h.clock.delays(), [60000])
+  h.clock.fire()
+  await assert.rejects(pending, { name: 'RequestTimeoutError', mutation: true })
+  assert.equal(signal.aborted, true)
+  finish({ url: 'https://servgo.ru/api/owner-mail/claim?ticket=late' })
+  await settle()
+  assert.equal(calls, 1)
+  assert.deepEqual(h.clock.delays(), [])
+})
+
+test('leaving Mail entry or changing identity cancels the outstanding ticket request', async () => {
+  let calls = 0, signal
+  const h = mailEntryHarness((_path, init) => {
+    calls++
+    signal = init.signal
+    return new Promise(() => {})
+  })
+  const caller = new AbortController()
+  const pending = h.requestOwnerMailEntry('A', true, caller.signal)
+  caller.abort()
+  await assert.rejects(pending, {name: 'AbortError'})
+  assert.equal(signal.aborted, true)
+  await assert.rejects(h.requestOwnerMailEntry('A', true, caller.signal), {name: 'AbortError'})
+  assert.equal(calls, 1)
+  assert.deepEqual(h.clock.delays(), [])
+})
+
+test('Mail page guards navigation and cancels effect on cleanup and identity changes', () => {
+  const source = readFileSync(new URL('../src/pages/client/OwnerMailPage.tsx', import.meta.url), 'utf8')
+  assert.match(source, /if \(!current\(\)\) return\s+if \(result.state === 'ready'\) window.location.assign\(result.url\)/)
+  assert.match(source, /token === localStorage.getItem\('token'\)/)
+  assert.match(source, /localStorage.getItem\('servgoExplicitLogout'\) !== '1'/)
+  assert.match(source, /addEventListener\('servgo-account-changed', invalidate\)/)
+  assert.match(source, /return \(\) => \{\s+controller.abort\(\)/)
+  assert.match(source, /void Promise.resolve\(\).then\(async \(\) => \{\s+if \(!current\(\)\) return/)
+})
