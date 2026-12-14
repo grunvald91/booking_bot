@@ -15,9 +15,12 @@
         };
         const reveal = () => {
           failure = true;
+          // DOMContentLoaded waits for deferred/module scripts. The panel
+          // can already exist while a failed module keeps that event pending.
+          show();
           if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', show, {once:true});
-          } else show();
+          }
         };
         // One automatic GET only before app code has started, on ordinary
         // read-only entry URLs. Never retry a callback or booking form.
@@ -60,11 +63,13 @@
         window.addEventListener('vite:preloadError', () => { if (!ready) reveal(); });
         document.addEventListener('DOMContentLoaded', () => {
           if (failure) show();
-          document.getElementById('sg-boot-refresh')?.addEventListener('click', () => {
-            if (started && !window.confirm('Несохранённые данные могут быть потеряны. Обновить страницу?')) return;
-            location.replace(location.href);
-          });
         }, {once:true});
+        // Delegation works even when a pending module blocks DOMContentLoaded.
+        document.addEventListener('click', event => {
+          if (event.target?.id !== 'sg-boot-refresh' || ready) return;
+          if (!window.confirm('Несохранённые данные могут быть потеряны. Обновить страницу?')) return;
+          location.replace(location.href);
+        });
       })();
     </script>
     <meta name="yandex-verification" content="24c86f64d4a09338" />
