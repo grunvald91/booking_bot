@@ -106,16 +106,16 @@ jobs:
             CANCELLATION_CHANGED=1
           fi
           OUTBOX_CHANGED=0
-          if [ -n "$BEFORE" ] && [ -n "$(git diff --name-only "$BEFORE" "$AFTER" -- 'database/client_cancellation_outbox.py' 'bot/services/cancellation_notification*.py' 'scripts/deploy_client_cancellation_outbox.py')" ]; then
+          if [ -n "$BEFORE" ] && [ -n "$(git diff --name-only "$BEFORE" "$AFTER" -- 'database/client_cancellation*.py' 'bot/services/cancellation_notification*.py' 'bot/services/scheduler.py' 'scripts/deploy_client_cancellation_outbox.py')" ]; then
             OUTBOX_CHANGED=1
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(database/client_cancellation_outbox\.py|bot/services/cancellation_notification[^/]*\.py|scripts/deploy_client_cancellation_outbox\.py)$'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(database/client_cancellation[^/]*\.py|bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)|scripts/deploy_client_cancellation_outbox\.py)$'; then
             OUTBOX_CHANGED=1
           fi
           if [ "$OUTBOX_CHANGED" = "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)$' || true)
           fi
-          if [ "$CANCELLATION_CHANGED" = "1" ]; then
+          if [ "$CANCELLATION_CHANGED" = "1" ] && [ "$OUTBOX_CHANGED" != "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)
           fi
           if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$|scripts/deploy_admin_schedule_voice\.py$)'; then
@@ -139,6 +139,7 @@ jobs:
             echo "frontend_changed=$FRONTEND_CHANGED"
             echo "cancellation_changed=$CANCELLATION_CHANGED"
             echo "outbox_changed=$OUTBOX_CHANGED"
+            echo "outbox_base_ref=$BEFORE"
             echo "promo_changed=$PROMO_CHANGED"
           } >> "$GITHUB_OUTPUT"
 
@@ -201,6 +202,7 @@ jobs:
         env:
           SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
           APPLY: 'true'
+          OUTBOX_BASE_REF: ${{ steps.pick.outputs.outbox_base_ref }}
         run: |
           python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
           python -m pytest -q tests/test_client_cancellation_outbox_deploy.py

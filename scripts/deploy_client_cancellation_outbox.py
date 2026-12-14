@@ -21,7 +21,8 @@ from scripts.deploy_business_creation_and_reminders import (  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 BASE_REF = "fa97bdff94c71c27d927bce15d621fac66f0f3cd"
-EXISTING = ("database/client_cancellation.py", "bot/services/scheduler.py")
+EXISTING = ("database/client_cancellation_policy.py", "database/client_cancellation.py",
+            "bot/services/scheduler.py")
 NEW = (
     "database/client_cancellation_outbox.py",
     "bot/services/cancellation_notification_plan.py",
@@ -42,16 +43,21 @@ print('cancellation_outbox_schema_ready=yes')
 """
 
 
-def baseline(path):
-    return subprocess.check_output(["git", "show", f"{BASE_REF}:{path}"], cwd=REPO)
+def baseline(path, ref):
+    # The first rollout uses the pinned old main; subsequent releases use the
+    # actual previous main commit. A missing file differs from a missing ref.
+    subprocess.check_call(["git", "cat-file", "-e", f"{ref}^{{commit}}"], cwd=REPO)
+    if not subprocess.check_output(["git", "ls-tree", "--name-only", ref, "--", path], cwd=REPO):
+        return None
+    return subprocess.check_output(["git", "show", f"{ref}:{path}"], cwd=REPO)
 
 
 def classify_file(path, current, old, target):
     if current == target:
         return "skip"
-    if path in NEW and current is None:
+    if path in NEW and current is None and old is None:
         return "create"
-    if path in EXISTING and current is not None and current == old:
+    if current is not None and current == old:
         return "deploy"
     raise RuntimeError(f"Production drift: {path}; refusing to overwrite")
 
@@ -198,7 +204,8 @@ def main():
     if apply and os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise RuntimeError("Production apply requires main")
     targets = {path: (REPO / path).read_bytes() for path in FILES}
-    old = {path: baseline(path) for path in EXISTING}
+    base = os.environ.get("OUTBOX_BASE_REF") or BASE_REF
+    old = {path: baseline(path, base) for path in FILES}
     client = connect(password)
     try:
         sftp = client.open_sftp()

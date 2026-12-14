@@ -112,3 +112,11 @@ def test_worker_readiness_refuses_failed_worker():
          patch.object(deploy.time, "sleep"):
         with pytest.raises(RuntimeError, match="did not report readiness"):
             deploy.verify_worker(Mock(), "now")
+
+def test_subsequent_release_recognizes_previous_main_version():
+    for path in deploy.NEW:
+        assert deploy.classify_file(path, b"previous-release", b"previous-release", b"next") == "deploy"
+        with pytest.raises(RuntimeError, match="Production drift"):
+            deploy.classify_file(path, None, b"previous-release", b"next")
+        with pytest.raises(RuntimeError, match="Production drift"):
+            deploy.classify_file(path, b"unknown", b"previous-release", b"next")
