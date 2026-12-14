@@ -903,6 +903,41 @@ def check_lazy_navigation(browser, url):
             ctx.close()
 
 
+def check_denied_auth_cleanup(browser, url):
+    """A rejected saved session must finish old cookie cleanup before new login."""
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              service_workers="block")
+    try:
+        ctx.add_init_script("""
+          if (!localStorage.getItem('servgoExplicitLogout')) {
+            localStorage.setItem('token','expired-owner-fixture-token');
+            localStorage.setItem('userRole','owner');
+            localStorage.setItem('servgoUserId','1');
+          }
+        """)
+        page = ctx.new_page()
+        held = []
+        page.route("**/api/auth/me", lambda route: route.fulfill(
+            status=401, content_type="application/json", body='{"detail":"Expired"}'))
+        page.route("**/api/auth/logout", lambda route: held.append(route))
+        page.route("**/studio/session/logout", lambda route: route.fulfill(status=200, body="ok"))
+        page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
+        page.wait_for_function("localStorage.getItem('servgoExplicitLogout') === '1'")
+        page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+        page.wait_for_timeout(300)
+        assert held, "Old cookie logout must actually be pending"
+        assert page.url.endswith("/admin/schedule"), "New login opened before old logout finished"
+        assert page.locator(".ds-screen").count() == 0
+        assert page.evaluate("localStorage.getItem('token')") is None
+        for route in held:
+            route.continue_()
+        page.wait_for_url(lambda target: "/login" in target, timeout=15000)
+        assert page.evaluate("localStorage.getItem('servgoExplicitLogout')") == "1"
+        print("PWA_BROWSER_DENIED_AUTH_CLEANUP_OK", flush=True)
+    finally:
+        ctx.close()
+
+
 def check_js_recovery(browser, url):
     """Fail the real entry and lazy bundles; inspect the visible recovery UI."""
     import re
@@ -1191,6 +1226,7 @@ def main(voice_only=False):
             client.close()
             check_lazy_navigation(browser, url)
             check_js_recovery(browser, url)
+            check_denied_auth_cleanup(browser, url)
             check_admin_voice(p, url)
             browser.close()
     finally:
