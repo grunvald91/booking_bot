@@ -435,8 +435,22 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             missing_client_mode = False
-            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 000 00 01."
+            # An ambiguous numeric transcript must not be repaired by guessing.
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 30 00 01."
             draft_mode = True
+            hold()
+            page.mouse.up()
+            incomplete = page.get_by_label("Черновик записи")
+            incomplete.wait_for(timeout=10000)
+            incomplete.get_by_text("Не хватает цифр: 1. Уточните номер.", exact=True).wait_for()
+            assert incomplete.get_by_label("Телефон нового клиента").input_value().replace(" ", "").replace("-", "") == "900300001"
+            assert incomplete.get_by_role("button", name="Добавить клиента", exact=True).is_disabled()
+            assert incomplete.get_by_role("button", name="Уточнить голосом", exact=True).is_visible()
+            assert "8 900 30 00 01" not in dispatches[-1][1]["text"]
+            assert "…0001" in dispatches[-1][1]["text"]
+            page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
+            # When the repeat phrase survives transcription, it is unambiguous.
+            voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 три нуля 00 01."
             hold()
             page.mouse.up()
             draft = page.get_by_label("Черновик записи")
@@ -450,7 +464,7 @@ def check_admin_voice(p, url):
             assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
             assert draft.get_by_label("Код страны").input_value() == "+7"
             assert draft.get_by_label("Телефон нового клиента").input_value() == "900 000-00-01"
-            assert dispatches[-1][0] == "message" and "8 900 000 00 01" not in dispatches[-1][1]["text"]
+            assert dispatches[-1][0] == "message" and "три нуля" not in dispatches[-1][1]["text"] and "…0001" in dispatches[-1][1]["text"]
             service = draft.locator("#draft-service")
             service.focus()
             service.evaluate("(node) => { window.__sdkPickerBefore = node }")
