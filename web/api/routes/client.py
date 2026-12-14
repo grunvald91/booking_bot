@@ -29,6 +29,9 @@ from ..seo_referrals import article_booking_link, read_reference
 from ..deps import get_current_user, get_current_user_optional
 from database.crud import get_or_create_guest_user
 from database.prepayment import payment_deadline
+from database.booking_changes import local_now
+from database.client_cancellation_policy import cancellation_denial
+from database.client_cancellation import ClientCancellationError, cancel_client_booking
 from email_utils import normalize_optional_email
 from bot.services.email_notifications import send_booking_email_by_ids
 from database.booking_safety import (
@@ -301,17 +304,19 @@ def _employee_to_out(e: Employee, pricing_rules: list = None) -> EmployeeOut:
     )
 
 
-def _can_modify_booking(b: Booking) -> tuple:
-    """Check if booking can be cancelled/rescheduled (must be future, not cancelled)."""
+def _can_modify_booking(b: Booking, client_id: int | None = None) -> tuple:
+    """Cancellation follows the common policy; rescheduling keeps its old rule."""
+    can_cancel = cancellation_denial(
+        b, b.client_id if client_id is None else client_id, local_now()
+    ) is None
     if b.status in ("cancelled", "completed"):
-        return False, False
+        return can_cancel, False
     booking_dt = datetime.combine(b.booking_date, b.booking_time)
     now = datetime.now()
     if booking_dt <= now:
-        return False, False
-    # Allow cancel/reschedule if more than 2 hours before
-    can = booking_dt > now + timedelta(hours=2)
-    return can, can
+        return can_cancel, False
+    can_reschedule = booking_dt > now + timedelta(hours=2)
+    return can_cancel, can_reschedule
 
 
 # ---------- GET /businesses ----------
@@ -1036,7 +1041,7 @@ async def my_bookings(
     bookings = result.scalars().all()
     out = []
     for b in bookings:
-        can_c, can_r = _can_modify_booking(b)
+        can_c, can_r = _can_modify_booking(b, user.id)
         out.append(_booking_to_out(b, can_cancel=can_c, can_reschedule=can_r))
     return out
 
@@ -1050,44 +1055,10 @@ async def cancel_booking(
     db: AsyncSession = Depends(get_db),
 ):
     """Cancel a booking (only the client who created it)."""
-    result = await db.execute(
-        select(Booking)
-        .where(Booking.id == booking_id)
-        .options(
-            selectinload(Booking.business),
-            selectinload(Booking.service),
-            selectinload(Booking.employee),
-        )
-    )
-    booking = result.scalar_one_or_none()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    if booking.client_id != user.id:
-        raise HTTPException(status_code=403, detail="Not your booking")
-    if booking.status == "cancelled":
-        raise HTTPException(status_code=400, detail="Already cancelled")
-
-    booking.status = "cancelled"
-    await db.commit()
-    await db.refresh(booking)
-
     try:
-        from bot.services.notification_events import dispatch_booking_event
-        await dispatch_booking_event(
-            [booking],
-            db,
-            "booking_cancelled",
-            include_client=True,
-            staff_audience="all",
-        )
-    except Exception as notification_error:
-        logger.error(
-            "Booking-cancelled notification failed for booking %s: %s",
-            booking.id,
-            notification_error,
-            exc_info=True,
-        )
-
+        booking = await cancel_client_booking(db, booking_id, user.id)
+    except ClientCancellationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return _booking_to_out(booking)
 
 

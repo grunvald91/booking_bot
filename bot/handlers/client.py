@@ -27,9 +27,12 @@ from database.crud import (
     get_employee_by_telegram_id,
     check_series_conflicts,
     use_subscription_service,
-    release_subscription_usage,
+    get_user_by_telegram_id,
     get_subscription_remaining
 )
+from database.booking_changes import local_now
+from database.client_cancellation_policy import CancellationDenial, cancellation_denial
+from database.client_cancellation import ClientCancellationError, cancel_client_booking
 from bot.utils.recurring import compute_recurring_dates
 from bot.states import BookingStates
 from bot.keyboards import client_kb
@@ -1168,7 +1171,7 @@ async def show_my_bookings(message: Message):
 
     # Группируем записи по статусу и времени
     from datetime import datetime
-    now = datetime.now()
+    now = local_now()
 
     active_bookings = []
     for b in bookings:
@@ -1226,8 +1229,10 @@ async def show_my_bookings(message: Message):
                     callback_data=f"booking_business_info:{business_id}"
                 )
 
-        # Добавляем кнопки отмены для каждой записи
+        # Не показываем кнопку, когда сервер уже отклонит отмену.
         for booking in active_bookings:
+            if cancellation_denial(booking, user.id, local_now()) is not None:
+                continue
             btn_text = f"❌ Отменить запись от {booking.booking_date.strftime('%d.%m')}"
             builder.button(text=btn_text, callback_data=f"cancel_booking:{booking.id}")
 
@@ -1406,39 +1411,23 @@ async def cancel_booking_by_client(callback: CallbackQuery):
         return
 
     async with async_session_maker() as session:
-        # Проверяем, принадлежит ли запись этому пользователю
-        from database.crud import get_user_bookings
-        user = await get_or_create_user(
-            session,
-            telegram_id=callback.from_user.id,
-            username=callback.from_user.username,
-            full_name=callback.from_user.full_name
-        )
-
-        user_bookings = await get_user_bookings(session, user.id)
-        booking = None
-        for b in user_bookings:
-            if b.id == booking_id:
-                booking = b
-                break
-
-        if not booking:
+        user = await get_user_by_telegram_id(session, callback.from_user.id)
+        if user is None:
             await callback.answer("❌ Запись не найдена", show_alert=True)
             return
-
-        if booking.status not in ['pending', 'confirmed']:
-            await callback.answer("❌ Эту запись нельзя отменить", show_alert=True)
+        try:
+            booking = await cancel_client_booking(
+                session, booking_id, user.id, send_client_telegram=False
+            )
+        except ClientCancellationError as exc:
+            if exc.reason in (CancellationDenial.NOT_FOUND, CancellationDenial.NOT_OWNER):
+                message = "❌ Запись не найдена"
+            elif exc.reason == CancellationDenial.TOO_LATE:
+                message = "❌ Отмена возможна более чем за 2 часа до записи"
+            else:
+                message = "❌ Эту запись нельзя отменить"
+            await callback.answer(message, show_alert=True)
             return
-
-        # Отменяем запись
-        booking.status = 'cancelled'
-        if booking.subscription_usage_id:
-            await release_subscription_usage(session, booking.subscription_usage_id)
-        await session.commit()
-
-        # Уведомляем владельца об отмене
-        from bot.services.notifications import notify_owner_cancelled_booking
-        await notify_owner_cancelled_booking(callback.bot, booking)
 
     await callback.message.edit_text(
         f"✅ Запись на {booking.booking_date.strftime('%d.%m.%Y')} в {booking.booking_time.strftime('%H:%M')} отменена.\n\n"
@@ -1556,7 +1545,7 @@ async def back_to_bookings_handler(callback: CallbackQuery):
 
     # Группируем записи по статусу и времени
     from datetime import datetime
-    now = datetime.now()
+    now = local_now()
 
     active_bookings = []
     for b in bookings:
@@ -1612,8 +1601,10 @@ async def back_to_bookings_handler(callback: CallbackQuery):
                     callback_data=f"booking_business_info:{business_id}"
                 )
 
-        # Добавляем кнопки отмены для каждой записи
+        # Не показываем кнопку, когда сервер уже отклонит отмену.
         for booking in active_bookings:
+            if cancellation_denial(booking, user.id, local_now()) is not None:
+                continue
             btn_text = f"❌ Отменить запись от {booking.booking_date.strftime('%d.%m')}"
             builder.button(text=btn_text, callback_data=f"cancel_booking:{booking.id}")
 
