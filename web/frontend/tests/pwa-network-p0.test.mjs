@@ -278,12 +278,17 @@ test('stalled offline snapshot lookup has separate bounded deadline', async () =
 })
 
 test('stalled cache write does not hide valid network response', async () => {
+  let notifySave
+  const saveStarted = new Promise(resolve => { notifySave = resolve })
   const h = apiHarness({
     fetch: async () => ({ status: 200, ok: true, json: async () => [{ id: 2 }] }),
-    offlineReadable: true, saveSnapshot: () => new Promise(() => {}),
+    offlineReadable: true, saveSnapshot: () => {
+      notifySave()
+      return new Promise(() => {})
+    },
   })
   const pending = h.api.getAdminBookings('business_id=1')
-  await settle()
+  await saveStarted
   assert.deepEqual(h.clock.delays(), [2000])
   h.clock.fire()
   assert.deepEqual(await pending, [{ id: 2 }])
