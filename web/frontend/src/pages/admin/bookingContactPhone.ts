@@ -65,8 +65,7 @@ export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<
   const capture = (raw: string) => {
     const expanded = expandRepeats(raw)
     const digits = expanded.replace(/\D/g, '')
-    if (digits.length < 4) return '…'
-    const hint = digits.slice(-4)
+    const hint = digits.length >= 4 ? digits.slice(-4) : ''
     const trunk = digits.startsWith('8') && (digits.length === 11 ||
       digits.length === 10 && (fallback === '+7' || /^8[ \t()-]/.test(expanded)))
     const normalized = expanded.startsWith('+') ? expanded.replace(/[^\d+]/g, '') :
