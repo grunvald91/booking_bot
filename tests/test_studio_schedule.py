@@ -356,7 +356,13 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
         sid = result["services"][0]["id"]
         available = options(service_id=sid,resource_id=self.master_id)
         self.assertEqual(available.status_code,200)
-        self.assertEqual(available.json()["slots"],[{"resource_id":self.master_id,"times":["11:00","13:00"]}])
+        self.assertEqual(len(available.json()["slots"]), 1)
+        slots = available.json()["slots"][0]
+        self.assertEqual(slots["resource_id"], self.master_id)
+        self.assertEqual(slots["times"][:3], ["11:00", "12:00", "13:00"])
+        self.assertIn("11:15", slots["times"])
+        self.assertNotIn("10:30", slots["times"])
+        self.assertNotIn("09:59", slots["times"])
         self.assertNotIn("anna@example.com",available.text)
         self.assertNotIn("Анна Петрова",available.text)
         self.assertEqual(options(user_id=self.stranger_id).status_code,403)
@@ -379,6 +385,52 @@ class StudioScheduleTest(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual(options(user_id=self.stranger_id).status_code,403)
 
+
+    async def test_admin_voice_and_manual_share_off_grid_availability(self):
+        from database.models import EmployeeDayOff
+        from web.api.routes.client import get_slots
+        from database.booking_safety import resource_overlap_exists
+        async with self.sessions() as db:
+            client = await db.scalar(select(User).where(User.telegram_id == 3))
+            service = await db.scalar(select(Service).where(Service.business_id == self.business_id))
+            master = await db.get(Employee, self.master_id)
+            master.min_booking_minutes = 120
+            db.add(EmployeeDayOff(employee_id=self.master_id, date=self.day))
+            await db.commit()
+            sid, cid = service.id, client.id
+            public = await get_slots(business_id=self.business_id, date=self.day,
+                service_id=sid, employee_id=self.master_id, duration_minutes=None,
+                include_unavailable=False, exclude_booking_id=None, db=db)
+            self.assertEqual(public, [])
+            self.assertFalse(await resource_overlap_exists(db, employee_id=self.master_id,
+                booking_date=self.day, booking_time=time(11, 15), duration_minutes=60, acquire_lock=False))
+        params = {"business_id":self.business_id, "user_id":self.owner_id}
+        headers = {"X-Studio-Key":KEY}
+        query = {**params,"day":self.day.isoformat(),"service_id":sid,"resource_id":self.master_id}
+        options = self.client.get("/internal/studio/booking-options",params=query,headers=headers)
+        self.assertEqual(options.status_code, 200, options.text)
+        self.assertIn("11:15", options.json()["slots"][0]["times"])
+        self.assertNotIn("10:30", options.json()["slots"][0]["times"])
+        choice = {"contact_key":f"u:{cid}","service_id":sid,"resource_id":self.master_id,
+                  "day":self.day.isoformat(),"time":"11:15"}
+        def post(path, body):
+            return self.client.post("/internal/studio/"+path,params=params,headers=headers,json=body)
+        self.assertEqual(post("booking-preview",{**choice,"time":"10:30"}).status_code,409)
+        preview = post("booking-preview",choice)
+        self.assertEqual(preview.status_code,200,preview.text)
+        commit = {**choice,"fingerprint":preview.json()["fingerprint"],
+                  "expires_at":preview.json()["expires_at"],"request_id":"d"*32}
+        with mock.patch("web.api.routes.admin.notify_manual_visit",new_callable=mock.AsyncMock):
+            receipt = post("booking-confirm",commit)
+        self.assertEqual(receipt.status_code,200,receipt.text)
+        async with self.sessions() as db:
+            saved = await db.get(Booking,receipt.json()["booking_id"])
+            self.assertEqual(saved.booking_time,time(11,15))
+            self.assertTrue(await resource_overlap_exists(db, employee_id=self.master_id,
+                booking_date=self.day, booking_time=time(11,16), duration_minutes=60, acquire_lock=False))
+        after = self.client.get("/internal/studio/booking-options",params=query,headers=headers)
+        self.assertNotIn("11:15",after.json()["slots"][0]["times"])
+        self.assertEqual(post("booking-preview",choice).status_code,409)
 
     async def test_studio_booking_confirmation_and_receipt(self):
         from database.models import StudioBookingRequest
