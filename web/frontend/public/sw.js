@@ -17,6 +17,10 @@ const ACTIVE_CACHE_KEY = '/__servgo-active-cache__'
 const NEXT_CACHE_KEY = '/__servgo-next-cache__'
 const READY_KEY = '/__servgo-install-ready__'
 const PRECACHE = ['/index.html', '/offline.html', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css']
+const NAVIGATION_DEADLINE_MS = 15_000
+const STATIC_DEADLINE_MS = 15_000
+const CACHE_DEADLINE_MS = 2_000
+const INSTALL_DOWNLOAD_DEADLINE_MS = 60_000
 const PUBLIC_ICONS = new Set(['/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css'])
 
 function offlineAppRoute(path) {
@@ -44,6 +48,84 @@ function cacheableStaticResponse(response) {
     && !/\btext\/html\b/i.test(contentType)
 }
 
+// Bound the wait for response headers, not the consumption of a successful
+// streamed document. Never retry a request automatically from this worker.
+async function fetchWithHeaderDeadline(request, timeoutMs) {
+  const controller = new AbortController()
+  const original = request.signal
+  const forwardAbort = () => controller.abort()
+  let timer
+  try {
+    if (original?.aborted) controller.abort()
+    else original?.addEventListener('abort', forwardAbort, { once: true })
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error('ServGo network response deadline exceeded'))
+      }, timeoutMs)
+    })
+    return await Promise.race([fetch(request, { signal: controller.signal }), deadline])
+  } finally {
+    clearTimeout(timer)
+    original?.removeEventListener('abort', forwardAbort)
+  }
+}
+
+// Do not reconstruct a navigation Request with RequestInit: Fetch would
+// change its navigate mode and referrer. Race the original network request
+// and discard a late response without retrying or caching it.
+async function fetchNavigationWithDeadline(request) {
+  let timer
+  let expired = false
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        expired = true
+        reject(new Error('ServGo navigation deadline exceeded'))
+      }, NAVIGATION_DEADLINE_MS)
+    })
+    const network = fetch(request).then(response => {
+      if (expired && response.body) {
+        response.body.cancel().catch(() => {})
+      }
+      return response
+    })
+    return await Promise.race([network, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// CacheStorage has no cancellation API. Bound waiting without publishing a
+// late read; this also keeps unavailable storage from blocking live assets.
+async function withCacheDeadline(work) {
+  let timer
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('ServGo cache deadline exceeded')), CACHE_DEADLINE_MS)
+    })
+    return await Promise.race([Promise.resolve().then(work), deadline])
+  } finally { clearTimeout(timer) }
+}
+
+async function offlineNavigation(path) {
+  try {
+    const cached = await withCacheDeadline(async () => {
+      const cache = await activeOfflineCache()
+      if (offlineAppRoute(path)) {
+        const appShell = await cache.match('/index.html')
+        if (appShell) return appShell
+      }
+      return cache.match('/offline.html')
+    })
+    if (cached) return cached
+  } catch (_) { /* CacheStorage may be unavailable, stalled or evicted. */ }
+  return new Response('ServGo: нет соединения. Проверьте интернет и обновите страницу.', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
+}
+
 // Every install stages into its own namespace. A failed upgrade must never
 // mutate a functioning offline cache, even if both workers use SW v4.
 async function activeOfflineCache() {
@@ -53,15 +135,28 @@ async function activeOfflineCache() {
   return caches.open(name.startsWith(CACHE_PREFIX) ? name : CACHE_NAME)
 }
 
-self.addEventListener('install', (event) => {
-  event.waitUntil((async () => {
-    const staging = CACHE_PREFIX + Date.now() + '-' + Math.random().toString(36).slice(2)
-    try {
-      const cache = await caches.open(staging)
+// Stage downloads within one total budget. Cache.addAll cannot be aborted, but
+// it only owns the unpublished staging cache. A late completion must never
+// publish READY/NEXT or activate the worker after the deadline.
+async function installDownloads(cache) {
+  const controller = new AbortController()
+  const signal = controller.signal
+  let timer
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('ServGo offline asset download deadline exceeded')
+        controller.abort(error)
+        reject(error)
+      }, INSTALL_DOWNLOAD_DEADLINE_MS)
+    })
+    const download = (async () => {
       await cache.addAll(PRECACHE)
-      const manifest = await fetch('/offline-assets.json', { cache: 'no-store' })
+      signal.throwIfAborted()
+      const manifest = await fetch('/offline-assets.json', { cache: 'no-store', signal })
       if (!manifest.ok) throw new Error('Offline asset manifest unavailable')
       const assetPaths = await manifest.json()
+      signal.throwIfAborted()
       if (!Array.isArray(assetPaths) || assetPaths.length === 0 ||
           !assetPaths.every((path) => typeof path === 'string' && publicStaticAsset(path)) ||
           !assetPaths.some((path) => /\.js$/i.test(path)) ||
@@ -69,6 +164,21 @@ self.addEventListener('install', (event) => {
         throw new Error('Invalid offline asset manifest')
       }
       await cache.addAll(assetPaths)
+      signal.throwIfAborted()
+    })()
+    await Promise.race([download, deadline])
+    signal.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const staging = CACHE_PREFIX + Date.now() + '-' + Math.random().toString(36).slice(2)
+    try {
+      const cache = await caches.open(staging)
+      await installDownloads(cache)
       await cache.put(READY_KEY, new Response('ready'))
       const meta = await caches.open(META_CACHE)
       await meta.put(NEXT_CACHE_KEY, new Response(staging))
@@ -111,51 +221,6 @@ self.addEventListener('activate', (event) => {
   })())
 })
 
-// Bound the wait for response headers, even if a transport ignores abort.
-const NAVIGATION_TIMEOUT_MS = 8000
-const STATIC_TIMEOUT_MS = 15000
-const CACHE_TIMEOUT_MS = 2000
-
-async function withDeadline(ms, operation) {
-  const controller = new AbortController()
-  let timer
-  try {
-    return await Promise.race([
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error('ServGo network or storage deadline exceeded'))
-          controller.abort()
-        }, ms)
-      }),
-      Promise.resolve().then(() => operation(controller.signal)),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function fetchWithDeadline(request, ms) {
-  return withDeadline(ms, signal => fetch(request, { signal }))
-}
-
-async function offlineNavigation(path) {
-  try {
-    const cached = await withDeadline(CACHE_TIMEOUT_MS, async () => {
-      const cache = await activeOfflineCache()
-      if (offlineAppRoute(path)) {
-        const appShell = await cache.match('/index.html')
-        if (appShell) return appShell
-      }
-      return cache.match('/offline.html')
-    })
-    if (cached) return cached
-  } catch (_) { /* CacheStorage may be unavailable or stalled. */ }
-  return new Response('ServGo: нет соединения. Проверьте интернет и обновите страницу.', {
-    status: 503,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
-  })
-}
-
 self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return
@@ -164,15 +229,15 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
 
   if (request.mode === 'navigate') {
-    // Network first. A timeout is a transport failure, NOT a permission
-    // denial. Return real HTTP responses (including 401/403) unchanged.
-    // Never cache or substitute authenticated HTML.
-    event.respondWith(fetchWithDeadline(request, NAVIGATION_TIMEOUT_MS)
+    // Always fetch live pages when online. Offline only: serve the prebuilt,
+    // user-independent shell for BookingBot SPA routes. Never cache live HTML.
+    event.respondWith(fetchNavigationWithDeadline(request)
       .catch(() => offlineNavigation(url.pathname)))
     return
   }
 
-  // Do not intercept API requests or protected files.
+  // Do not intercept API requests or protected files. In particular:
+  // /api, /admin, /workspace, /studio, /mail, /my, /attachments.
   if (request.cache === 'no-store' ||
       (!PUBLIC_ICONS.has(url.pathname) && !publicStaticAsset(url.pathname))) return
 
@@ -180,21 +245,20 @@ self.addEventListener('fetch', (event) => {
   const served = (async () => {
     let cache
     try {
-      const result = await withDeadline(CACHE_TIMEOUT_MS, async () => {
+      const result = await withCacheDeadline(async () => {
         const active = await activeOfflineCache()
         return { cache: active, cached: await active.match(request) }
       })
       cache = result.cache
       if (result.cached) return result.cached
-    } catch (_) { /* A storage failure must not block a live asset. */ }
+    } catch (_) { /* Do not block a live asset when storage fails. */ }
 
-    const response = await fetchWithDeadline(request, STATIC_TIMEOUT_MS)
+    const response = await fetchWithHeaderDeadline(request, STATIC_DEADLINE_MS)
     if (cache && cacheableStaticResponse(response)) {
-      // Do not hold the live response until its cloned body is written.
-      // CacheStorage writes cannot be physically cancelled; a slow write
-      // does not block delivery, and only public static files enter it.
-      cacheWrite = withDeadline(CACHE_TIMEOUT_MS, () => cache.put(request, response.clone()))
-        .catch(() => {})
+      try {
+        const copy = response.clone()
+        cacheWrite = withCacheDeadline(() => cache.put(request, copy)).catch(() => {})
+      } catch (_) { /* A cache clone failure must not block live delivery. */ }
     }
     return response
   })()
