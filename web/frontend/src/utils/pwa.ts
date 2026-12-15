@@ -19,7 +19,7 @@ export function urlBase64ToUint8Array(value: string) {
   return Uint8Array.from([...raw].map(char => char.charCodeAt(0)))
 }
 
-type SubscriptionBody = { endpoint: string; keys: { p256dh: string; auth: string }; notify_token?: string }
+type SubscriptionBody = { endpoint: string; keys: { p256dh: string; auth: string }; notify_token?: string; enrollment_id?: string }
 function bodyOf(subscription: PushSubscription, notifyToken?: string | null): SubscriptionBody {
   const json = subscription.toJSON()
   if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) throw new Error('Браузер не вернул полную push-подписку')
@@ -54,7 +54,7 @@ function bounded<T>(promise: Promise<T>, ms = 8000): Promise<T> {
 async function request<T>(path: string, body?: SubscriptionBody, token?: string | null): Promise<T> {
   // A read-only subscription-status POST does not change server state.
   // Race the complete network operation, not just cooperative fetch abortion.
-  return withRequestDeadline<T>(8000, path === 'subscribe' || path === 'revoke', undefined, async signal => {
+  return withRequestDeadline<T>(8000, path === 'subscribe' || path === 'prepare-subscription' || path === 'revoke', undefined, async signal => {
     const response = await fetch('/api/notifications/' + path, {
       method: body ? 'POST' : 'GET', cache: 'no-store', credentials: 'omit',
       headers: { ...(body ? {'Content-Type':'application/json'} : {}), ...(token ? {Authorization:'Bearer '+token} : {}) },
@@ -159,7 +159,13 @@ export async function enableServGoPush(notifyToken?: string | null) {
     sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
     try {
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
-      const acknowledgement = await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      const body = bodyOf(sub,notifyToken)
+      const prepared = await request<{enrollment_id:string}>('prepare-subscription',body,context.token)
+      if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
+      if (typeof prepared?.enrollment_id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(prepared.enrollment_id)) {
+        throw new Error('Подготовка подписки не подтверждена')
+      }
+      const acknowledgement = await request<{ok:boolean}>('subscribe',{...body,enrollment_id:prepared.enrollment_id},context.token)
       if (acknowledgement?.ok !== true) throw new Error('Подключение уведомлений не подтверждено')
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
       return sub
