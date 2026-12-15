@@ -100,7 +100,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             if self.path.startswith("/api/my/bookings"):
-                self.wfile.write(json.dumps(BOOKINGS, ensure_ascii=False).encode())
+                self.wfile.write(json.dumps(getattr(self.server, 'bookings_fixture', BOOKINGS), ensure_ascii=False).encode())
             elif self.path.startswith("/api/businesses/1/slots"):
                 self.wfile.write(b'[{"time":"10:00"},{"time":"11:00"}]')
             elif self.path == "/api/businesses/1":
@@ -986,6 +986,53 @@ def check_js_recovery(browser, url):
         ctx.close()
 
 
+def check_dashboard_recovery(browser, url):
+    """A failed stats read is not zero revenue; retry in the same admin shell."""
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              service_workers="block")
+    try:
+        ctx.add_init_script("""
+          localStorage.setItem('token','owner-fixture-token');
+          localStorage.setItem('userRole','owner');
+          localStorage.setItem('servgoUserId','1');
+        """)
+        page = ctx.new_page()
+        errors = []
+        calls = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+        def dashboard(route):
+            calls.append(route.request.method)
+            if len(calls) == 1:
+                route.fulfill(status=503, json={"detail": "Temporary fixture failure"})
+            else:
+                route.fulfill(json={"today_bookings": 0, "total_revenue": 0,
+                                    "confirmed_count": 0, "pending_count": 0})
+
+        page.route("**/api/admin/dashboard", dashboard)
+        page.goto(url + "/admin", wait_until="domcontentloaded")
+        page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
+        failed = page.get_by_role("alert").filter(has_text="Не удалось загрузить статистику.")
+        failed.wait_for(timeout=15000)
+        assert page.locator(".dash-stats .dash-stat").count() == 0
+        assert page.locator(".ds-bottomnav").is_visible()
+        assert calls == ["GET"], "A failed read must not start an unbounded retry loop"
+        page.evaluate("window.__dashboardRecovery = 'same-document'")
+        failed.get_by_role("button", name="Повторить", exact=True).click()
+        stats = page.locator(".dash-stats .dash-stat")
+        stats.first.wait_for(timeout=15000)
+        assert stats.count() == 4
+        assert "0" in stats.filter(has_text="Записей сегодня").inner_text()
+        assert "0 ₽" in stats.filter(has_text="Стоимость записей").inner_text()
+        assert failed.count() == 0
+        assert page.evaluate("window.__dashboardRecovery") == "same-document"
+        assert calls == ["GET", "GET"]
+        assert not errors, errors
+        print("PWA_BROWSER_DASHBOARD_RETRY_OK", flush=True)
+    finally:
+        ctx.close()
+
+
 def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -1072,7 +1119,21 @@ def main(voice_only=False):
                 "route":"/my","offline":True,"booking_visible":True,
                 "service_worker":"v4","mutations_disabled":True,
             }, ensure_ascii=False), flush=True)
-            context.set_offline(False)
+            # Reconnect in the already-mounted application, with a changed
+            # server result. A cached booking alone must not count as recovery.
+            page.evaluate("window.__reconnectSentinel = 'same-document'")
+            recovered_service = "Обновлённая запись после восстановления связи"
+            server.bookings_fixture = [{**BOOKINGS[0], "service_name": recovered_service}]
+            try:
+                context.set_offline(False)
+                page.get_by_text(recovered_service, exact=False).first.wait_for(timeout=15000)
+                assert page.get_by_text(SERVICE, exact=False).count() == 0
+                assert page.evaluate("window.__reconnectSentinel") == "same-document"
+                assert not errors, errors
+            finally:
+                context.set_offline(False)
+                server.bookings_fixture = BOOKINGS
+            print("PWA_BROWSER_LIVE_RECONNECT_OK", flush=True)
 
             # Use two real pages sharing browser storage and service worker.
             # Revocation must hide data on both, survive a cold offline reload,
@@ -1227,6 +1288,7 @@ def main(voice_only=False):
             check_lazy_navigation(browser, url)
             check_js_recovery(browser, url)
             check_denied_auth_cleanup(browser, url)
+            check_dashboard_recovery(browser, url)
             check_admin_voice(p, url)
             browser.close()
     finally:
