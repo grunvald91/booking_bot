@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<title>Заявка на подключение ServGo</title>
+<style>
+:root{color-scheme:light;--surface:#fff;--text:#191b22;--muted:#565d6b;--line:#d7d9e2;--blue:#1764d5;--blue-press:#1255bb;--focus:#3d7ad8}
+*{box-sizing:border-box}body{margin:0;background:#f2f2f7;color:var(--text);font:16px/1.45 Onest,system-ui,sans-serif}
+main{width:min(calc(100% - 24px),470px);margin:clamp(16px,5vh,42px) auto;padding:clamp(16px,5vw,25px);background:var(--surface);border:1px solid #e5e5ec;border-radius:18px}
+h1{font-size:clamp(23px,6.8vw,33px);line-height:1.04;letter-spacing:-.05em;margin:4px 0 8px}p{margin:0}
+.intro{color:var(--muted);font-size:14px;margin-bottom:16px}
+form{display:grid;gap:12px}.field span{display:block;font-weight:650;font-size:14px;margin-bottom:4px}
+.field input{width:100%;min-height:44px;padding:8px 11px;background:var(--surface);border:1px solid var(--line);border-radius:11px;color:var(--text);font:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+.consent{display:flex;align-items:flex-start;gap:8px;color:#424854;font-size:13px;font-weight:450}
+.consent input{width:18px;height:18px;margin:1px 0 0;flex:none;accent-color:var(--blue)}
+altcha-widget{display:block;--altcha-border-color:#d7d9e2;--altcha-border-radius:11px;--altcha-color-base:#f2f2f7;--altcha-color-text:#191b22;--altcha-max-width:100%;min-height:46px;color:#191b22}
+button{border:0;border-radius:13px;background:var(--blue);color:#fff;font:650 15px/1.15 Onest,system-ui,sans-serif;min-height:45px;padding:10px 14px;cursor:pointer}
+button:hover{background:var(--blue-press)}button:disabled{opacity:.68;cursor:progress}button[hidden]{display:none}
+#feedback:empty{display:none}#feedback{font-size:14px;color:#a52a3a}
+#feedback[data-kind=success]{color:#1454a0;background:#e4edfc;padding:10px 12px;border-radius:11px}
+a{color:var(--blue-press);text-underline-offset:2px}
+html.embedded body{background:#fff}html.embedded main{width:100%;margin:0;padding:16px 19px 10px;border:0;border-radius:0}
+html.embedded h1{font-size:clamp(22px,6.4vw,27px);padding-right:34px}
+@media(max-height:500px){html.embedded main{padding-block:5px 8px}.intro{margin-bottom:10px}form{gap:9px}}
+</style>
+<script type="module" src="/static/js/altcha-intake-1.5.1.js"></script>
+</head><body>
+<main><h1>Оставить заявку</h1>
+<p class="intro">Оставьте контакт. Обсудим, чем ServGo может помочь вашему бизнесу.</p>
+<noscript><p>Чтобы отправить заявку, включите JavaScript или <a href="mailto:grunvaldlab@gmail.com">напишите ServGo</a>.</p></noscript>
+<form id="request" novalidate>
+ <label class="field"><span>Имя</span><input name="name" autocomplete="given-name" required maxlength="120" placeholder="Как к вам обращаться"></label>
+ <label class="field"><span>Телефон или email</span><input name="contact" autocomplete="off" required maxlength="160" placeholder="+375… или mail@example.com" autocapitalize="none" spellcheck="false"></label>
+ <label class="consent"><input type="checkbox" name="consent" required><span>Согласен, чтобы ServGo использовал этот контакт для ответа на заявку.</span></label>
+ <altcha-widget challengeurl="/api/landing/connect-request?intake=challenge&amp;scope=lead" workers="1" expire="600000" hidelogo hidefooter strings='{"label":"Я не робот","verified":"Проверка пройдена","verifying":"Проверяем…","error":"Не удалось выполнить проверку","expired":"Проверка истекла","waitAlert":"Подождите завершения проверки"}'></altcha-widget>
+ <button type="submit" id="send" disabled>Отправить заявку</button>
+ <p id="feedback" aria-live="polite"></p>
+</form>
+</main>
+<script>
+(() => {
+ 'use strict';
+ if (self !== top) document.documentElement.classList.add('embedded');
+ const form=document.querySelector('#request'), button=document.querySelector('#send'), status=document.querySelector('#feedback'), guard=form.querySelector('altcha-widget');
+ const name=form.elements.name, contact=form.elements.contact, consent=form.elements.consent;
+ let proof='', busy=false;
+ function feedback(text,kind='error') {status.textContent=text;status.dataset.kind=kind;}
+ guard.addEventListener('statechange',e=>{proof=e.detail?.state==='verified' ? String(e.detail.payload||'') : '';});
+ button.disabled=false;
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if (busy) return;
+  const fullName=name.value.trim(), value=contact.value.trim();
+  const digits=value.replace(/\D/g,'');
+  const isPhone=/^[+\d().\s-]{7,40}$/.test(value)&&digits.length>=8&&digits.length<=15&&new Set(digits).size>=3;
+  const isEmail=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)&&value.length<=160;
+  if (!fullName) {feedback('Укажите имя.');name.focus();return;}
+  if (!isPhone&&!isEmail) {feedback('Проверьте телефон или email.');contact.focus();return;}
+  if (!consent.checked) {feedback('Подтвердите согласие на обработку контакта.');consent.focus();return;}
+  if (!proof) {feedback('Поставьте галочку «Я не робот» и дождитесь подтверждения.');return;}
+  busy=true;button.disabled=true;feedback('Отправляем заявку…','sending');
+  try {
+   const r=await fetch('/api/landing/connect-request',{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({name:fullName,phone:isPhone?value:'',email:isEmail?value:'',consent:true,altcha:proof,requested_module:'platform'})});
+   const result=await r.json().catch(()=>({}));
+   if (r.ok && result.success===true) {
+    form.reset();name.disabled=contact.disabled=consent.disabled=true;
+    button.hidden=guard.hidden=true;
+    feedback('Заявка принята. Мы свяжемся с вами по указанному контакту.','success');
+   } else if(result.lead_id||result.tracking_saved){button.hidden=true;feedback('Заявка сохранена, но уведомление не подтвердилось. Не отправляйте её повторно.');}
+   else {feedback(result.error||'Не удалось подтвердить отправку. Попробуйте позже или напишите ServGo.');}
+  } catch {feedback('Не удалось подтвердить отправку. Проверьте интернет или напишите ServGo.');}
+  finally {proof='';guard.reset?.();busy=false;button.disabled=false;}
+ });
+})();
+</script>
+</body></html>
