@@ -3805,6 +3805,20 @@ def create_webapp() -> web.Application:
         )
 
     app.router.add_get('/static/promo/voice-booking.webp', voice_booking_poster)
+
+    async def promo_story_media(request: web.Request) -> web.StreamResponse:
+        """Serve browser media with stable MIME types on every distro."""
+        asset = request.match_info["asset"]
+        suffix = asset.rsplit(".", 1)[-1]
+        mime_type = {"webp": "image/webp", "woff2": "font/woff2",
+                     "mp4": "video/mp4", "vtt": "text/vtt"}[suffix]
+        path = os.path.join(static_path, "promo-story-v1", "assets", asset)
+        return web.FileResponse(path, headers={"Content-Type": mime_type})
+
+    app.router.add_get(
+        r"/static/promo-story-v1/assets/{asset:[a-z0-9_-]+\.(?:webp|woff2|mp4|vtt)}",
+        promo_story_media,
+    )
     app.router.add_static('/static', static_path)
 
     # Публичный SEO-блог: доступен без аккаунта и JavaScript.
