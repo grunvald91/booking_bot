@@ -15,14 +15,12 @@ function response(body, type = 'text/plain', headers = {}) {
   return value
 }
 
-function createHarness(network = async () => response('live'), { failBundle = false, windows = [], fakeTimers = false } = {}) {
+function createHarness(network = async () => response('live'), { failBundle = false, windows = [], clock = { setTimeout, clearTimeout }, installAssetHook, manifestHook } = {}) {
   const listeners = new Map()
   const entries = new Map()
   const networkRequests = []
   const opened = []
   const notifications = []
-  const timers = new Map()
-  let timerId = 0
   let skippedWaiting = false
   let failNextBundle = failBundle
   const key = (request) => new URL(typeof request === 'string' ? request : request.url, ORIGIN).href
@@ -32,6 +30,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     return {
       items,
       async addAll(paths) {
+        if (installAssetHook) await installAssetHook(paths)
         if (failNextBundle && paths.some(path => String(path).endsWith('.js'))) {
           // Emulate Cache.addAll partially writing before the network fails.
           items.set(key(paths[0]), response('partial download'))
@@ -75,6 +74,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
   const fetch = async (request, options) => {
     networkRequests.push(request)
     if (request === '/offline-assets.json') {
+      if (manifestHook) return manifestHook(options)
       return new Response(JSON.stringify(['/assets/app-123.js', '/assets/app-123.css']), {
         headers: { 'Content-Type': 'application/json' },
       })
@@ -83,9 +83,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
   }
 
   runInNewContext(script, { self, caches, fetch, URL, Response, AbortController,
-    setTimeout: fakeTimers ? (fn, ms) => { const id = ++timerId; timers.set(id, {fn, ms}); return id } : setTimeout,
-    clearTimeout: fakeTimers ? id => timers.delete(id) : clearTimeout,
-  })
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout })
 
   function dispatch(name, data = {}) {
     const waits = []
@@ -112,13 +110,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     return pointer ? pointer.text() : 'servgo-pwa-v4'
   }
   return {
-    dispatch, request, caches, entries, networkRequests, self, opened, notifications, timers,
-    expire(ms) {
-      const match = [...timers.entries()].find(([, timer]) => timer.ms === ms)
-      assert.ok(match, 'no active deadline for ' + ms)
-      timers.delete(match[0])
-      match[1].fn()
-    },
+    dispatch, request, caches, entries, networkRequests, self, opened, notifications,
     hasActivatedNewWorker: () => skippedWaiting,
     setFailBundle: value => { failNextBundle = value },
     activeCacheName,
@@ -352,74 +344,186 @@ test('Studio notification uses only the canonical authenticated workspace', asyn
 })
 
 
-const tick = () => new Promise(resolve => setImmediate(resolve))
+function manualClock() {
+  let id = 0
+  const timers = new Map()
+  return {
+    setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id },
+    clearTimeout(id) { timers.delete(id) },
+    delays() { return [...timers.values()].map(item => item.ms) },
+    expire() { for (const [id, item] of [...timers]) { timers.delete(id); item.fn() } },
+  }
+}
 
-test('stalled navigation aborts at its deadline and the next navigation uses the live network', async () => {
-  let signal, attempts = 0
-  const h = createHarness(async (_req, opts) => {
-    signal = opts.signal
-    return ++attempts === 1 ? new Promise(() => {}) : response('live again', 'text/html')
-  }, {fakeTimers:true})
+test('stalled navigation preserves original request, falls back and recovers on next request', async () => {
+  const clock = manualClock()
+  let online = false
+  let lateResponse
+  let discarded = 0
+  const h = createHarness(async (_request, options) => {
+    assert.equal(options, undefined, 'do not alter navigation Request metadata')
+    if (online) return response('new live page', 'text/html')
+    return new Promise(resolve => { lateResponse = resolve })
+  }, { clock })
   await h.dispatch('install').done
   await h.dispatch('activate').done
-  const waiting = h.request('/admin/schedule')
-  await tick()
-  h.expire(8000)
-  assert.equal(await (await waiting).text(), 'public asset')
-  assert.equal(signal.aborted, true)
-  assert.equal(await (await h.request('/admin/schedule')).text(), 'live again')
-  assert.equal(h.timers.size, 0)
+  const before = h.networkRequests.length
+  for (const [path, expected] of [['/admin/schedule', /public asset/], ['/studio/team', /Нет соединения с ServGo/]]) {
+    const pending = h.request(path)
+    assert.deepEqual(clock.delays(), [15000])
+    clock.expire()
+    assert.match(await (await pending).text(), expected)
+    lateResponse({ body: { cancel: async () => { discarded++ } } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(clock.delays(), [])
+  }
+  assert.equal(discarded, 2)
+  assert.equal(h.networkRequests.length, before + 2, 'no automatic retries')
+  online = true
+  assert.equal(await (await h.request('/studio/team')).text(), 'new live page')
+  assert.deepEqual(clock.delays(), [], 'successful request clears deadline')
+  assert.equal(await (await h.activeCache()).match('/studio/team'), undefined)
 })
 
-test('stalled private workspace receives only neutral offline page, never the SPA or private HTML', async () => {
-  const h = createHarness(() => new Promise(() => {}), {fakeTimers:true})
-  await h.dispatch('install').done
-  await h.dispatch('activate').done
-  const waiting = h.request('/workspace/mail/inbox')
-  await tick()
-  h.expire(8000)
-  assert.match(await (await waiting).text(), /Нет соединения с ServGo/)
-  assert.equal(await (await h.activeCache()).match('/workspace/mail/inbox'), undefined)
-})
-
-test('HTTP access denial is returned as-is and not replaced by offline content', async () => {
-  for (const status of [401,403]) {
-    const h = createHarness(async () => new Response('denied', {status}))
-    await h.dispatch('install').done
-    await h.dispatch('activate').done
-    const served = await h.request('/admin/schedule')
+test('navigation preserves actual HTTP errors and never substitutes an offline page for 401/503', async () => {
+  const clock = manualClock()
+  for (const status of [401, 403, 503]) {
+    const h = createHarness(async () => new Response('server response', { status }), { clock })
+    const served = await h.request('/admin')
     assert.equal(served.status, status)
-    assert.equal(await served.text(), 'denied')
+    assert.equal(await served.text(), 'server response')
+    assert.deepEqual(clock.delays(), [])
   }
 })
 
-test('cache failure never blocks a live public asset or an offline fallback', async () => {
-  const h = createHarness(async () => response('live asset','application/javascript'))
-  h.caches.open = async () => { throw Error('Cache unavailable') }
-  assert.equal(await (await h.request('/assets/new.js',{mode:'cors'})).text(),'live asset')
-  const offline = createHarness(async () => { throw Error('offline') })
-  offline.caches.open = async () => { throw Error('Cache unavailable') }
-  assert.equal((await offline.request('/my')).status,503)
+test('navigation with unavailable offline cache still returns a neutral 503', async () => {
+  const h = createHarness(async () => { throw Error('offline') })
+  h.caches.open = async () => { throw Error('cache storage unavailable') }
+  const served = await h.request('/studio/team')
+  assert.equal(served.status, 503)
+  assert.equal(served.headers.get('cache-control'), 'no-store')
+  assert.match(await served.text(), /нет соединения/)
 })
 
-test('uncached asset timeout does not wait forever even if transport ignores abort', async () => {
+test('uncached public asset aborts on deadline, cached assets remain available without network', async () => {
+  const clock = manualClock()
+  let started
+  const ready = new Promise(resolve => { started = resolve })
   let signal
-  const h = createHarness((_req,opts) => { signal=opts.signal; return new Promise(() => {}) }, {fakeTimers:true})
-  const waiting = h.request('/assets/new.js',{mode:'cors'})
-  const rejected = assert.rejects(waiting,/deadline exceeded/)
-  await tick()
-  h.expire(15000)
-  await rejected
-  assert.equal(signal.aborted,true)
-  assert.equal(h.timers.size,0)
+  const h = createHarness(async (_request, options) => {
+    signal = options.signal
+    started()
+    return new Promise(() => {})
+  }, { clock })
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const before = h.networkRequests.length
+  assert.equal(await (await h.request('/assets/app-123.js', { mode: 'cors' })).text(), 'public asset')
+  assert.equal(h.networkRequests.length, before)
+  const pending = h.request('/assets/missing.js', { mode: 'cors' })
+  await ready
+  assert.deepEqual(clock.delays(), [15000])
+  clock.expire()
+  await assert.rejects(pending, /deadline exceeded/)
+  assert.equal(signal.aborted, true)
+  assert.equal(await (await h.activeCache()).match('/assets/missing.js'), undefined)
+  assert.deepEqual(clock.delays(), [])
+})
+
+
+test('stalled install bundle never publishes a late update and keeps active cache', async () => {
+  const clock = manualClock()
+  let stall = false, finish
+  const h = createHarness(undefined, { clock, installAssetHook: async paths => {
+    if (stall && paths.includes('/assets/app-123.js')) {
+      await new Promise(resolve => { finish = resolve })
+    }
+  } })
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const previous = await h.activeCacheName()
+  stall = true
+  const failed = h.dispatch('install').done
+  while (!finish) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clock.delays(), [60000])
+  clock.expire()
+  await assert.rejects(failed, /offline asset download deadline exceeded/)
+  assert.equal(await h.activeCacheName(), previous)
+  const meta = await h.caches.open('servgo-pwa-cache-meta')
+  assert.equal(await meta.match('/__servgo-next-cache__'), undefined)
+  finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(await meta.match('/__servgo-next-cache__'), undefined)
+  assert.equal((await h.caches.keys()).filter(name => name.startsWith('servgo-pwa-v4-install-')).length, 1)
+  assert.ok(await (await h.activeCache()).match('/index.html'))
+  assert.deepEqual(clock.delays(), [])
+})
+
+test('stalled manifest body aborts the install and cannot activate after a late response', async () => {
+  const clock = manualClock()
+  let signal, finish
+  const h = createHarness(undefined, { clock, manifestHook: async options => {
+    signal = options.signal
+    return { ok: true, json: () => new Promise(resolve => { finish = resolve }) }
+  } })
+  const failed = h.dispatch('install').done
+  while (!finish) await new Promise(resolve => setImmediate(resolve))
+  clock.expire()
+  await assert.rejects(failed, /offline asset download deadline exceeded/)
+  assert.equal(signal.aborted, true)
+  finish(['/assets/app-123.js', '/assets/app-123.css'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.hasActivatedNewWorker(), false)
+  assert.equal((await h.caches.keys()).some(name => name.startsWith('servgo-pwa-v4-install-')), false)
+  assert.deepEqual(clock.delays(), [])
+})
+
+
+test('cache failure never blocks a live public asset', async () => {
+  const h = createHarness(async () => response('live asset', 'application/javascript'))
+  h.caches.open = async () => { throw Error('Cache unavailable') }
+  assert.equal(await (await h.request('/assets/new.js', { mode: 'cors' })).text(), 'live asset')
 })
 
 test('stalled cache read falls back to live public network', async () => {
-  const h = createHarness(async () => response('fresh','application/javascript'), {fakeTimers:true})
+  const clock = manualClock()
+  const h = createHarness(async () => response('fresh', 'application/javascript'), { clock })
   h.caches.open = () => new Promise(() => {})
-  const waiting = h.request('/assets/new.js',{mode:'cors'})
-  await tick()
-  h.expire(2000)
-  assert.equal(await (await waiting).text(),'fresh')
-  assert.equal(h.timers.size,0)
+  const waiting = h.request('/assets/new.js', { mode: 'cors' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clock.delays(), [2000])
+  clock.expire()
+  assert.equal(await (await waiting).text(), 'fresh')
+  assert.deepEqual(clock.delays(), [])
+})
+
+test('stalled offline cache returns neutral 503 rather than hanging navigation', async () => {
+  const clock = manualClock()
+  const h = createHarness(async () => { throw Error('offline') }, { clock })
+  h.caches.open = () => new Promise(() => {})
+  const waiting = h.request('/my')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clock.delays(), [2000])
+  clock.expire()
+  const page = await waiting
+  assert.equal(page.status, 503)
+  assert.equal(page.headers.get('cache-control'), 'no-store')
+})
+
+test('stalled runtime cache write does not delay a successful public asset response', async () => {
+  const clock = manualClock()
+  const h = createHarness(async () => response('live code', 'application/javascript'), { clock })
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const cache = await h.activeCache()
+  cache.put = () => new Promise(() => {})
+  const { event, done } = h.dispatch('fetch', { request: {
+    url: ORIGIN + '/assets/new.js', method: 'GET', mode: 'cors', cache: 'default',
+  } })
+  assert.equal(await (await event.response).text(), 'live code')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clock.delays(), [2000])
+  clock.expire()
+  await done
+  assert.deepEqual(clock.delays(), [])
 })
