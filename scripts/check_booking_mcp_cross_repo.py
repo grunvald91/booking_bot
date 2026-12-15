@@ -41,7 +41,7 @@ async def run(growth_root, growth_python, socket_path=None):
                 descriptor={"user_id":fixture.owner_id,"business_id":fixture.business_id,
                     "socket_path":socket_path,
                     "selection":{"contact_key":f"u:{client.id}","service_id":svc.id,
-                                 "resource_id":fixture.master_id,"day":fixture.day.isoformat(),"time":"11:00"}}
+                                 "resource_id":fixture.master_id,"day":fixture.day.isoformat(),"time":"11:15"}}
             with mock.patch.dict(os.environ,{"BOOKING_MCP_SIGNING_KEY":"fixture-read-"+"r"*40,
                     "BOOKING_MCP_APPROVAL_KEY":"fixture-approval-"+"a"*40,
                     "BOOKING_MCP_PREVIEW_KEY":Fernet.generate_key().decode()}):
