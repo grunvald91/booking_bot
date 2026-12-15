@@ -871,13 +871,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ phone, code }),
     }),
-  telegramAuth: (initData: string) =>
+  telegramAuth: (initData: string, signal?: AbortSignal) =>
     request<AuthResponse>('/auth/telegram', {
-      method: 'POST',
+      method: 'POST', signal,
       body: JSON.stringify({ init_data: initData }),
     }),
-  getMe: () => request<AuthResponse['user']>('/auth/me'),
-  sharedSession: () => request<AuthResponse>('/auth/session'),
+  getMe: (signal?: AbortSignal) => request<AuthResponse['user']>('/auth/me', { signal, cache: 'no-store' }),
+  sharedSession: (signal?: AbortSignal) => request<AuthResponse>('/auth/session', { signal, cache: 'no-store' }),
   telegramLogin: (data: TelegramLoginPayload) => request<AuthResponse>('/auth/telegram-login', {
     method: 'POST',
     body: JSON.stringify(data),
@@ -1100,11 +1100,12 @@ export const api = {
     }),
   getBusinessDetail: (bizId: number) =>
     request<BusinessAdminDetail>(`/admin/businesses/${bizId}/detail`),
-  studioBusinesses: () => request<{ id: number; name: string; role: string }[]>('/studio/businesses'),
-  studioAccountTicket: () =>
-    request<{ url: string; expires_in: number }>('/studio/account-ticket', { method: 'POST' }),
-  studioTicket: (businessId: number) =>
-    request<{ url: string; expires_in: number }>('/studio/ticket', { method: 'POST', body: JSON.stringify({ business_id: businessId }) }),
+  studioBusinesses: (signal?: AbortSignal) =>
+    request<{ id: number; name: string; role: string }[]>('/studio/businesses', { signal }),
+  studioAccountTicket: (signal?: AbortSignal) =>
+    request<{ url: string; expires_in: number }>('/studio/account-ticket', { method: 'POST', signal }),
+  studioTicket: (businessId: number, signal?: AbortSignal) =>
+    request<{ url: string; expires_in: number }>('/studio/ticket', { method: 'POST', signal, body: JSON.stringify({ business_id: businessId }) }),
 
   updateBusiness: (bizId: number, data: BusinessUpdateData) =>
     request<BusinessAdminDetail>(`/admin/businesses/${bizId}`, {

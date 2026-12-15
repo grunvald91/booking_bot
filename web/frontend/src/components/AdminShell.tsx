@@ -42,6 +42,7 @@ export function AdminShell({
   subtitle,
   headerExtra,
   pageClassName,
+  loadingOnly = false,
   children,
 }: {
   title: string
@@ -49,6 +50,8 @@ export function AdminShell({
   headerExtra?: ReactNode
   /** Доп. класс страницы: на десктопе позволяет собрать свою сетку вместо телефонной колонки. */
   pageClassName?: string
+  /** Lazy route placeholder: no permission lookup or data-side effects. */
+  loadingOnly?: boolean
   children: ReactNode
 }) {
   const [theme, toggleTheme] = useTheme()
@@ -61,16 +64,17 @@ export function AdminShell({
   useEffect(() => {
     let active = true
     setMailAllowed(false)
-    if (accessToken) {
+    if (accessToken && !loadingOnly) {
       fetch('/api/owner-mail/permission', {
         headers: { Authorization: 'Bearer ' + accessToken },
         cache: 'no-store',
       }).then(async (res) => {
-        if (active) setMailAllowed(res.ok && (await res.json()).allowed === true)
+        const allowed = res.ok && (await res.json()).allowed === true
+        if (active) setMailAllowed(allowed)
       }).catch(() => { if (active) setMailAllowed(false) })
     }
     return () => { active = false }
-  }, [accessToken])
+  }, [accessToken, loadingOnly])
 
   const handleLogout = async () => {
     sessionStorage.setItem('servgoExplicitLogout', '1')
@@ -99,7 +103,7 @@ export function AdminShell({
 
       <div className="ds-shell-content" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '0 16px 16px' }}>
         {/* Мобильная раскладка «информация сверху — управление снизу» (см. .ds-page) */}
-        {pathname === '/admin' && <PwaNotice />}
+        {!loadingOnly && pathname === '/admin' && <PwaNotice />}
         <div className={`ds-page${pageClassName ? ` ${pageClassName}` : ''}`}>{children}</div>
       </div>
 

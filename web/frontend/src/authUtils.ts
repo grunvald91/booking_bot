@@ -1,6 +1,7 @@
 import { clearOfflineSnapshots } from './utils/offlineStore'
 import { api, type AuthResponse } from './api/client'
 import { invalidateServGoPush } from './utils/pwa'
+import { withRequestDeadline } from './api/requestDeadline'
 
 export function errorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : 'Не удалось выполнить действие'
@@ -30,7 +31,8 @@ export async function clearLogin() {
   // the locally logged-out account.
   const completed = await Promise.allSettled([
     api.logout(),
-    fetch('/studio/session/logout', { method: 'POST', credentials: 'same-origin' }).then(response => {
+    withRequestDeadline(60_000, true, undefined, async signal => {
+      const response = await fetch('/studio/session/logout', { method: 'POST', credentials: 'same-origin', signal })
       if (!response.ok) throw new Error('Studio logout HTTP ' + response.status)
     }),
   ])

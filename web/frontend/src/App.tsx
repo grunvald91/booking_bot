@@ -1,8 +1,11 @@
-import { lazy, Suspense, useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { Routes, Route, Navigate, useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from './api/client'
 import { clearLogin, saveLogin } from './authUtils'
 import { Layout } from './components/Layout'
+import { AdminShell } from './components/AdminShell'
+import { ClientShell } from './components/ClientShell'
+import { RecoveryBoundary, RecoveryActions } from './components/RecoveryBoundary'
 import { OfflineNotice } from './components/OfflineNotice'
 import { cleanupExpiredOfflineSnapshots } from './utils/offlineStore'
 import { HomePage } from './pages/client/HomePage'
@@ -34,7 +37,8 @@ import { RentalBookingStatusPage } from './pages/client/RentalBookingStatusPage'
 import { LegalPage } from './pages/client/LegalPage'
 import { applySeo } from './utils/seo'
 import { postLoginPath, loginPathFor } from './utils/postLogin'
-import { routeAccess } from './utils/authRouteAccess'
+import { routeAccess, showStartupShell } from './utils/authRouteAccess'
+import { AirFrame } from './pages/client/AirFrame'
 import { invalidateServGoPush } from './utils/pwa'
 
 const BookingPage = lazy(() => import('./pages/client/BookingPage').then(module => ({ default: module.BookingPage })))
@@ -74,13 +78,54 @@ function UnifiedLogoutPage() {
   return <div role="status" style={{ padding: 24 }}>Завершаем выход из аккаунта…</div>
 }
 
+function explicitlyLoggedOut() {
+  return localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1'
+}
+
+/** A neutral frame with real navigation, but no account or company data. */
+function StartupShell() {
+  const { pathname } = useLocation()
+  const workspace = pathname.startsWith('/admin') || pathname.startsWith('/workspace')
+  const title = workspace ? 'Рабочее пространство' : pathname === '/my' ? 'Мои записи' : 'ServGo'
+  return <AirFrame label={title} tabs sessionPending>
+    <section className="bf-screen" aria-label={title}>
+      <div className="bf-inner bf-page bf-shell-page">
+        <h1 className="bf-h2">{title}</h1>
+        <div role="status" aria-live="polite" aria-busy="true">
+          <p className="bf-intro">Восстанавливаем вход…</p>
+          <div className="bf-list" aria-hidden="true">
+            {[1, 2, 3].map(i => <div key={i} className="bf-biz is-skeleton">
+              <span className="bf-thumb bf-skel" />
+              <span className="bf-biz-body"><span className="bf-skel" style={{ width: '62%', height: 13 }} />
+                <span className="bf-skel" style={{ width: '88%', height: 10, marginTop: 6 }} /></span>
+            </div>)}
+          </div>
+        </div>
+      </div>
+    </section>
+  </AirFrame>
+}
+
+/** Only used inside the already-authorized route, never during session restore. */
+function SectionLoading({ title, admin = false, tabs = true }: { title: string; admin?: boolean; tabs?: boolean }) {
+  const content = <div role="status" aria-busy="true" aria-live="polite">
+    <p className="ds-sub">Загружаем раздел…</p>
+    <div aria-hidden="true" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+      {[1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 84, borderRadius: 'var(--r-lg)' }} />)}
+    </div>
+  </div>
+  return admin
+    ? <AdminShell title={title} loadingOnly>{content}</AdminShell>
+    : <ClientShell title={title} tabs={tabs}>{content}</ClientShell>
+}
+
 function ProtectedRoute({ children, restorationPending, loginPath }: { children: React.ReactNode; restorationPending: boolean; loginPath?: string }) {
   const location = useLocation()
   const access = routeAccess(
     localStorage.getItem('token'), localStorage.getItem('userRole'), false, restorationPending,
     localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1',
   )
-  if (access === 'wait') return <div role="status" className="sg-route-loading">Восстанавливаем вход…</div>
+  if (access === 'wait') return <StartupShell />
   if (access === 'login') return <Navigate to={loginPath || loginPathFor(location.pathname, location.search)} replace />
   return <>{children}</>
 }
@@ -91,7 +136,7 @@ function AdminRoute({ children, restorationPending }: { children: React.ReactNod
     localStorage.getItem('token'), localStorage.getItem('userRole'), true, restorationPending,
     localStorage.getItem('servgoExplicitLogout') === '1' || sessionStorage.getItem('servgoExplicitLogout') === '1',
   )
-  if (access === 'wait') return <div role="status" style={{ padding: 24 }}>Восстанавливаем вход…</div>
+  if (access === 'wait') return <StartupShell />
   if (access === 'login') return <Navigate to={loginPathFor(location.pathname, location.search)} replace />
   return <>{children}</>
 }
@@ -108,10 +153,13 @@ function RouteSeo() {
 }
 
 function App() {
-  const [authReady, setAuthReady] = useState(false)
-  // Public routes may render after the existing 3s grace period, but protected
-  // routes must not redirect until the real cookie/Telegram check settles.
   const [authRestoring, setAuthRestoring] = useState(true)
+  const [authRevoking, setAuthRevoking] = useState(false)
+  const [sessionVersion, setSessionVersion] = useState(0)
+  const location = useLocation()
+  const navigate = useNavigate()
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
   // Enforce the approved seven-day retention when the PWA is next opened.
   useEffect(() => { void cleanupExpiredOfflineSnapshots().catch(console.warn) }, [])
 
@@ -126,88 +174,140 @@ function App() {
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [])
-  const navigate = useNavigate()
-
   useEffect(() => {
     let active = true
+    let committing = false
+    let revoking = false
+    const controller = new AbortController()
+    const originalToken = localStorage.getItem('token')
+    const current = () => active && !controller.signal.aborted &&
+      !explicitlyLoggedOut() && localStorage.getItem('token') === originalToken
+    const finish = () => {
+      active = false
+      controller.abort()
+      setAuthRestoring(false)
+    }
+    const onExternalLogin = () => { if (!committing && !revoking) finish() }
+    const onAccountChanged = () => {
+      if (committing || revoking) return
+      finish()
+      // Login callbacks own their navigation; do not remount them mid-submit.
+      if (!window.location.pathname.startsWith('/login')) setSessionVersion(n => n + 1)
+    }
+    // Preserve the established logout contract: the calling screen finishes
+    // remote cookie cleanup before navigating. Only cancel a pending restore.
+    const onLogout = () => { if (!revoking) finish() }
+    window.addEventListener('servgo-login-saved', onExternalLogin)
+    window.addEventListener('servgo-account-changed', onAccountChanged)
+    window.addEventListener('servgo-logout', onLogout)
+    const commit = (login: Awaited<ReturnType<typeof api.sharedSession>>) => {
+      if (!current()) return false
+      committing = true
+      try { saveLogin(login) } finally { committing = false }
+      return true
+    }
     async function restoreAuth() {
       try {
-        // Logout must run before any automatic Telegram/cookie restoration.
-        if (window.location.pathname === '/logout') return
-        if (sessionStorage.getItem('servgoExplicitLogout') === '1' ||
-            localStorage.getItem('servgoExplicitLogout') === '1') return
+        if (window.location.pathname === '/logout' || explicitlyLoggedOut()) return
         const initData = window.Telegram?.WebApp?.initData
         if (initData) {
           try {
-            const login = await api.telegramAuth(initData)
-            if (!active || localStorage.getItem('servgoExplicitLogout') === '1') return
-            saveLogin(login)
-            // Мастера, открывшего сайт из Telegram, один раз за сеанс ведём сразу в его расписание.
+            const login = await api.telegramAuth(initData, controller.signal)
+            if (!commit(login)) return
+            // Restore the existing master redirect only while still on home.
             if (window.location.pathname === '/' && !sessionStorage.getItem('servgoMasterRedirect')) {
               sessionStorage.setItem('servgoMasterRedirect', '1')
               const path = await postLoginPath(login.role)
-              if (path === '/master') navigate(path, { replace: true })
+              if (active && !explicitlyLoggedOut() && localStorage.getItem('token') === login.token &&
+                  window.location.pathname === '/' && path === '/master') navigateRef.current(path, { replace: true })
             }
             return
           } catch (error) {
+            if (!current()) return
             console.warn('Telegram auto-login failed:', error)
           }
         }
-        if (localStorage.getItem('token')) {
+        if (!current()) return
+        if (originalToken) {
           try {
-            const checkedToken = localStorage.getItem('token')
-            const me = await api.getMe()
-            if (active && checkedToken === localStorage.getItem('token') && checkedToken) {
-              const previousUser = localStorage.getItem('servgoUserId')
-              if (previousUser && previousUser !== String(me.id)) {
-                void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push revocation not confirmed') })
-              }
-              localStorage.setItem('servgoUserId', String(me.id))
+            const me = await api.getMe(controller.signal)
+            if (!current()) return
+            const previousUser = localStorage.getItem('servgoUserId')
+            if (previousUser && previousUser !== String(me.id)) {
+              void invalidateServGoPush().then(ok => { if (!ok) console.warn('Previous push revocation not confirmed') })
             }
+            localStorage.setItem('servgoUserId', String(me.id))
             return
           } catch (error) {
-            // Preserve the session during temporary network/server outages.
-            if (!(error instanceof ApiError) || error.status !== 401) return
-            await clearLogin().catch(error => console.warn('Offline cleanup after expired login:', error))
+            if (!current()) return
+            // Keep the existing token-scoped offline policy for temporary
+            // network failures; a confirmed denial must remove local access.
+            if (!(error instanceof ApiError) || ![401, 403].includes(error.status)) return
+            // The logout tombstone is written synchronously, but server cookie
+            // cleanup is asynchronous. Do not mount a new login screen while
+            // the old logout can still clear the new session.
+            revoking = true
+            setAuthRevoking(true)
+            try {
+              await clearLogin()
+            } catch (cleanupError) {
+              console.warn('Offline cleanup after expired login:', cleanupError)
+            } finally {
+              revoking = false
+              if (active) setAuthRevoking(false)
+            }
+            return
           }
         }
-        // Existing browser cookie from an authenticated Telegram session.
-        // Never use it after the user explicitly logged out.
         try {
-          const session = await api.sharedSession()
-          if (!active || localStorage.getItem('servgoExplicitLogout') === '1' ||
-              sessionStorage.getItem('servgoExplicitLogout') === '1') return
-          saveLogin(session)
-        } catch {
-          // Not every visitor has a shared Telegram session.
-        }
+          const session = await api.sharedSession(controller.signal)
+          commit(session)
+        } catch { /* Not every visitor has a shared Telegram session. */ }
       } finally {
-        if (active) { setAuthRestoring(false); setAuthReady(true) }
+        if (active) setAuthRestoring(false)
       }
     }
-    // Проверка входа не должна держать публичные страницы (главную со списком мест): если она
-    // зависла, через пару секунд показываем сайт как есть, а вход доделается в фоне.
-    // В Telegram-приложении не торопимся: там вход приходит из самого Telegram, и без него закрытые
-    // страницы (например, «Записи») отправили бы человека на страницу входа.
-    const inTelegram = Boolean(window.Telegram?.WebApp?.initData)
-    const patience = inTelegram ? 0 : window.setTimeout(() => { if (active) setAuthReady(true) }, 3000)
-    void restoreAuth()
-    return () => { active = false; window.clearTimeout(patience) }
-  }, [navigate])
+    // StrictMode's discarded first effect must not start a second Telegram
+    // authentication request. This does not delay the first paint.
+    queueMicrotask(() => { if (active) void restoreAuth() })
+    return () => {
+      active = false
+      controller.abort()
+      window.removeEventListener('servgo-login-saved', onExternalLogin)
+      window.removeEventListener('servgo-account-changed', onAccountChanged)
+      window.removeEventListener('servgo-logout', onLogout)
+    }
+  }, [])
 
-  if (!authReady) {
-    return <div role="status" className="sg-route-loading">Проверяем вход…</div>
-  }
+  const token = localStorage.getItem('token')
+  const pending = authRevoking || showStartupShell(location.pathname, token, Boolean(window.Telegram?.WebApp?.initData),
+    authRestoring, explicitlyLoggedOut())
+  // Only public catalog screens may mount before restoration, without a
+  // local token or Telegram identity. If login is restored, refetch under
+  // the new session rather than publishing an earlier anonymous response.
+  const catalogKey = token && !explicitlyLoggedOut() ? 'signed-in' : 'guest'
+  const adminPath = location.pathname.startsWith('/admin') || location.pathname.startsWith('/workspace')
+  const adminRecovery = adminPath && routeAccess(token, localStorage.getItem('userRole'), true,
+    authRestoring, explicitlyLoggedOut()) === 'allow'
 
   return (
-    <><OfflineNotice /><RouteSeo /><AdminPaymentAttention /><Suspense fallback={<div role="status" className="sg-route-loading">Загрузка…</div>}><Routes>
+    <><OfflineNotice /><RouteSeo />{!authRestoring && !authRevoking && !explicitlyLoggedOut() && <AdminPaymentAttention />}{pending ? <StartupShell /> :
+      <RecoveryBoundary resetKey={location.key + ':' + sessionVersion} fallback={
+        adminRecovery
+          ? <AdminShell title="Рабочее пространство" loadingOnly><RecoveryActions /></AdminShell>
+          : <AirFrame label="ServGo" tabs sessionPending={authRestoring}>
+              <section className="bf-screen"><div className="bf-inner bf-page"><RecoveryActions /></div></section>
+            </AirFrame>
+      }><Routes key={sessionVersion}>
       <Route element={<Layout />}>
         {/* Client routes */}
-        <Route path="/" element={<HomePage />} />
-        <Route path="/business/:id" element={<BusinessPage />} />
-        <Route path="/business/:id/blog" element={<BusinessBlogPage />} />
-        <Route path="/business/:id/blog/:slug" element={<BusinessBlogPage />} />
-        <Route path="/book/:businessId" element={<BookingPage />} />
+        <Route path="/" element={<HomePage key={catalogKey} />} />
+        <Route path="/business/:id" element={<BusinessPage key={catalogKey} />} />
+        <Route path="/business/:id/blog" element={<BusinessBlogPage key={catalogKey} />} />
+        <Route path="/business/:id/blog/:slug" element={<BusinessBlogPage key={catalogKey} />} />
+        <Route path="/book/:businessId" element={
+          <Suspense fallback={<SectionLoading title="Онлайн-запись" tabs={false} />}><BookingPage /></Suspense>
+        } />
         <Route path="/b/:token" element={<BookingStatusPage />} />
         <Route path="/rental/b/:token" element={<RentalBookingStatusPage />} />
         <Route
@@ -233,7 +333,9 @@ function App() {
         <Route path="/workspace/mail" element={<AdminRoute restorationPending={authRestoring}><OwnerMailPage /></AdminRoute>} />
         <Route path="/workspace/growth" element={<AdminRoute restorationPending={authRestoring}><GrowthWorkspacePage /></AdminRoute>} />
         <Route path="/account" element={<ProtectedRoute restorationPending={authRestoring}><AccountPage /></ProtectedRoute>} />
-        <Route path="/master" element={<ProtectedRoute restorationPending={authRestoring}><MasterPage /></ProtectedRoute>} />
+        <Route path="/master" element={<ProtectedRoute restorationPending={authRestoring}>
+          <Suspense fallback={<SectionLoading title="Моё расписание" />}><MasterPage /></Suspense>
+        </ProtectedRoute>} />
         <Route path="/admin/prepayments" element={<AdminRoute restorationPending={authRestoring}><PrepaymentsPage /></AdminRoute>} />
 
         {/* Legacy redirects */}
@@ -257,7 +359,7 @@ function App() {
           path="/admin/schedule"
           element={
             <AdminRoute restorationPending={authRestoring}>
-              <SchedulePage />
+              <Suspense key="schedule" fallback={<SectionLoading title="Расписание" admin />}><SchedulePage /></Suspense>
             </AdminRoute>
           }
         />
@@ -290,7 +392,7 @@ function App() {
           path="/admin/settings"
           element={
             <AdminRoute restorationPending={authRestoring}>
-              <SettingsPage />
+              <Suspense key="settings" fallback={<SectionLoading title="Настройки" admin />}><SettingsPage /></Suspense>
             </AdminRoute>
           }
         />
@@ -304,7 +406,7 @@ function App() {
         />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
-    </Routes></Suspense></>
+    </Routes></RecoveryBoundary>}</>
   )
 }
 

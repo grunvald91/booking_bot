@@ -81,6 +81,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"detail":"Temporary payment-check failure"}')
             return
+        if self.path.startswith("/api/auth/me"):
+            gate = getattr(self.server, "auth_me_gate", None)
+            if gate is not None:
+                gate.wait(12)
         if self.path.startswith("/api/auth/session"):
             cookie = self.headers.get("Cookie", "")
             if "sg_shared=slow" in cookie:
@@ -856,6 +860,132 @@ def check_admin_voice(p, url):
         browser.close()
 
 
+def check_lazy_navigation(browser, url):
+    """Hold lazy route JS rather than guessing network delay from a timer."""
+    for width in (390, 1280):
+        ctx = browser.new_context(viewport={"width": width, "height": 844},
+                                  service_workers="block")
+        try:
+            ctx.add_init_script("""
+              localStorage.setItem('token','owner-fixture-token');
+              localStorage.setItem('userRole','owner');
+              localStorage.setItem('servgoUserId','1');
+            """)
+            page = ctx.new_page()
+            held = []
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route("**/assets/SchedulePage-*.js", lambda route: held.append(route))
+            page.goto(url + "/admin", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
+            page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+            page.get_by_text("Загружаем раздел…", exact=True).wait_for(timeout=10000)
+            page.get_by_role("heading", name="Расписание", exact=True).wait_for()
+            assert held, "The schedule chunk must actually be delayed"
+            assert page.locator(".ds-bottomnav").is_visible()
+            assert page.locator(".ds-screen:visible").count() == 1
+            assert page.locator(".bf-root:visible").count() == 0, "Admin route flashed a client frame"
+            # The placeholder navigation remains interactive. Leaving while
+            # loading must not mount the abandoned schedule afterward.
+            page.locator('.ds-bottomnav a[href="/admin"]').click()
+            page.get_by_role("heading", name="Панель управления", exact=True).wait_for()
+            for route in held:
+                route.continue_()
+            page.wait_for_function("location.pathname === '/admin'")
+            assert page.locator(".sched-screen:visible").count() == 0
+            page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+            page.locator(".sched-screen").wait_for(timeout=15000)
+            assert page.locator(".ds-bottomnav").is_visible()
+            assert page.locator(".ds-screen:visible").count() == 1
+            assert not errors, errors
+            print(f"PWA_BROWSER_LAZY_NAVIGATION_OK width={width}", flush=True)
+        finally:
+            ctx.close()
+
+
+def check_denied_auth_cleanup(browser, url):
+    """A rejected saved session must finish old cookie cleanup before new login."""
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              service_workers="block")
+    try:
+        ctx.add_init_script("""
+          if (!localStorage.getItem('servgoExplicitLogout')) {
+            localStorage.setItem('token','expired-owner-fixture-token');
+            localStorage.setItem('userRole','owner');
+            localStorage.setItem('servgoUserId','1');
+          }
+        """)
+        page = ctx.new_page()
+        held = []
+        page.route("**/api/auth/me", lambda route: route.fulfill(
+            status=401, content_type="application/json", body='{"detail":"Expired"}'))
+        page.route("**/api/auth/logout", lambda route: held.append(route))
+        page.route("**/studio/session/logout", lambda route: route.fulfill(status=200, body="ok"))
+        page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
+        page.wait_for_function("localStorage.getItem('servgoExplicitLogout') === '1'")
+        page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+        page.wait_for_timeout(300)
+        assert held, "Old cookie logout must actually be pending"
+        assert page.url.endswith("/admin/schedule"), "New login opened before old logout finished"
+        assert page.locator(".ds-screen").count() == 0
+        assert page.evaluate("localStorage.getItem('token')") is None
+        for route in held:
+            route.continue_()
+        page.wait_for_url(lambda target: "/login" in target, timeout=15000)
+        assert page.evaluate("localStorage.getItem('servgoExplicitLogout')") == "1"
+        print("PWA_BROWSER_DENIED_AUTH_CLEANUP_OK", flush=True)
+    finally:
+        ctx.close()
+
+
+def check_js_recovery(browser, url):
+    """Fail the real entry and lazy bundles; inspect the visible recovery UI."""
+    import re
+    entry = re.search(r'<script[^>]+type="module"[^>]+src="([^"]+)"',
+                      (DIST / "index.html").read_text(encoding="utf-8"))
+    assert entry, "Built module entry was not found"
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              service_workers="block")
+    try:
+        ctx.add_init_script("""
+          localStorage.setItem('token','owner-fixture-token');
+          localStorage.setItem('userRole','owner');
+          localStorage.setItem('servgoUserId','1');
+        """)
+        page = ctx.new_page()
+        failures = []
+        entry_url = url + entry.group(1)
+        def abort_entry(route):
+            failures.append(route.request.url)
+            route.abort()
+        page.route(entry_url, abort_entry)
+        page.goto(url + "/admin", wait_until="commit")
+        page.locator("#sg-boot-recovery-panel").wait_for(timeout=15000)
+        assert len(failures) == 2, "Entry failure must trigger exactly one cold retry"
+        page.wait_for_timeout(300)
+        assert len(failures) == 2, "Unbounded automatic reload"
+        page.unroute(entry_url, abort_entry)
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#sg-boot-refresh").click()
+        page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=15000)
+        assert page.locator("#sg-boot-recovery-panel").is_hidden()
+        page.wait_for_function("sessionStorage.getItem('servgo:boot-retry:v1') === null")
+        # A lazy module failure after mount must preserve navigation and not
+        # reload the document, even though React cannot retry a cached import.
+        page.evaluate("window.__recoverySentinel = 'same-document'")
+        page.route("**/assets/SchedulePage-*.js", lambda route: route.abort())
+        page.locator('.ds-bottomnav a[href="/admin/schedule"]').click()
+        page.get_by_role("heading", name="Не удалось загрузить раздел", exact=True).wait_for(timeout=10000)
+        assert page.locator(".ds-bottomnav").is_visible()
+        assert page.evaluate("window.__recoverySentinel") == "same-document"
+        page.locator('.ds-bottomnav a[href="/admin"]').click()
+        page.get_by_role("heading", name="Панель управления", exact=True).wait_for(timeout=10000)
+        assert page.evaluate("window.__recoverySentinel") == "same-document"
+        print("PWA_BROWSER_JS_RECOVERY_OK", flush=True)
+    finally:
+        ctx.close()
+
+
 def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -883,7 +1013,22 @@ def main(voice_only=False):
               "url": response.url.split("?", 1)[0],
               "status": response.status,
             }) if "/api/" in response.url else None)
-            page.goto(url + "/my", wait_until="load")
+            # A saved token is not proof of the current identity. Hold the
+            # actual auth response while inspecting the first rendered frame.
+            server.auth_me_gate = threading.Event()
+            seen_requests = []
+            page.on("request", lambda request: seen_requests.append(request.url))
+            try:
+                page.goto(url + "/my", wait_until="domcontentloaded")
+                page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+                assert page.locator("body > .bf-root").count() == 1
+                assert page.locator(".bf-tabbar").is_visible()
+                assert page.get_by_role("link", name="Профиль", exact=True).count() == 0
+                assert page.get_by_text(SERVICE, exact=False).count() == 0
+                assert not any("/api/my/bookings" in request for request in seen_requests)
+            finally:
+                server.auth_me_gate.set()
+                server.auth_me_gate = None
             try:
                 page.get_by_text(SERVICE, exact=False).first.wait_for(timeout=12000)
             except Exception:
@@ -991,6 +1136,10 @@ def main(voice_only=False):
             }) if "/api/" in response.url else None)
             owner_page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
             owner_page.get_by_text("Восстанавливаем вход", exact=False).first.wait_for(timeout=7000)
+            assert owner_page.locator("body > .bf-root").count() == 1
+            assert owner_page.locator(".bf-tabbar").is_visible()
+            assert owner_page.locator(".ds-screen").count() == 0
+            assert owner_page.get_by_role("link", name="Профиль", exact=True).count() == 0
             owner_page.wait_for_timeout(3400)
             assert owner_page.url.endswith("/admin/schedule"), "Slow cookie login redirected prematurely"
             try:
@@ -1075,6 +1224,9 @@ def main(voice_only=False):
             booking_page.wait_for_url(url + "/business/1?seo_ref=source.signature", timeout=10000)
             print("PWA_BROWSER_BOOKING_REENTRY_AND_SEO_REF_OK", flush=True)
             client.close()
+            check_lazy_navigation(browser, url)
+            check_js_recovery(browser, url)
+            check_denied_auth_cleanup(browser, url)
             check_admin_voice(p, url)
             browser.close()
     finally:

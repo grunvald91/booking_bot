@@ -46,6 +46,7 @@ export function AirFrame({
   label,
   backTo,
   tabs = false,
+  sessionPending = false,
   topExtra,
   overlay,
   children,
@@ -53,15 +54,17 @@ export function AirFrame({
   label: string
   backTo?: string
   tabs?: boolean
+  /** Neutral startup frame: never infer a verified identity from storage. */
+  sessionPending?: boolean
   topExtra?: ReactNode
   overlay?: ReactNode
   children: ReactNode
 }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
-  const loggedIn = !!localStorage.getItem('token')
+  const loggedIn = !sessionPending && !!localStorage.getItem('token')
   const role = localStorage.getItem('userRole')
-  const isAdmin = role === 'admin' || role === 'owner'
+  const isAdmin = loggedIn && (role === 'admin' || role === 'owner')
   const profileHref = loggedIn ? '/account' : '/login'
 
   return createPortal(
@@ -86,7 +89,7 @@ export function AirFrame({
           {isAdmin && (
             <Link to="/admin" className="bf-top-link"><LayoutDashboard />Кабинет</Link>
           )}
-          <Link to={profileHref} className="bf-user" title={loggedIn ? 'Профиль' : 'Войти'} aria-label={loggedIn ? 'Профиль' : 'Войти'}><User /></Link>
+          {!sessionPending && <Link to={profileHref} className="bf-user" title={loggedIn ? 'Профиль' : 'Войти'} aria-label={loggedIn ? 'Профиль' : 'Войти'}><User /></Link>}
         </header>
         {children}
         {tabs && (
