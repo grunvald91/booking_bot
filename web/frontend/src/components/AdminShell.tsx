@@ -1,6 +1,6 @@
 import { clearLogin } from '../authUtils'
 import { OwnerMailEntry } from './OwnerMailEntry'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -10,6 +10,7 @@ import {
 import { CreateBusinessSheet } from './CreateBusinessSheet'
 import { PwaNotice } from './PwaSettingsButton'
 import { useTheme } from '../hooks/useTheme'
+import { useOwnerMailPermission } from '../hooks/useOwnerMailPermission'
 
 // Нижняя панель: пять пунктов, которые нужны каждый день. Всё остальное —
 // в «Ещё», чтобы любой раздел был доступен с телефона.
@@ -59,22 +60,7 @@ export function AdminShell({
   const { pathname } = useLocation()
   // Platform Mail belongs to the platform owner, not to tenant owners.
   // Check on the server; never infer authorization from localStorage.userRole.
-  const [mailAllowed, setMailAllowed] = useState(false)
-  const accessToken = localStorage.getItem('token')
-  useEffect(() => {
-    let active = true
-    setMailAllowed(false)
-    if (accessToken && !loadingOnly) {
-      fetch('/api/owner-mail/permission', {
-        headers: { Authorization: 'Bearer ' + accessToken },
-        cache: 'no-store',
-      }).then(async (res) => {
-        const allowed = res.ok && (await res.json()).allowed === true
-        if (active) setMailAllowed(allowed)
-      }).catch(() => { if (active) setMailAllowed(false) })
-    }
-    return () => { active = false }
-  }, [accessToken, loadingOnly])
+  const mailAllowed = useOwnerMailPermission(!loadingOnly)
 
   const handleLogout = async () => {
     sessionStorage.setItem('servgoExplicitLogout', '1')
