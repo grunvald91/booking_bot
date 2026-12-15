@@ -75,6 +75,30 @@ class VoiceReleaseTests(unittest.TestCase):
         self.assertIn(previous, versions)
         self.assertEqual(plan_route(previous, desired, versions), desired)
 
+    def test_booking_policy_dependencies_are_reviewed(self):
+        from scripts.deploy_admin_schedule_voice import BOOKING_POLICY_FILES
+        for path in BOOKING_POLICY_FILES:
+            desired = (ROOT / path).read_bytes()
+            reviewed = reviewed_route_versions(ROOT, desired, path)
+            previous = subprocess.check_output(
+                ["git", "show", "e0ec0eea4ce1e08ad70d48dc238de1be4865ecc3:" + path], cwd=ROOT)
+            self.assertIn(previous, reviewed)
+            self.assertEqual(plan_route(previous, desired, reviewed), desired)
+            with self.assertRaises(ValueError):
+                plan_route(previous + b"\nmanual drift", desired, reviewed)
+
+    def test_mcp_probe_requires_socket_and_authentication(self):
+        from unittest.mock import patch
+        from scripts.deploy_admin_schedule_voice import verify_mcp_socket
+        with patch("scripts.deploy_admin_schedule_voice.run", side_effect=["active", "401"]):
+            verify_mcp_socket(None)
+        with patch("scripts.deploy_admin_schedule_voice.run", side_effect=["active", "200"]):
+            with self.assertRaises(RuntimeError):
+                verify_mcp_socket(None)
+        with patch("scripts.deploy_admin_schedule_voice.run", return_value="inactive"):
+            with self.assertRaises(RuntimeError):
+                verify_mcp_socket(None)
+
     def test_only_existing_root_owned_voice_handoff_is_referenced(self):
         self.assertEqual(DROPIN_DATA, b"[Service]\nEnvironmentFile=/opt/ai_growth_os/deploy/voice_api_key.env\n")
         self.assertNotIn(b"VOICE_API_KEY=", DROPIN_DATA)

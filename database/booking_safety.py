@@ -125,40 +125,23 @@ async def resource_overlap_exists(
     if acquire_lock:
         await lock_resource_days(session, employee_id, [booking_date])
 
-    check_dates = [
-        booking_date - timedelta(days=1),
-        booking_date,
-        booking_date + timedelta(days=1),
-    ]
-    filters = [
-        Booking.employee_id == employee_id,
-        Booking.booking_date.in_(check_dates),
-        Booking.status.in_(ACTIVE_BOOKING_STATUSES),
-        Booking.occupies_resource.is_(True),
-    ]
-    if exclude_booking_ids:
-        filters.append(Booking.id.notin_(list(exclude_booking_ids)))
-
-    result = await session.execute(
-        select(Booking)
-        .where(and_(*filters))
-        .options(selectinload(Booking.service))
+    busy = await busy_resource_intervals(
+        session, employee_id=employee_id, dates=[booking_date],
+        exclude_booking_ids=exclude_booking_ids,
     )
-    existing_bookings = result.scalars().all()
-
     requested_start = datetime.combine(booking_date, booking_time)
-    requested_end = requested_start + timedelta(minutes=duration_minutes)
+    return not resource_interval_is_available(requested_start, duration_minutes, busy)
 
-    for existing in existing_bookings:
-        existing_duration = booking_resource_duration(existing)
-        if existing_duration <= 0:
-            continue
-        existing_start = datetime.combine(existing.booking_date, existing.booking_time)
-        existing_end = existing_start + timedelta(minutes=existing_duration)
-        if intervals_overlap(requested_start, requested_end, existing_start, existing_end):
-            return True
 
-    return False
+def resource_interval_is_available(
+    start: datetime, duration_minutes: int,
+    busy: Sequence[tuple[datetime, datetime]],
+) -> bool:
+    """One interval predicate for manual writes and administrative previews."""
+    if duration_minutes <= 0:
+        return True
+    finish = start + timedelta(minutes=duration_minutes)
+    return not any(intervals_overlap(start, finish, left, right) for left, right in busy)
 
 
 async def ensure_resource_available(

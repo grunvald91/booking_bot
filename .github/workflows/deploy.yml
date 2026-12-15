@@ -28,6 +28,9 @@ on:
       - 'web/frontend/**'
       - 'scripts/deploy_studio_seo_prerequisite.py'
       - 'scripts/deploy_admin_schedule_voice.py'
+      - 'web/api/routes/admin_voice.py'
+      - 'web/api/routes/studio_schedule.py'
+      - 'database/booking_safety.py'
   workflow_dispatch:
     inputs:
       files:
@@ -90,9 +93,9 @@ jobs:
           if [ -n "${MANUAL// /}" ]; then
             CHANGED=$(printf '%s\n' $MANUAL)
           elif [ -n "$BEFORE" ]; then
-            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'scripts/refresh_servgo_promo.sh' || true)
+            CHANGED=$(git diff --name-only --diff-filter=ACMR "$BEFORE" "$AFTER" -- 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'web/api/routes/admin_voice.py' 'web/api/routes/studio_schedule.py' 'database/booking_safety.py' 'scripts/refresh_servgo_promo.sh' || true)
           else
-            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'scripts/refresh_servgo_promo.sh')
+            CHANGED=$(git ls-files 'webapp/**' 'web/frontend/**' 'bot/**' 'scripts/deploy_studio_seo_prerequisite.py' 'scripts/deploy_admin_schedule_voice.py' 'web/api/routes/admin_voice.py' 'web/api/routes/studio_schedule.py' 'database/booking_safety.py' 'scripts/refresh_servgo_promo.sh')
           fi
 
           WEBAPP_FILES=$(printf '%s\n' "$CHANGED" | grep -E '^(webapp/|bot/)' || true)
@@ -118,7 +121,7 @@ jobs:
           if [ "$CANCELLATION_CHANGED" = "1" ] && [ "$OUTBOX_CHANGED" != "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$|scripts/deploy_admin_schedule_voice\.py$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$|scripts/deploy_admin_schedule_voice\.py$|web/api/routes/(admin_voice|studio_schedule)\.py$|database/booking_safety\.py$)'; then
             FRONTEND_CHANGED=1
           else
             FRONTEND_CHANGED=0
