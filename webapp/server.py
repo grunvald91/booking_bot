@@ -1003,10 +1003,33 @@ async def api_day_bookings(request: web.Request) -> web.Response:
         return web.json_response({'error': str(e)}, status=500)
 
 
+_PROMO_HOST = "promo.servgo.ru"
+_PROMO_HOME_LASTMOD = "2026-12-15"
+
+
+def _is_promo_host(request: web.Request) -> bool:
+    return request.host.partition(":")[0].lower() == _PROMO_HOST
+
+
+def _promo_indexnow_key() -> str:
+    """Load a separate public verification key; never use an auth credential."""
+    path = os.path.join(os.path.dirname(__file__), "promo_indexnow_key.txt")
+    try:
+        with open(path, encoding="ascii") as key_file:
+            key = key_file.read(129).strip()
+    except (OSError, UnicodeError):
+        return ""
+    return key if re.fullmatch(r"[a-f0-9]{32}", key) else ""
+
+
 async def index_handler(request: web.Request) -> web.Response:
     """Публичная главная страница сервиса — рендерится Jinja2 чтобы
     подтянуть динамический список ниш для блока «выберите сегмент» и
     JSON-LD ItemList."""
+    if _is_promo_host(request) and os.environ.get("SERVGO_PROMO_HOME", "story") != "legacy":
+        html = _niche_jinja_env.get_template("promo_story.html").render()
+        return web.Response(text=html, content_type="text/html")
+
     from webapp.niches import get_niche, get_offer, list_niches
 
     niches = []
@@ -1179,7 +1202,7 @@ async def sitemap_handler(request: web.Request) -> web.Response:
     base = 'https://promo.servgo.ru'
 
     urls = [
-        f'  <url><loc>{base}/</loc><lastmod>{today}</lastmod>'
+        f'  <url><loc>{base}/</loc><lastmod>{_PROMO_HOME_LASTMOD}</lastmod>'
         f'<changefreq>weekly</changefreq><priority>1.0</priority></url>'
     ]
     for slug in list_niches():
@@ -1243,6 +1266,16 @@ async def llms_txt_handler(request: web.Request) -> web.Response:
         "## Блог",
         "",
     ]
+    if _is_promo_host(request):
+        lines[4:4] = [
+            "## Платформа",
+            "",
+            "- [ServGo: CRM и ИИ-маркетинг для бизнеса услуг](https://promo.servgo.ru/): "
+            "онлайн-запись с сайта и из Telegram, расписание, клиентская база, голосовые черновики, маркетинг.",
+            "- [Для салонов красоты](https://promo.servgo.ru/beauty)",
+            "- [Для аренды залов](https://promo.servgo.ru/hall-rental)",
+            "",
+        ]
     for item in await all_articles(BLOG_ARTICLES):
         summary = (item.get("direct_answer") or item["description"]).replace("\n", " ")[:200]
         lines.append(f"- [{item['title']}]({BLOG_PUBLIC_ORIGIN}/blog/{item['slug']}): {summary}")
@@ -3772,6 +3805,20 @@ def create_webapp() -> web.Application:
         )
 
     app.router.add_get('/static/promo/voice-booking.webp', voice_booking_poster)
+
+    async def promo_story_media(request: web.Request) -> web.StreamResponse:
+        """Serve browser media with stable MIME types on every distro."""
+        asset = request.match_info["asset"]
+        suffix = asset.rsplit(".", 1)[-1]
+        mime_type = {"webp": "image/webp", "woff2": "font/woff2",
+                     "mp4": "video/mp4", "vtt": "text/vtt"}[suffix]
+        path = os.path.join(static_path, "promo-story-v1", "assets", asset)
+        return web.FileResponse(path, headers={"Content-Type": mime_type})
+
+    app.router.add_get(
+        r"/static/promo-story-v1/assets/{asset:[a-z0-9_-]+\.(?:webp|woff2|mp4|vtt)}",
+        promo_story_media,
+    )
     app.router.add_static('/static', static_path)
 
     # Публичный SEO-блог: доступен без аккаунта и JavaScript.
@@ -3793,6 +3840,14 @@ def create_webapp() -> web.Application:
     app.router.add_get('/sitemap.xml', sitemap_handler)
     app.router.add_get('/robots.txt', robots_handler)
     app.router.add_get('/llms.txt', llms_txt_handler)
+
+    if promo_key := _promo_indexnow_key():
+        async def promo_indexnow_verification(request: web.Request) -> web.Response:
+            if not _is_promo_host(request):
+                raise web.HTTPNotFound()
+            return web.Response(text=promo_key, content_type="text/plain", charset="utf-8")
+
+        app.router.add_get(f"/{promo_key}.txt", promo_indexnow_verification)
 
     # Публичная дорожная карта — до catch-all /{slug}.
     app.router.add_get('/roadmap', serve_roadmap)

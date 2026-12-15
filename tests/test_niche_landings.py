@@ -53,6 +53,47 @@ class NicheLandingsRenderTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('1 490', html)
             self.assertIn('2\u00a0990', html)
 
+    async def test_promo_host_story_has_crawlable_copy_and_assets(self):
+        headers = {"Host": "promo.servgo.ru"}
+        async with TestClient(TestServer(create_webapp())) as client:
+            response = await client.get("/", headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertNotIn("noindex", response.headers.get("X-Robots-Tag", ""))
+            html = await response.text()
+            for marker in (
+                'rel="canonical" href="https://promo.servgo.ru/"',
+                'name="robots" content="index, follow',
+                'application/ld+json', '"@type":"SoftwareApplication"',
+                'CRM, онлайн-запись и ИИ-маркетинг',
+                'У роста', 'id="lead-inline"', 'id="growth"',
+                'href="/hall-rental"', 'href="https://servgo.ru/blog"',
+                '/static/platform-request.html',
+            ):
+                self.assertIn(marker, html)
+            self.assertNotIn("chatgpt.site", html)
+            for path, mime in (
+                ("/static/promo-story-v1/chapters.js", "javascript"),
+                ("/static/promo-story-v1/soft-promo.css", "text/css"),
+                ("/static/promo-story-v1/assets/beat-m-0.webp", "image/webp"),
+                ("/static/promo-story-v1/assets/beat-m-01.mp4", "video/mp4"),
+                ("/static/promo-story-v1/assets/beat-d-21.mp4", "video/mp4"),
+                ("/static/platform-request.html?v=4&view=inline", "text/html"),
+            ):
+                asset = await client.get(path, headers=headers)
+                self.assertEqual(asset.status, 200, path)
+                self.assertIn(mime, asset.content_type, path)
+                self.assertTrue(await asset.read(), path)
+            key = (await client.get("/robots.txt", headers=headers))
+            self.assertIn("Sitemap: https://promo.servgo.ru/sitemap.xml", await key.text())
+            from webapp.server import _promo_indexnow_key
+            promo_key = _promo_indexnow_key()
+            self.assertRegex(promo_key, r"^[a-f0-9]{32}$")
+            key_response = await client.get(f"/{promo_key}.txt", headers=headers)
+            self.assertEqual(key_response.status, 200)
+            self.assertEqual(await key_response.text(), promo_key)
+            other_host = await client.get(f"/{promo_key}.txt", headers={"Host": "servgo.ru"})
+            self.assertEqual(other_host.status, 404)
+
     async def test_premium_home_preserves_functional_contracts(self):
         async with TestClient(TestServer(create_webapp())) as client:
             response = await client.get('/')

@@ -128,7 +128,7 @@ jobs:
           fi
 
           PROMO_CHANGED=0
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(webapp/niches/hall-rental\.yaml|webapp/templates/niche\.html|scripts/refresh_servgo_promo\.sh)$'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(webapp/niches/hall-rental\.yaml$|webapp/templates/(niche|promo_story)\.html$|webapp/promo_indexnow_key\.txt$|webapp/static/promo-story-v[0-9]+/|scripts/refresh_servgo_promo\.sh$)'; then
             PROMO_CHANGED=1
           fi
 
