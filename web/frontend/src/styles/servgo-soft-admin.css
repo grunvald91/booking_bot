@@ -1,0 +1,139 @@
+/* ServGo Soft: opt-in administrative shell, not the canonical Air export.
+ * Schedule has its own portal and will migrate separately after its active PRs.
+ * Shared client, Mail, login and legacy WebApp must retain Air. */
+.ds-soft-admin[data-theme='light'] {
+  --s-bg: #f2f2f7; --s-surface: #ffffff;
+  --s-surface-2: #e9e9ef; --s-surface-3: #e0e2e9;
+  --s-text: #191b22; --s-text-2: #424854;
+  --s-muted: #565d6b; --s-muted-2: #5b6270;
+  --s-line: #e5e5ec; --s-line-2: #d7d9e2;
+  --s-accent: #1764d5; --s-accent-press: #1255bb;
+  --s-accent-ink: #ffffff; --s-accent-soft: #e4edfc;
+  --sg-soft-primary: #1764d5;
+  --sh-2: 0 2px 8px rgba(20,25,40,.035);
+  --sh-pop: 0 12px 32px rgba(20,25,40,.14);
+}
+.ds-soft-admin[data-theme='dark'] {
+  --s-bg: #101620; --s-surface: #222b39;
+  --s-surface-2: #293342; --s-surface-3: #364253;
+  --s-text: #f7f7fa; --s-text-2: #d3dce9;
+  --s-muted: #aeb9ca; --s-muted-2: #9aa8bd;
+  --s-line: #303b4b; --s-line-2: #3c485b;
+  --s-accent: #91bfff; --s-accent-press: #a2c6ff;
+  --s-accent-ink: #101620; --s-accent-soft: #344a68;
+  --sg-soft-primary: #448bf5;
+  --sh-2: 0 2px 8px rgba(0,0,0,.08);
+  --sh-pop: 0 12px 32px rgba(0,0,0,.3);
+}
+.ds-soft-admin[data-theme] {
+  --r-xl: 18px;
+  --s-accent-grad: linear-gradient(0deg,var(--sg-soft-primary),var(--sg-soft-primary));
+  --sg-soft-space-xs: 4px; --sg-soft-space-sm: 8px;
+  --sg-soft-space-md: 12px; --sg-soft-space-lg: 16px;
+  --sg-soft-touch: 44px;
+}
+.ds-soft-admin .ds-shell-header {
+  background: var(--s-bg);
+  row-gap: var(--sg-soft-space-xs);
+}
+.ds-soft-admin .ds-shell-title {
+  min-width: 0; max-width: 100%; white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ds-soft-admin .ds-shell-header-extra { min-width: 0; }
+.ds-soft-admin .ds-biz-select {
+  min-height: var(--sg-soft-touch); padding-inline: var(--sg-soft-space-md);
+  font-size: 13px;
+}
+.ds-soft-admin .ds-biz-select > svg,
+.ds-soft-admin .ds-more-chev {
+  width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; flex: none;
+}
+.ds-soft-admin .ds-shell-header-desktop .ds-icon-btn,
+.ds-soft-admin .ds-sheet-head .ds-icon-btn {
+  min-width: var(--sg-soft-touch); min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .ds-sheet { border-radius: var(--r-xl) var(--r-xl) 0 0; }
+.ds-soft-admin .ds-card { border-radius: var(--r-xl); }
+.ds-soft-admin .ds-btn { border-radius: var(--r-md); }
+.ds-soft-admin .ds-btn--primary {
+  border-radius: var(--r-lg); background: var(--sg-soft-primary);
+  color: var(--s-accent-ink); box-shadow: none;
+}
+.ds-soft-admin .ds-btn--primary:hover:not(:disabled) { box-shadow: none; }
+.ds-soft-admin :is(.ds-btn:not(.ds-btn--sm), .ds-input:not(textarea)) {
+  min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .ds-input { border-radius: var(--r-md); }
+.ds-soft-admin .ds-field > label,
+.ds-soft-admin .ds-label { font-size: 12px; margin-bottom: var(--sg-soft-space-sm); }
+.ds-soft-admin :is(button,a,input,select,textarea):focus-visible {
+  outline: 2px solid var(--s-accent); outline-offset: 2px;
+}
+.ds-soft-admin .dash-page .dash-context {
+  background: var(--s-surface); border-radius: var(--r-xl);
+  padding: var(--sg-soft-space-lg); min-width: 0; gap: var(--sg-soft-space-sm);
+}
+.ds-soft-admin .dash-context .ds-context-help {
+  display: block; font-size: 13px; overflow-wrap: anywhere;
+}
+.ds-soft-admin .dash-context .ds-context-eyebrow { font-size: 11px; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-context .ds-context-line {
+  min-height: var(--sg-soft-touch); font-size: 13px;
+  padding-block: 4px; margin: 0; min-width: 0;
+}
+.ds-soft-admin .dash-context-all {
+  display: inline-flex; align-items: center; min-height: var(--sg-soft-touch);
+  font-size: 13px; color: var(--s-accent);
+}
+.ds-soft-admin .dash-ai { background: var(--s-surface); }
+.ds-soft-admin .dash-stats { gap: var(--sg-soft-space-sm) !important; }
+.ds-soft-admin .dash-stat {
+  background: var(--s-surface); min-width: 0; padding: 12px !important;
+  border-radius: var(--r-lg) !important;
+}
+.ds-soft-admin .dash-stat .ds-sub { font-size: 12px !important; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-stat > div:last-child { white-space: normal; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-photo-delete {
+  position: absolute; inset: 0 0 auto auto; width: 44px; height: 44px;
+  border: none; background: transparent; padding: 4px;
+  display: flex; justify-content: flex-end; align-items: flex-start; cursor: pointer;
+}
+.ds-soft-admin .dash-photo-delete > svg {
+  box-sizing: content-box; padding: 5px; background: var(--s-surface);
+  color: var(--s-danger); border-radius: 50%;
+}
+.ds-soft-admin .dash-photo-delete:focus-visible { outline-offset: -2px; }
+.ds-soft-admin .dash-retry {
+  min-height: var(--sg-soft-touch); padding-inline: 8px; border: 0;
+  background: transparent; color: var(--s-accent); font: inherit; cursor: pointer;
+}
+@media (max-width: 899px) {
+  .ds-soft-admin .ds-shell-header .ds-h1 { font-size: 20px; font-weight: 550; white-space: normal; }
+  .ds-soft-admin .ds-shell-header-extra { flex-basis: 100px; }
+  .ds-soft-admin .dash-page > .dash-context { flex: 0 0 auto; justify-content: flex-start; }
+  .ds-soft-admin .dash-context .ds-context-hero { min-height: 0; gap: 8px; }
+  .ds-soft-admin .dash-context .ds-context-art:not(:has(img)) { display: none; }
+  .ds-soft-admin .dash-context .ds-context-art:has(img) { width: 56px; height: 56px; flex: none; }
+  .ds-soft-admin .dash-context .ds-context-line:not(.dash-more-row) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 2px 6px;
+  }
+  .ds-soft-admin .dash-context .ds-context-line > span:nth-child(2) {
+    white-space: normal; overflow: visible; overflow-wrap: anywhere;
+  }
+  .ds-soft-admin .dash-context .dash-status-word {
+    display: block; grid-column: 2; font-size: 12px; overflow-wrap: anywhere;
+  }
+  .ds-soft-admin .dash-context .ds-status-point { grid-column: 3; grid-row: 1; }
+  .ds-soft-admin .dash-context-all { align-self: flex-start; }
+}
+@media (min-width: 900px) {
+  .ds-soft-admin .ds-sheet { border-radius: var(--r-xl); }
+  .ds-soft-admin .ds-bn { min-height: var(--sg-soft-touch); }
+}
+@media (forced-colors: active) {
+  .ds-soft-admin .ds-biz-select > svg, .ds-soft-admin .ds-more-chev { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin .ds-biz-select > svg { transition: none !important; }
+}
