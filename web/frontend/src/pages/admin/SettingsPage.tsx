@@ -547,7 +547,7 @@ export function SettingsPage() {
   return (
     <AdminShell
       title="Настройки"
-        pageClassName="soft-settings-page"
+      pageClassName="soft-settings-page"
       headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
     >
       <PwaSettingsButton className="sg-pwa-entry" />
@@ -910,7 +910,7 @@ export function SettingsPage() {
 
           <div className="ds-field" style={{ marginBottom: 0 }}>
             <label className="ds-label">Что клиент выбирает сначала</label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div className="soft-settings-flow-grid">
               {([
                 ['service_first', 'Сначала услугу'],
                 ['resource_first', isVenueRental ? 'Сначала зал / яхту' : 'Сначала мастера'],
@@ -958,7 +958,7 @@ export function SettingsPage() {
             Первое фото будет показано на главной странице
           </p>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+          <div className="soft-settings-photo-grid">
             {photos.map((fileId, index) => (
               <div
                 key={index}
@@ -1130,7 +1130,7 @@ export function SettingsPage() {
                       }}
                     />
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                    <div className="soft-settings-staff-photo-grid">
                       {empPhotos.map((fid, idx) => (
                         <div
                           key={`${fid}-${idx}`}
@@ -1505,7 +1505,7 @@ export function SettingsPage() {
             QR-коды
           </h2>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="soft-qr-grid">
             {businessId && (
               <>
                 {[
@@ -1514,6 +1514,7 @@ export function SettingsPage() {
                 ].map(({ label, src, filename }) => (
                   <div
                     key={label}
+                    className="soft-qr-card"
                     style={{
                       border: '1px solid var(--s-line)',
                       borderRadius: 10,
@@ -1525,12 +1526,11 @@ export function SettingsPage() {
                   >
                     <p className="ds-sub" style={{ fontWeight: 600, marginBottom: 10, color: 'var(--s-text)' }}>{label}</p>
                     {src ? (
-                      <img src={src} alt={label} style={{ width: 140, height: 140, borderRadius: 8 }} />
+                      <img src={src} alt={label} className="soft-qr-image" />
                     ) : (
                       <div
+                        className="soft-qr-image"
                         style={{
-                          width: 140,
-                          height: 140,
                           borderRadius: 8,
                           background: 'var(--s-surface-2)',
                           display: 'flex',

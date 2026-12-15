@@ -108,11 +108,11 @@ def main():
                     "daily": [], "top_services": [], "top_employees": [],
                 }))
                 for suffix, ready, controls in (
-                    ("services", ".soft-catalog-row", ".soft-catalog-actions button"),
-                    ("employees", ".soft-employee-row", ".soft-catalog-actions button"),
+                    ("services", ".soft-catalog-row", ".soft-catalog-actions button, .ds-toggle-row > .ds-toggle"),
+                    ("employees", ".soft-employee-row", ".soft-catalog-actions button, .soft-employee-meta button"),
                     ("contacts", ".crm-contact-row", ".crm-add, .crm-filters button"),
                     ("analytics", ".soft-kpi-card", ".ds-seg--full button"),
-                    ("settings", ".soft-settings-toggle", ".soft-settings-toggle"),
+                    ("settings", ".soft-settings-toggle", ".soft-settings-toggle, .ds-toggle-row > .ds-toggle, .soft-settings-flow-grid button"),
                 ):
                     page.set_viewport_size({"width": 390, "height": 844})
                     page.goto(url + "/admin/" + suffix, wait_until="domcontentloaded")
@@ -123,10 +123,28 @@ def main():
                           const root = document.querySelector('.ds-soft-admin');
                           const scroller = root.querySelector('.ds-shell-content');
                           const targets = [...root.querySelectorAll(selector)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0 && r.height>0);
-                          return {theme:root.dataset.theme, overflow:scroller.scrollWidth>scroller.clientWidth+1,
+                          const bounds = scroller.getBoundingClientRect();
+                          const overflow = scroller.scrollWidth>scroller.clientWidth+1;
+                          const offenders = overflow ? [...scroller.querySelectorAll('*')].filter(e=>{
+                            const r=e.getBoundingClientRect();
+                            return r.width>0 && r.right>bounds.right+1 && getComputedStyle(e).position!=='fixed';
+                          }).slice(0,12).map(e=>({tag:e.tagName,cls:typeof e.className==='string'?e.className:'',width:e.getBoundingClientRect().width,right:e.getBoundingClientRect().right})) : [];
+                          const qr = [...root.querySelectorAll('.soft-qr-card')].map(e=>{
+                            const r=e.getBoundingClientRect(),image=e.querySelector('.soft-qr-image').getBoundingClientRect();
+                            return {left:r.left,top:r.top,width:r.width,right:r.right,imageWidth:image.width,imageHeight:image.height};
+                          });
+                          return {theme:root.dataset.theme, overflow, offenders, qr,
                             targets:targets.map(r=>[r.width,r.height])};
                         }""", controls)
+                        if geometry["overflow"]:
+                            page.screenshot(path=str(screenshots / f"overflow-{suffix}-{theme}-{width}.png"))
                         assert geometry["theme"] == theme and not geometry["overflow"], (suffix, width, geometry)
+                        if suffix == "settings":
+                            qr = geometry["qr"]
+                            assert len(qr) == 2, (width, qr)
+                            assert all(q["imageWidth"] <= q["width"] and abs(q["imageWidth"]-q["imageHeight"]) <= 1 for q in qr), (width, qr)
+                            if width <= 430:
+                                assert abs(qr[0]["left"]-qr[1]["left"]) <= 1 and qr[1]["top"] > qr[0]["top"], (width, qr)
                         assert geometry["targets"] and all(w >= 43.5 and h >= 43.5 for w,h in geometry["targets"]), (suffix,width,geometry)
                         if width in (390,1280):
                             page.screenshot(path=str(screenshots / f"{suffix}-{theme}-{width}.png"))

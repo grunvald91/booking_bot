@@ -187,9 +187,21 @@
 .ds-soft-admin .soft-settings-page .ds-form-narrow .ds-field { margin-bottom: 16px; }
 .ds-soft-admin .soft-settings-page .ds-field-row > .ds-input { min-width: 0; }
 .ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row { min-height: 44px; padding-block: 8px; }
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle {
+  width: 44px; height: 44px; background: transparent;
+}
 .ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::after {
-  content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px;
-  transform: translate(-50%,-50%);
+  content: ""; position: absolute; inset: 11px 2px; border-radius: 999px;
+  background: var(--s-line-2); pointer-events: none;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle.on::after {
+  background: var(--s-accent);
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::before {
+  top: 14px; left: 5px; width: 16px; height: 16px; z-index: 1;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle.on::before {
+  transform: translateX(18px);
 }
 @media (max-width: 899px) {
   .ds-soft-admin .soft-catalog-main { flex-direction: column; align-items: stretch !important; }
@@ -214,4 +226,38 @@
 .ds-soft-admin .soft-settings-toggle[aria-checked="true"]::before { background: var(--s-accent); }
 @media (prefers-reduced-motion: reduce) {
   .ds-soft-admin .soft-settings-toggle > span { transition: none !important; }
+}
+
+/* Prevent intrinsic image and control widths from expanding the settings scroller. */
+.ds-soft-admin .soft-settings-page .ds-form-narrow { min-width: 0; width: 100%; }
+.ds-soft-admin .soft-settings-page .soft-qr-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px;
+}
+.ds-soft-admin .soft-settings-page .soft-qr-card { min-width: 0; text-align: center; }
+.ds-soft-admin .soft-settings-page .soft-qr-image {
+  display: block; width: min(140px,100%); height: auto; aspect-ratio: 1; border-radius: 8px;
+  object-fit: contain; flex-shrink: 0;
+}
+.ds-soft-admin .soft-settings-page .soft-qr-card button {
+  min-height: var(--sg-soft-touch); min-width: var(--sg-soft-touch);
+}
+.ds-soft-admin .soft-settings-page .soft-settings-flow-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px;
+}
+.ds-soft-admin .soft-settings-page .soft-settings-flow-grid > button {
+  min-width: 0; min-height: var(--sg-soft-touch) !important; overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-settings-page :is(.soft-settings-photo-grid,.soft-settings-staff-photo-grid) {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px;
+}
+.ds-soft-admin .soft-settings-page .soft-settings-staff-photo-grid {
+  grid-template-columns: repeat(4,minmax(0,1fr));
+}
+.ds-soft-admin .soft-settings-page :is(.soft-settings-photo-grid,.soft-settings-staff-photo-grid) > * { min-width: 0; }
+@media (max-width: 430px) {
+  .ds-soft-admin .soft-settings-page .soft-qr-grid { grid-template-columns: minmax(0,1fr); }
+  .ds-soft-admin .soft-settings-page .soft-settings-staff-photo-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::before { transition: none; }
 }
