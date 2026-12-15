@@ -65,7 +65,11 @@ def main():
                     }""")
                     assert result["theme"] == theme, result
                     assert result["bg"] == ("#101620" if theme == "dark" else "#f2f2f7"), result
-                    assert result["air"] == ("#111a29" if theme == "dark" else "#ffffff"), result
+                    # Vite may minify #ffffff to the equivalent #fff.
+                    air = result["air"].lower()
+                    if len(air) == 4 and air.startswith("#"):
+                        air = "#" + "".join(channel * 2 for channel in air[1:])
+                    assert air == ("#111a29" if theme == "dark" else "#ffffff"), result
                     assert not result["overflow"] and not result["contentOverflow"], (width, result)
                     assert result["deleteWidth"] >= 44 and result["deleteHeight"] >= 44 and result["bizHeight"] >= 44, (width, result)
                     assert result["arrow"] == "14px" and result["status"] != "none", (width, result)
