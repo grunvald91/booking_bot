@@ -3,7 +3,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from check_servgo_offline_pwa_browser import Handler, DIST, BUSINESS_DETAIL
 
 SIZES = ((320, 600), (360, 800), (390, 844), (430, 900), (768, 900), (1280, 900))
@@ -86,7 +86,16 @@ def main():
                     window.dispatchEvent(new PopStateEvent('popstate',{state:window.history.state}));
                 }""")
                 page.locator(".bf-screen--calendar").wait_for(timeout=15000)
-                page.get_by_text("Диагностика 12",exact=False).first.wait_for(timeout=15000)
+                # Desktop hides the mobile trail. Assert the visible selected
+                # service in the desktop summary, then in the mobile calendar.
+                desktop_service = page.locator(".bf-aside .bf-aside-row.is-set .bf-aside-value").filter(has_text="Диагностика 12")
+                expect(desktop_service).to_be_visible(timeout=15000)
+                expect(desktop_service).to_have_text("Диагностика 12")
+                page.set_viewport_size({"width":390,"height":844})
+                mobile_service = page.locator(".bf-screen--calendar .bf-stage-detail")
+                expect(mobile_service).to_be_visible()
+                expect(mobile_service).to_contain_text("Диагностика 12")
+                expect(mobile_service).not_to_contain_text("Диагностика 11")
                 assert page.locator(".bf-day[aria-pressed=true]").count()==0
                 # Audit customer routes with the same isolated fixtures.
                 page.route("**/api/businesses", lambda r: r.fulfill(json=[
@@ -185,6 +194,7 @@ def main():
                 login=guest.new_page()
                 login.goto(url+"/login",wait_until="domcontentloaded")
                 login.locator(".bf-soft-client .sg-login__method").first.wait_for(timeout=15000)
+                expect(login.locator(".sg-login__provider")).to_have_count(2, timeout=15000)
                 for width,height in SIZES:
                     login.set_viewport_size({"width":width,"height":height})
                     result=login.evaluate("""() => {
