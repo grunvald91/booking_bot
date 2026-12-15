@@ -132,12 +132,18 @@ def main():
                           const boxes=[...root.querySelectorAll(selector)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
                           return {theme:document.documentElement.dataset.theme,
                             bg:getComputedStyle(root).getPropertyValue('--bf-soft-bg').trim(),
+                            tokens:Object.fromEntries(['--s-text-2','--s-line','--s-line-2','--s-accent','--s-accent-press'].map(k=>[k,getComputedStyle(root).getPropertyValue(k).trim()])),
                             air:getComputedStyle(document.documentElement).getPropertyValue('--s-bg').trim(),
                             overflow:frame.scrollWidth>frame.clientWidth+1||inner.scrollWidth>inner.clientWidth+1||header.scrollWidth>header.clientWidth+1,
                             boxes:boxes.map(r=>[r.width,r.height,r.left,r.right])};
                         }""", controls)
                         assert layout["theme"]==theme and layout["bg"]==("#101620" if theme=="dark" else "#f2f2f7"), layout
                         assert layout["air"] in (("#111a29",) if theme=="dark" else ("#fff","#ffffff")), layout
+                        expected_tokens = (
+                            ("#d3dce9","#303b4b","#3c485b","#91bfff","#a2c6ff") if theme=="dark"
+                            else ("#424854","#e5e5ec","#d7d9e2","#1764d5","#1255bb")
+                        )
+                        assert tuple(layout["tokens"].values()) == expected_tokens, (route,theme,layout["tokens"])
                         assert not layout["overflow"], (route,width,layout)
                         assert layout["boxes"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in layout["boxes"]), (route,width,layout)
                         if width in (320,390,1280):

@@ -2,6 +2,8 @@
  * and legacy routes retain Air. No changes to business or authentication logic. */
 html .bf-root:is(.bf-soft-booking,.bf-soft-client) {
   --bf-ink: #191b22;
+  --bf-soft-text-2: #424854;
+  --bf-soft-line-2: #d7d9e2;
   --bf-muted: #565d6b;
   --bf-soft-ink: #5b6270;
   --bf-blue: #1764d5;
@@ -24,11 +26,13 @@ html .bf-root:is(.bf-soft-booking,.bf-soft-client) {
 }
 html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
   --bf-ink: #f7f7fa;
+  --bf-soft-text-2: #d3dce9;
+  --bf-soft-line-2: #3c485b;
   --bf-muted: #aeb9ca;
   --bf-soft-ink: #9aa8bd;
   --bf-blue: #91bfff;
   --bf-blue-deep: #a2c6ff;
-  --bf-line: #3c485b;
+  --bf-line: #303b4b;
   --bf-tint: #344a68;
   --bf-soft-bg: #101620;
   --bf-soft-surface: #222b39;
@@ -183,11 +187,11 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
   --s-surface-2: var(--bf-soft-surface-2);
   --s-surface-3: var(--bf-soft-surface-3);
   --s-text: var(--bf-ink);
-  --s-text-2: var(--bf-ink);
+  --s-text-2: var(--bf-soft-text-2);
   --s-muted: var(--bf-muted);
   --s-muted-2: var(--bf-soft-ink);
   --s-line: var(--bf-line);
-  --s-line-2: var(--bf-line);
+  --s-line-2: var(--bf-soft-line-2);
   --s-accent: var(--bf-blue);
   --s-accent-press: var(--bf-blue-deep);
   --s-accent-soft: var(--bf-tint);
@@ -219,7 +223,8 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
 .bf-root.bf-soft-client :is(.bf-biz + .bf-biz,.bf-block .bf-option + .bf-option) { border-top: 0; }
 .bf-root.bf-soft-client :is(.bf-biz-body,.bf-option-data,.bf-choice-body,.bf-shell-page,.ds-form-narrow) { min-width: 0; overflow-wrap: anywhere; }
 .bf-root.bf-soft-client :is(.bf-biz-line,.bf-choice-details) { white-space: normal; overflow-wrap: anywhere; }
-.bf-root.bf-soft-client :is(.bf-chevron,.bf-sheet-close svg) { width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; color: var(--bf-muted); }
+.bf-root.bf-soft-client .bf-chevron { width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; color: var(--bf-muted); }
+.bf-root.bf-soft-client .bf-sheet-close svg { width: 17px; height: 17px; opacity: 1; color: var(--bf-ink); }
 .bf-root.bf-soft-client :is(.bf-user,.bf-sheet-close,.bf-top-link,.bf-chip,.bf-secondary,.bf-choice-icon,.bf-fold) {
   background: var(--bf-soft-surface-2); color: var(--bf-blue);
 }
@@ -270,7 +275,7 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
   .bf-root.bf-soft-client .bf-shell-page .ds-card .ds-row > :last-child { margin-left: auto; }
 }
 @media (forced-colors: active) {
-  .bf-root.bf-soft-client :is(.bf-chevron,.bf-sheet-close svg) { opacity: 1; }
+  .bf-root.bf-soft-client .bf-chevron { opacity: 1; }
 }
 
 
