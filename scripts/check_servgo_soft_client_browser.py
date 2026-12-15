@@ -88,6 +88,51 @@ def main():
                 page.locator(".bf-screen--calendar").wait_for(timeout=15000)
                 page.get_by_text("Диагностика 12",exact=False).first.wait_for(timeout=15000)
                 assert page.locator(".bf-day[aria-pressed=true]").count()==0
+                # Audit customer routes with the same isolated fixtures.
+                page.route("**/api/businesses", lambda r: r.fulfill(json=[
+                    {"id": 1, "name": "Тестовая компания с длинным названием", "business_type": "salon",
+                     "address": "Длинный адрес для проверки переноса строки", "services_count": 2},
+                ]))
+                page.route("**/api/businesses/1/blog/articles*", lambda r: r.fulfill(json={"articles": []}))
+                page.route("**/api/auth/email/account", lambda r: r.fulfill(json={
+                    "email": "long-fixture-address@example.invalid", "available": True,
+                    "telegram": None, "telegram_link_available": False,
+                }))
+                page.route("**/api/master/me", lambda r: r.fulfill(json={"employees": []}))
+                page.add_init_script("""
+                    localStorage.setItem('token','servgo-browser-offline-fixture');
+                    localStorage.setItem('userRole','client');
+                    localStorage.setItem('userName','Тестовый пользователь');
+                """)
+                for route, ready, controls in (
+                    ("/", ".bf-biz[href='/business/1']", ".bf-user, .bf-biz, .bf-tab, .bf-chip"),
+                    ("/business/1", ".bf-screen--business .bf-bottombar .bf-primary", ".bf-user, .bf-bottombar a"),
+                    ("/my", ".bf-shell-page .ds-card .row-title", ".bf-user, .bf-tab, .ds-card button.ds-sub"),
+                    ("/account", ".bf-account-card strong", ".bf-user, .bf-account-row"),
+                ):
+                    page.set_viewport_size({"width":390,"height":844})
+                    page.goto(url+route, wait_until="domcontentloaded")
+                    page.locator(ready).first.wait_for(timeout=15000)
+                    for width,height in SIZES:
+                        page.set_viewport_size({"width":width,"height":height})
+                        layout=page.evaluate("""selector => {
+                          const root=document.querySelector('.bf-soft-client');
+                          const frame=root.querySelector('.bf-device');
+                          const inner=root.querySelector('.bf-inner');
+                          const header=root.querySelector('.bf-topbar');
+                          const boxes=[...root.querySelectorAll(selector)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
+                          return {theme:document.documentElement.dataset.theme,
+                            bg:getComputedStyle(root).getPropertyValue('--bf-soft-bg').trim(),
+                            air:getComputedStyle(document.documentElement).getPropertyValue('--s-bg').trim(),
+                            overflow:frame.scrollWidth>frame.clientWidth+1||inner.scrollWidth>inner.clientWidth+1||header.scrollWidth>header.clientWidth+1,
+                            boxes:boxes.map(r=>[r.width,r.height,r.left,r.right])};
+                        }""", controls)
+                        assert layout["theme"]==theme and layout["bg"]==("#101620" if theme=="dark" else "#f2f2f7"), layout
+                        assert layout["air"] in (("#111a29",) if theme=="dark" else ("#fff","#ffffff")), layout
+                        assert not layout["overflow"], (route,width,layout)
+                        assert layout["boxes"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in layout["boxes"]), (route,width,layout)
+                        if width in (320,390,1280):
+                            page.screenshot(path=str(screenshots/f"client-{route.strip('/').replace('/','-') or 'home'}-{theme}-{width}.png"))
                 assert not writes, writes
                 assert not errors, errors
                 context.close()

@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ClipboardList, Home, LayoutDashboard, MessageCircle, Ticket, User } from 'lucide-react'
 import { Logo } from '../../components/Logo'
 import './booking-flow.css'
+import './booking-soft.css'
 
 // Общий каркас клиентских экранов ServGo Air (главная, страница бизнеса, запись):
 // белое «устройство», шапка с логотипом и кабинетом; контент сверху,
@@ -62,13 +63,17 @@ export function AirFrame({
 }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  // Apply the same skin to loading/error and resolved frames on these routes.
+  // Never opt login, Mail, Studio, chat or the legacy surfaces in implicitly.
+  const route = pathname.replace(/\/$/, '') || '/'
+  const soft = route === '/' || route === '/my' || route === '/account' || /^\/business\/[^/]+$/.test(route)
   const loggedIn = !sessionPending && !!localStorage.getItem('token')
   const role = localStorage.getItem('userRole')
   const isAdmin = loggedIn && (role === 'admin' || role === 'owner')
   const profileHref = loggedIn ? '/account' : '/login'
 
   return createPortal(
-    <div className="bf-root">
+    <div className={soft ? "bf-root bf-soft-client" : "bf-root"}>
       <main className="bf-device" aria-label={label}>
         <header className="bf-topbar">
           {backTo ? (

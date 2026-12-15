@@ -44,7 +44,6 @@ import { ACCUSATIVE, choosePhrase } from '../../utils/bookingLabels'
 import { resolveBookingEntry, resourceSupportsService, getAvailableResources, getAvailableServices, type BookingFlowOrder } from './bookingEntry'
 import { withSeoRef } from '../../utils/seoReferral'
 import './booking-flow.css'
-import './booking-soft.css'
 
 // ── Helpers ──
 
