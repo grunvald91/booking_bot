@@ -148,6 +148,48 @@ def main():
                         assert geometry["targets"] and all(w >= 43.5 and h >= 43.5 for w,h in geometry["targets"]), (suffix,width,geometry)
                         if width in (390,1280):
                             page.screenshot(path=str(screenshots / f"{suffix}-{theme}-{width}.png"))
+                # The schedule uses its own portal. Keep actual calendar geometry and
+                # voice/booking mechanics; test only the shared skin and navigation.
+                page.route("**/api/admin/bookings?*", lambda r: r.fulfill(json=[]))
+                page.route("**/api/admin/schedule/voice/capability", lambda r: r.fulfill(json={
+                    "configured": True, "max_duration_ms": 60000,
+                }))
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.goto(url + "/admin/schedule", wait_until="domcontentloaded")
+                page.locator(".sched-screen .sched-timeline").wait_for(timeout=15000)
+                page.locator(".sched-header .ds-biz-select").wait_for(timeout=15000)
+                dock = page.locator(".sched-dock")
+                for mode in ("День", "Неделя"):
+                    dock.get_by_role("button", name=mode, exact=True).click()
+                    page.locator(".sched-timeline").wait_for(timeout=15000)
+                    for width, height in ((320, 600), (360, 800), (390, 844), (430, 900), (768, 900), (1280, 900)):
+                        page.set_viewport_size({"width": width, "height": height})
+                        schedule = page.evaluate("""() => {
+                          const root=document.querySelector('.sched-screen'), css=getComputedStyle(root);
+                          const q=s=>root.querySelector(s), rect=e=>e.getBoundingClientRect();
+                          const header=q('.sched-header'), dock=q('.sched-dock'), grid=q('.sched-scroll');
+                          const controls=[...root.querySelectorAll('.sched-header .ds-icon-btn,.sched-header .ds-biz-select,.sched-dock button')].map(rect).filter(r=>r.width>0&&r.height>0);
+                          const rows=[...dock.children].map(e=>rect(e).top);
+                          return {theme:root.dataset.theme, bg:css.getPropertyValue('--s-bg').trim(),
+                            headerOverflow:header.scrollWidth>header.clientWidth+1,
+                            dockOverflow:dock.scrollWidth>dock.clientWidth+1,
+                            targets:controls.map(r=>[r.width,r.height,r.left,r.right]),
+                            calendarHeight:rect(grid).height, rowDelta:Math.max(...rows)-Math.min(...rows)};
+                        }""")
+                        assert schedule["theme"] == theme and schedule["bg"] == ("#101620" if theme == "dark" else "#f2f2f7"), schedule
+                        assert not schedule["headerOverflow"] and not schedule["dockOverflow"], (mode,width,schedule)
+                        assert schedule["calendarHeight"] >= 80, (mode,width,schedule)
+                        assert schedule["targets"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in schedule["targets"]), (mode,width,schedule)
+                        if width == 390:
+                            assert schedule["rowDelta"] < 12, (mode,width,schedule)
+                        if width in (390,1280):
+                            page.screenshot(path=str(screenshots / f"schedule-{mode}-{theme}-{width}.png"))
+                page.set_viewport_size({"width": 390, "height": 844})
+                dock.get_by_role("button", name="Развернуть график", exact=True).click()
+                page.locator(".sched-screen.is-focus").wait_for()
+                assert not page.locator(".sched-header").count()
+                dock.get_by_role("button", name="Свернуть график", exact=True).click()
+                page.locator(".sched-header").wait_for()
                 assert not errors, errors
                 ctx.close()
             browser.close()

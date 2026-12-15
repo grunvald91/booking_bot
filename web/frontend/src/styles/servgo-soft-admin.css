@@ -1,7 +1,7 @@
 /* ServGo Soft: opt-in administrative shell, not the canonical Air export.
- * Schedule has its own portal and will migrate separately after its active PRs.
+ * Schedule has its own portal; share only the palette and explicit schedule rules below.
  * Shared client, Mail, login and legacy WebApp must retain Air. */
-.ds-soft-admin[data-theme='light'] {
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme='light'] {
   --s-bg: #f2f2f7; --s-surface: #ffffff;
   --s-surface-2: #e9e9ef; --s-surface-3: #e0e2e9;
   --s-text: #191b22; --s-text-2: #424854;
@@ -13,7 +13,7 @@
   --sh-2: 0 2px 8px rgba(20,25,40,.035);
   --sh-pop: 0 12px 32px rgba(20,25,40,.14);
 }
-.ds-soft-admin[data-theme='dark'] {
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme='dark'] {
   --s-bg: #101620; --s-surface: #222b39;
   --s-surface-2: #293342; --s-surface-3: #364253;
   --s-text: #f7f7fa; --s-text-2: #d3dce9;
@@ -25,7 +25,7 @@
   --sh-2: 0 2px 8px rgba(0,0,0,.08);
   --sh-pop: 0 12px 32px rgba(0,0,0,.3);
 }
-.ds-soft-admin[data-theme] {
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme] {
   --r-xl: 18px;
   --s-accent-grad: linear-gradient(0deg,var(--sg-soft-primary),var(--sg-soft-primary));
   --sg-soft-space-xs: 4px; --sg-soft-space-sm: 8px;
@@ -260,4 +260,65 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::before { transition: none; }
+}
+
+
+/* Schedule is a specialized workspace: leave timeline dimensions, booking lanes,
+ * status/master colors, drag-and-drop hit areas and voice overlays intact.
+ * The existing portal class lets us avoid touching concurrent SchedulePage/schedule.css PRs. */
+.ds-screen.sched-screen[data-theme='dark'] .ds-bottomnav { background: var(--s-bg); }
+.ds-screen.sched-screen .sched-header .ds-icon-btn,
+.ds-screen.sched-screen .sched-header .ds-biz-select,
+.ds-screen.sched-screen .sched-dock :is(.sched-mini,.sched-stepper button,.ds-seg button),
+.ds-screen.sched-screen .sched-tools button,
+.ds-screen.sched-screen .sched-legend-tag,
+.ds-screen.sched-screen .sched-filters button,
+.ds-screen.sched-screen .sched-zoom-reset,
+.ds-screen.sched-screen .sched-search .ds-icon-btn {
+  min-height: var(--sg-soft-touch); min-width: var(--sg-soft-touch);
+}
+.ds-screen.sched-screen .sched-header .ds-biz-select {
+  padding-inline: var(--sg-soft-space-md);
+}
+.ds-screen.sched-screen .sched-header .ds-biz-select > svg,
+.ds-screen.sched-screen .ds-more-chev {
+  width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; flex: none;
+}
+.ds-screen.sched-screen .sched-dock .sched-stepper .label { min-width: 54px; }
+.ds-screen.sched-screen .sched-context { gap: var(--sg-soft-space-xs); }
+.ds-screen.sched-screen .sched-context-strip > div {
+  padding: 8px; border-radius: var(--r-md); background: var(--s-surface);
+}
+.ds-screen.sched-screen .sched-summary { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.ds-screen.sched-screen .sched-summary .ds-tile { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .sched-search { min-height: 44px; height: auto; }
+.ds-screen.sched-screen .sched-actions button,
+.ds-screen.sched-screen .sched-detail-link,
+.ds-screen.sched-screen .ds-sheet-head .ds-icon-btn,
+.ds-screen.sched-screen .ds-sheet-actions .ds-btn,
+.ds-screen.sched-screen .ds-sheet .ds-input:not(textarea) {
+  min-height: var(--sg-soft-touch);
+}
+.ds-screen.sched-screen .ds-sheet-head .ds-icon-btn { min-width: var(--sg-soft-touch); }
+.ds-screen.sched-screen .sched-actions button { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .ds-sheet-actions { flex-wrap: wrap; }
+.ds-screen.sched-screen .ds-sheet-actions > button { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .ds-sheet { border-radius: var(--r-xl) var(--r-xl) 0 0; }
+@media (min-width: 820px) {
+  .ds-screen.sched-screen .ds-sheet { border-radius: var(--r-xl); }
+}
+@media (max-width: 389px) {
+  /* Do not compress date controls until they overlap. Keep the 390px approved dock single-row. */
+  .ds-screen.sched-screen .sched-dock {
+    display: grid; grid-template-columns: minmax(0,1fr) 44px 44px; gap: 4px;
+  }
+  .ds-screen.sched-screen .sched-dock .sched-stepper { grid-column: 1 / -1; }
+  .ds-screen.sched-screen .sched-dock .ds-seg { justify-self: start; max-width: 100%; }
+  .ds-screen.sched-screen .sched-dock .sched-mini { width: 44px; }
+  .ds-screen.sched-screen .sched-header { flex-wrap: wrap; }
+  .ds-screen.sched-screen .sched-header .ds-shell-header-extra { flex-basis: 52px; }
+}
+@media (forced-colors: active) {
+  .ds-screen.sched-screen .sched-header .ds-biz-select > svg,
+  .ds-screen.sched-screen .ds-more-chev { opacity: 1; }
 }
