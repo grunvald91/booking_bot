@@ -44,6 +44,15 @@ class PushLifecycleTest(unittest.IsolatedAsyncioTestCase):
         headers = {"Authorization":"Bearer "+create_token(owner)} if owner else {}
         return self.client.post("/notifications/"+path, json=body or self.body, headers=headers)
 
+    def prepare(self, owner, body=None):
+        response = self.post("prepare-subscription", owner, body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("no-store", response.headers["cache-control"])
+        return {**(body or self.body), "enrollment_id": response.json()["enrollment_id"]}
+
+    def enroll(self, owner, body=None):
+        return self.post("subscribe", owner, self.prepare(owner, body))
+
     def test_status_is_current_account_and_key_scoped(self):
         a = self.post("subscription-status",self.a)
         self.assertEqual(a.json(),{"enabled":True})
@@ -57,7 +66,8 @@ class PushLifecycleTest(unittest.IsolatedAsyncioTestCase):
     def test_proof_revocation_without_session_and_explicit_rebind(self):
         self.assertEqual(self.post("revoke").json(),{"ok":True})
         self.assertEqual(self.post("subscription-status",self.a).json(),{"enabled":False})
-        self.assertEqual(self.post("subscribe",self.b).status_code,200)
+        self.assertEqual(self.post("subscribe",self.b).status_code,409)
+        self.assertEqual(self.enroll(self.b).status_code,200)
         self.assertEqual(self.post("subscription-status",self.b).json(),{"enabled":True})
         self.assertEqual(self.post("subscription-status",self.a).json(),{"enabled":False})
 
@@ -73,7 +83,8 @@ class PushLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.post("subscription-status",self.a).json(),{"enabled":False})
         self.assertEqual(self.post("subscribe",self.a).status_code,409)
         self.assertEqual(self.post("revoke").json(),{"ok":True})
-        self.assertEqual(self.post("subscribe",self.a).status_code,200)
+        self.assertEqual(self.post("subscribe",self.a).status_code,409)
+        self.assertEqual(self.enroll(self.a).status_code,200)
 
     async def test_guest_binding_not_accepted_as_account_binding(self):
         from sqlalchemy import update
@@ -97,3 +108,55 @@ class PushLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.post("subscribe",self.a,{**self.body,"endpoint":url}).status_code,422)
         self.assertEqual(client_scopes([SimpleNamespace(id=42),SimpleNamespace(id=43)]),
                          {"account","booking:42","booking:43"})
+
+
+    def test_revoke_invalidates_pending_activation_before_it_arrives(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/new"}
+        grant = self.prepare(self.a, fresh)
+        self.assertEqual(self.post("subscription-status", self.a, fresh).json(), {"enabled": False})
+        self.assertEqual(self.post("revoke", body=fresh).json(), {"ok": True})
+        self.assertEqual(self.post("subscribe", self.a, grant).status_code, 409)
+        self.assertEqual(self.post("subscription-status", self.a, fresh).json(), {"enabled": False})
+        self.assertEqual(self.enroll(self.b, fresh).status_code, 200)
+        self.assertEqual(self.post("subscribe", self.a, grant).status_code, 409)
+        self.assertEqual(self.post("subscription-status", self.b, fresh).json(), {"enabled": True})
+
+    def test_revocation_before_prepare_never_allows_legacy_activation(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/not-created"}
+        self.assertEqual(self.post("revoke", body=fresh).json(), {"ok": True})
+        self.assertEqual(self.post("subscribe", self.a, fresh).status_code, 409)
+        grant = self.prepare(self.a, fresh)
+        self.assertEqual(self.post("subscription-status", self.a, fresh).json(), {"enabled": False})
+        self.assertEqual(self.post("subscribe", self.a, fresh).status_code, 409)
+        self.assertEqual(self.post("subscribe", self.a, grant).status_code, 200)
+
+    def test_old_grant_cannot_activate_a_new_pending_enrollment(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/rotate"}
+        old = self.prepare(self.a, fresh)
+        self.assertEqual(self.post("revoke", body=fresh).json(), {"ok": True})
+        new = self.prepare(self.a, fresh)
+        self.assertNotEqual(old["enrollment_id"], new["enrollment_id"])
+        self.assertEqual(self.post("subscribe", self.a, old).status_code, 409)
+        self.assertEqual(self.post("subscription-status", self.a, fresh).json(), {"enabled": False})
+        self.assertEqual(self.post("subscribe", self.a, new).status_code, 200)
+
+    def test_wrong_keys_cannot_invalidate_pending_enrollment(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/keys"}
+        grant = self.prepare(self.a, fresh)
+        wrong = {**fresh, "keys": {"p256dh": "key", "auth": "wrong"}}
+        self.assertEqual(self.post("revoke", body=wrong).json(), {"ok": True})
+        self.assertEqual(self.post("subscribe", self.a, grant).status_code, 200)
+
+    def test_authenticated_delete_invalidates_pending_activation(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/delete"}
+        grant = self.prepare(self.a, fresh)
+        response = self.client.request("DELETE", "/notifications/subscribe", json=fresh,
+            headers={"Authorization": "Bearer " + create_token(self.a)})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.post("subscribe", self.a, grant).status_code, 409)
+
+    def test_prepare_requires_owner_or_booking_token_and_trusted_provider(self):
+        fresh = {**self.body, "endpoint": "https://fcm.googleapis.com/fcm/send/prepare"}
+        self.assertEqual(self.post("prepare-subscription", body=fresh).status_code, 401)
+        self.assertEqual(self.post("prepare-subscription", self.a, {**fresh, "endpoint": "https://evil.example/"}).status_code, 422)
+        self.assertEqual(self.post("prepare-subscription", self.b).status_code, 409)
