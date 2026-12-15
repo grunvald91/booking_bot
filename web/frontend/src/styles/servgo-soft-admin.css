@@ -1,0 +1,324 @@
+/* ServGo Soft: opt-in administrative shell, not the canonical Air export.
+ * Schedule has its own portal; share only the palette and explicit schedule rules below.
+ * Shared client, Mail, login and legacy WebApp must retain Air. */
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme='light'] {
+  --s-bg: #f2f2f7; --s-surface: #ffffff;
+  --s-surface-2: #e9e9ef; --s-surface-3: #e0e2e9;
+  --s-text: #191b22; --s-text-2: #424854;
+  --s-muted: #565d6b; --s-muted-2: #5b6270;
+  --s-line: #e5e5ec; --s-line-2: #d7d9e2;
+  --s-accent: #1764d5; --s-accent-press: #1255bb;
+  --s-accent-ink: #ffffff; --s-accent-soft: #e4edfc;
+  --sg-soft-primary: #1764d5;
+  --sh-2: 0 2px 8px rgba(20,25,40,.035);
+  --sh-pop: 0 12px 32px rgba(20,25,40,.14);
+}
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme='dark'] {
+  --s-bg: #101620; --s-surface: #222b39;
+  --s-surface-2: #293342; --s-surface-3: #364253;
+  --s-text: #f7f7fa; --s-text-2: #d3dce9;
+  --s-muted: #aeb9ca; --s-muted-2: #9aa8bd;
+  --s-line: #303b4b; --s-line-2: #3c485b;
+  --s-accent: #91bfff; --s-accent-press: #a2c6ff;
+  --s-accent-ink: #101620; --s-accent-soft: #344a68;
+  --sg-soft-primary: #448bf5;
+  --sh-2: 0 2px 8px rgba(0,0,0,.08);
+  --sh-pop: 0 12px 32px rgba(0,0,0,.3);
+}
+:is(.ds-soft-admin,.ds-screen.sched-screen)[data-theme] {
+  --r-xl: 18px;
+  --s-accent-grad: linear-gradient(0deg,var(--sg-soft-primary),var(--sg-soft-primary));
+  --sg-soft-space-xs: 4px; --sg-soft-space-sm: 8px;
+  --sg-soft-space-md: 12px; --sg-soft-space-lg: 16px;
+  --sg-soft-touch: 44px;
+}
+.ds-soft-admin .ds-shell-header {
+  background: var(--s-bg);
+  row-gap: var(--sg-soft-space-xs);
+}
+.ds-soft-admin .ds-shell-title {
+  min-width: 0; max-width: 100%; white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ds-soft-admin .ds-shell-header-extra { min-width: 0; }
+.ds-soft-admin .ds-biz-select {
+  min-height: var(--sg-soft-touch); padding-inline: var(--sg-soft-space-md);
+  font-size: 13px;
+}
+.ds-soft-admin .ds-biz-select > svg,
+.ds-soft-admin .ds-more-chev {
+  width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; flex: none;
+}
+.ds-soft-admin .ds-shell-header-desktop .ds-icon-btn,
+.ds-soft-admin .ds-sheet-head .ds-icon-btn {
+  min-width: var(--sg-soft-touch); min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .ds-sheet { border-radius: var(--r-xl) var(--r-xl) 0 0; }
+.ds-soft-admin .ds-card { border-radius: var(--r-xl); }
+.ds-soft-admin .ds-btn { border-radius: var(--r-md); }
+.ds-soft-admin .ds-btn--primary {
+  border-radius: var(--r-lg); background: var(--sg-soft-primary);
+  color: var(--s-accent-ink); box-shadow: none;
+}
+.ds-soft-admin .ds-btn--primary:hover:not(:disabled) { box-shadow: none; }
+.ds-soft-admin :is(.ds-btn:not(.ds-btn--sm), .ds-input:not(textarea)) {
+  min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .ds-input { border-radius: var(--r-md); }
+.ds-soft-admin .ds-field > label,
+.ds-soft-admin .ds-label { font-size: 12px; margin-bottom: var(--sg-soft-space-sm); }
+.ds-soft-admin :is(button,a,input,select,textarea):focus-visible {
+  outline: 2px solid var(--s-accent); outline-offset: 2px;
+}
+.ds-soft-admin .dash-page .dash-context {
+  background: var(--s-surface); border-radius: var(--r-xl);
+  padding: var(--sg-soft-space-lg); min-width: 0; gap: var(--sg-soft-space-sm);
+}
+.ds-soft-admin .dash-context .ds-context-help {
+  display: block; font-size: 13px; overflow-wrap: anywhere;
+}
+.ds-soft-admin .dash-context .ds-context-eyebrow { font-size: 11px; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-context .ds-context-line {
+  min-height: var(--sg-soft-touch); font-size: 13px;
+  padding-block: 4px; margin: 0; min-width: 0;
+}
+.ds-soft-admin .dash-context-all {
+  display: inline-flex; align-items: center; min-height: var(--sg-soft-touch);
+  font-size: 13px; color: var(--s-accent);
+}
+.ds-soft-admin .dash-ai { background: var(--s-surface); }
+.ds-soft-admin .dash-stats { gap: var(--sg-soft-space-sm) !important; }
+.ds-soft-admin .dash-stat {
+  background: var(--s-surface); min-width: 0; padding: 12px !important;
+  border-radius: var(--r-lg) !important;
+}
+.ds-soft-admin .dash-stat .ds-sub { font-size: 12px !important; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-stat > div:last-child { white-space: normal; overflow-wrap: anywhere; }
+.ds-soft-admin .dash-photo-delete {
+  position: absolute; inset: 0 0 auto auto; width: 44px; height: 44px;
+  border: none; background: transparent; padding: 4px;
+  display: flex; justify-content: flex-end; align-items: flex-start; cursor: pointer;
+}
+.ds-soft-admin .dash-photo-delete > svg {
+  box-sizing: content-box; padding: 5px; background: var(--s-surface);
+  color: var(--s-danger); border-radius: 50%;
+}
+.ds-soft-admin .dash-photo-delete:focus-visible { outline-offset: -2px; }
+.ds-soft-admin .dash-retry {
+  min-height: var(--sg-soft-touch); padding-inline: 8px; border: 0;
+  background: transparent; color: var(--s-accent); font: inherit; cursor: pointer;
+}
+@media (max-width: 899px) {
+  .ds-soft-admin .ds-shell-header .ds-h1 { font-size: 20px; font-weight: 550; white-space: normal; }
+  .ds-soft-admin .ds-shell-header-extra { flex-basis: 100px; }
+  .ds-soft-admin .dash-page > .dash-context { flex: 0 0 auto; justify-content: flex-start; }
+  .ds-soft-admin .dash-context .ds-context-hero { min-height: 0; gap: 8px; }
+  .ds-soft-admin .dash-context .ds-context-art:not(:has(img)) { display: none; }
+  .ds-soft-admin .dash-context .ds-context-art:has(img) { width: 56px; height: 56px; flex: none; }
+  .ds-soft-admin .dash-context .ds-context-line:not(.dash-more-row) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 2px 6px;
+  }
+  .ds-soft-admin .dash-context .ds-context-line > span:nth-child(2) {
+    white-space: normal; overflow: visible; overflow-wrap: anywhere;
+  }
+  .ds-soft-admin .dash-context .dash-status-word {
+    display: block; grid-column: 2; font-size: 12px; overflow-wrap: anywhere;
+  }
+  .ds-soft-admin .dash-context .ds-status-point { grid-column: 3; grid-row: 1; }
+  .ds-soft-admin .dash-context-all { align-self: flex-start; }
+}
+@media (min-width: 900px) {
+  .ds-soft-admin .ds-sheet { border-radius: var(--r-xl); }
+  .ds-soft-admin .ds-bn { min-height: var(--sg-soft-touch); }
+}
+@media (forced-colors: active) {
+  .ds-soft-admin .ds-biz-select > svg, .ds-soft-admin .ds-more-chev { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin .ds-biz-select > svg { transition: none !important; }
+}
+
+
+/* Working sections — same shell, only local layout and visual semantics.
+ * Keep status text and business actions unchanged. */
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) {
+  min-width: 0;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) > .ds-context {
+  flex: 0 0 auto; justify-content: flex-start; min-height: 0;
+  gap: var(--sg-soft-space-sm); padding-block: 8px 16px;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) > .ds-context .ds-context-help {
+  display: block; font-size: 13px; overflow-wrap: anywhere;
+}
+.ds-soft-admin :is(.soft-catalog-row,.soft-employee-row) {
+  padding: 12px !important; background: var(--s-surface);
+  border: 0 !important; border-radius: var(--r-xl); margin-bottom: 8px; min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-catalog-meta { flex-wrap: wrap; }
+.ds-soft-admin .soft-catalog-actions { flex-wrap: wrap; }
+.ds-soft-admin .soft-catalog-actions :is(.ds-btn,.ds-icon-btn),
+.ds-soft-admin .soft-employee-meta button,
+.ds-soft-admin .crm-page :is(.crm-add,.crm-inline-action,.crm-back,.crm-dialog-header .ds-icon-btn,.ds-btn--sm,.ds-chip) {
+  min-width: var(--sg-soft-touch); min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .soft-catalog-actions :is(.ds-btn,.ds-icon-btn) { border-radius: var(--r-md); }
+.ds-soft-admin .soft-catalog-actions .ds-icon-btn:disabled { opacity: .4; cursor: default; }
+.ds-soft-admin .soft-employee-meta button { justify-content: center; padding-inline: 8px; }
+.ds-soft-admin .crm-page :is(.crm-search,.crm-contact-row) {
+  min-height: var(--sg-soft-touch); border-radius: var(--r-md);
+}
+.ds-soft-admin .crm-page .crm-chevron { width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; }
+.ds-soft-admin .crm-page .crm-search button { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.ds-soft-admin .crm-page .crm-add { min-width: var(--sg-soft-touch); }
+.ds-soft-admin .crm-page .crm-dialog { border-radius: var(--r-xl); }
+.ds-soft-admin .crm-page .crm-inline-action { padding-inline: 4px; }
+.ds-soft-admin .crm-page .crm-filters { gap: var(--sg-soft-space-sm); }
+.ds-soft-admin .soft-analytics-page .ds-stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px !important; }
+.ds-soft-admin .soft-analytics-page .soft-kpi-card { min-width: 0; overflow-wrap: anywhere; background: var(--s-surface); }
+.ds-soft-admin .soft-analytics-page .soft-kpi-card > p { font-weight: 550 !important; }
+.ds-soft-admin .soft-analytics-page .ds-seg--full button { min-height: var(--sg-soft-touch); min-width: 0; }
+.ds-soft-admin .soft-settings-page .ds-form-narrow { gap: 12px !important; }
+.ds-soft-admin .soft-settings-page .ds-form-narrow > section {
+  background: var(--s-surface); border-radius: var(--r-xl);
+  padding: 16px !important; border: 0 !important; min-width: 0; overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-settings-page .ds-form-narrow .ds-field { margin-bottom: 16px; }
+.ds-soft-admin .soft-settings-page .ds-field-row > .ds-input { min-width: 0; }
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row { min-height: 44px; padding-block: 8px; }
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle {
+  width: 44px; height: 44px; background: transparent;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::after {
+  content: ""; position: absolute; inset: 11px 2px; border-radius: 999px;
+  background: var(--s-line-2); pointer-events: none;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle.on::after {
+  background: var(--s-accent);
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::before {
+  top: 14px; left: 5px; width: 16px; height: 16px; z-index: 1;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle.on::before {
+  transform: translateX(18px);
+}
+@media (max-width: 899px) {
+  .ds-soft-admin .soft-catalog-main { flex-direction: column; align-items: stretch !important; }
+  .ds-soft-admin .soft-catalog-actions { width: 100%; justify-content: flex-end; gap: 4px; }
+  .ds-soft-admin .soft-catalog-main .soft-catalog-actions > div { flex-direction: row !important; margin-right: auto !important; }
+  .ds-soft-admin .soft-employee-main { flex-wrap: wrap; }
+  .ds-soft-admin .soft-employee-main .soft-catalog-actions { flex-basis: 100%; }
+  .ds-soft-admin .soft-employee-meta { margin-left: 0 !important; }
+  .ds-soft-admin .crm-page .crm-contact-text > strong { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (min-width: 900px) {
+  .ds-soft-admin .soft-analytics-page .ds-stats-grid { grid-template-columns: repeat(4,minmax(0,1fr)) !important; }
+}
+@media (forced-colors: active) {
+  .ds-soft-admin .crm-page .crm-chevron { opacity: 1; }
+}
+
+.ds-soft-admin .soft-settings-toggle::before {
+  content: ""; position: absolute; inset: 8px 0; border-radius: 999px;
+  background: var(--s-surface-3); pointer-events: none;
+}
+.ds-soft-admin .soft-settings-toggle[aria-checked="true"]::before { background: var(--s-accent); }
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin .soft-settings-toggle > span { transition: none !important; }
+}
+
+/* Prevent intrinsic image and control widths from expanding the settings scroller. */
+.ds-soft-admin .soft-settings-page .ds-form-narrow { min-width: 0; width: 100%; }
+.ds-soft-admin .soft-settings-page .soft-qr-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px;
+}
+.ds-soft-admin .soft-settings-page .soft-qr-card { min-width: 0; text-align: center; }
+.ds-soft-admin .soft-settings-page .soft-qr-image {
+  display: block; width: min(140px,100%); height: auto; aspect-ratio: 1; border-radius: 8px;
+  object-fit: contain; flex-shrink: 0;
+}
+.ds-soft-admin .soft-settings-page .soft-qr-card button {
+  min-height: var(--sg-soft-touch); min-width: var(--sg-soft-touch);
+}
+.ds-soft-admin .soft-settings-page .soft-settings-flow-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px;
+}
+.ds-soft-admin .soft-settings-page .soft-settings-flow-grid > button {
+  min-width: 0; min-height: var(--sg-soft-touch) !important; overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-settings-page :is(.soft-settings-photo-grid,.soft-settings-staff-photo-grid) {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px;
+}
+.ds-soft-admin .soft-settings-page .soft-settings-staff-photo-grid {
+  grid-template-columns: repeat(4,minmax(0,1fr));
+}
+.ds-soft-admin .soft-settings-page :is(.soft-settings-photo-grid,.soft-settings-staff-photo-grid) > * { min-width: 0; }
+@media (max-width: 430px) {
+  .ds-soft-admin .soft-settings-page .soft-qr-grid { grid-template-columns: minmax(0,1fr); }
+  .ds-soft-admin .soft-settings-page .soft-settings-staff-photo-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::before { transition: none; }
+}
+
+
+/* Schedule is a specialized workspace: leave timeline dimensions, booking lanes,
+ * status/master colors, drag-and-drop hit areas and voice overlays intact.
+ * The existing portal class lets us avoid touching concurrent SchedulePage/schedule.css PRs. */
+.ds-screen.sched-screen[data-theme='dark'] .ds-bottomnav { background: var(--s-bg); }
+.ds-screen.sched-screen .sched-header .ds-icon-btn,
+.ds-screen.sched-screen .sched-header .ds-biz-select,
+.ds-screen.sched-screen .sched-dock :is(.sched-mini,.sched-stepper button,.ds-seg button),
+.ds-screen.sched-screen .sched-tools button,
+.ds-screen.sched-screen .sched-legend-tag,
+.ds-screen.sched-screen .sched-filters button,
+.ds-screen.sched-screen .sched-zoom-reset,
+.ds-screen.sched-screen .sched-search .ds-icon-btn {
+  min-height: var(--sg-soft-touch); min-width: var(--sg-soft-touch);
+}
+.ds-screen.sched-screen .sched-header .ds-biz-select {
+  padding-inline: var(--sg-soft-space-md);
+}
+.ds-screen.sched-screen .sched-header .ds-biz-select > svg,
+.ds-screen.sched-screen .ds-more-chev {
+  width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; flex: none;
+}
+.ds-screen.sched-screen .sched-dock .sched-stepper .label { min-width: 54px; }
+.ds-screen.sched-screen .sched-context { gap: var(--sg-soft-space-xs); }
+.ds-screen.sched-screen .sched-context-strip > div {
+  padding: 8px; border-radius: var(--r-md); background: var(--s-surface);
+}
+.ds-screen.sched-screen .sched-summary { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.ds-screen.sched-screen .sched-summary .ds-tile { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .sched-search { min-height: 44px; height: auto; }
+.ds-screen.sched-screen .sched-actions button,
+.ds-screen.sched-screen .sched-detail-link,
+.ds-screen.sched-screen .ds-sheet-head .ds-icon-btn,
+.ds-screen.sched-screen .ds-sheet-actions .ds-btn,
+.ds-screen.sched-screen .ds-sheet .ds-input:not(textarea) {
+  min-height: var(--sg-soft-touch);
+}
+.ds-screen.sched-screen .ds-sheet-head .ds-icon-btn { min-width: var(--sg-soft-touch); }
+.ds-screen.sched-screen .sched-actions button { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .ds-sheet-actions { flex-wrap: wrap; }
+.ds-screen.sched-screen .ds-sheet-actions > button { min-width: 0; overflow-wrap: anywhere; }
+.ds-screen.sched-screen .ds-sheet { border-radius: var(--r-xl) var(--r-xl) 0 0; }
+@media (min-width: 820px) {
+  .ds-screen.sched-screen .ds-sheet { border-radius: var(--r-xl); }
+}
+@media (max-width: 389px) {
+  /* Do not compress date controls until they overlap. Keep the 390px approved dock single-row. */
+  .ds-screen.sched-screen .sched-dock {
+    display: grid; grid-template-columns: minmax(0,1fr) 44px 44px; gap: 4px;
+  }
+  .ds-screen.sched-screen .sched-dock .sched-stepper { grid-column: 1 / -1; }
+  .ds-screen.sched-screen .sched-dock .ds-seg { justify-self: start; max-width: 100%; }
+  .ds-screen.sched-screen .sched-dock .sched-mini { width: 44px; }
+  .ds-screen.sched-screen .sched-header { flex-wrap: wrap; }
+  .ds-screen.sched-screen .sched-header .ds-shell-header-extra { flex-basis: 52px; }
+}
+@media (forced-colors: active) {
+  .ds-screen.sched-screen .sched-header .ds-biz-select > svg,
+  .ds-screen.sched-screen .ds-more-chev { opacity: 1; }
+}

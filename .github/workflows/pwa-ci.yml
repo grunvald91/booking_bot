@@ -55,6 +55,8 @@ on:
       - '.github/workflows/pwa-ci.yml'
       - '.github/workflows/servgo-offline-browser.yml'
       - 'scripts/check_servgo_offline_pwa_browser.py'
+      - 'scripts/check_servgo_soft_admin_browser.py'
+      - 'scripts/check_servgo_soft_client_browser.py'
   workflow_dispatch:
 
 # Cancel only superseded PR test runs. Never cancel explicit manual runs,
@@ -211,6 +213,12 @@ jobs:
       - name: Verify installed PWA offline, owner login/logout, and booking SEO referral
         run: python scripts/check_servgo_offline_pwa_browser.py
 
+      - name: Check ServGo Soft admin shell and dashboard in Chromium
+        run: python scripts/check_servgo_soft_admin_browser.py
+
+      - name: Check ServGo Soft customer booking in Chromium
+        run: python scripts/check_servgo_soft_client_browser.py
+
       - name: Check canonical onboarding mobile and desktop UI in isolated Chromium
         run: python scripts/check_servgo_onboarding_pwa_browser.py
 
@@ -231,5 +239,7 @@ jobs:
           path: |
             artifacts/login-viewports/*.png
             artifacts/pwa-native/*.png
+            artifacts/servgo-soft-admin/*.png
+            artifacts/servgo-soft-client/*.png
           if-no-files-found: ignore
           retention-days: 7

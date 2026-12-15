@@ -137,7 +137,7 @@ function DashboardContent({ businesses, businessId }: { businesses: Business[]; 
             {businessId === null ? (
               <div className="ds-context-help">Выберите компанию</div>
             ) : bookingsQuery.status === 'error' ? (
-              <div role="alert" className="ds-context-help">Не удалось загрузить записи. <button type="button" onClick={bookingsQuery.retry}>Повторить</button></div>
+              <div role="alert" className="ds-context-help">Не удалось загрузить записи. <button type="button" className="dash-retry" onClick={bookingsQuery.retry}>Повторить</button></div>
             ) : todayBookings === null ? (
               <div className="ds-context-help">Загружаем…</div>
             ) : upcoming.length === 0 ? (
@@ -166,13 +166,13 @@ function DashboardContent({ businesses, businessId }: { businesses: Business[]; 
           <p className="ds-text" style={{ fontWeight: 700, margin: '0 0 4px' }}>AI Growth OS</p>
           <p className="ds-sub" style={{ margin: 0 }}>Открыть инструменты продвижения бизнеса</p>
         </div>
-        <ChevronRight size={18} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--s-accent)' }} />
+        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.65, color: 'var(--s-accent)' }} />
       </button>
       {studioError && <p role="alert" className="ds-sub" style={{ color: 'var(--s-danger)', padding: '0 12px 8px' }}>{studioError}</p>}
       {/* Статистика */}
       <div className="ds-stats-grid dash-stats" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
         {dashboardQuery.status === 'error' ? (
-          <div role="alert" className="ds-card" style={{ gridColumn: '1 / -1', padding: 12 }}>Не удалось загрузить статистику. <button type="button" onClick={dashboardQuery.retry}>Повторить</button></div>
+          <div role="alert" className="ds-card" style={{ gridColumn: '1 / -1', padding: 12 }}>Не удалось загрузить статистику. <button type="button" className="dash-retry" onClick={dashboardQuery.retry}>Повторить</button></div>
         ) : loading
           ? [1, 2, 3, 4].map((i) => <div key={i} className="skeleton" style={{ height: 80, borderRadius: 14 }} />)
           : stats.map(({ label, value, Icon, color, to }) => (
@@ -212,18 +212,15 @@ function DashboardContent({ businesses, businessId }: { businesses: Business[]; 
                   <button
                     onClick={() => handlePhotoDelete(i)}
                     aria-label={`Удалить фото ${i + 1}`}
-                    style={{
-                      position: 'absolute', top: 4, right: 4, width: 20, height: 20,
-                      background: '#fff', color: '#ac5f5f', borderRadius: '50%', border: 'none', boxShadow: '0 2px 8px rgba(0,0,0,.13)',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-                    }}
+                    className="dash-photo-delete"
                   >
-                    <Trash2 size={10} />
+                    <Trash2 size={14} aria-hidden="true" />
                   </button>
                 </div>
               ))}
               <button
                 onClick={() => photoInputRef.current?.click()}
+                aria-label="Добавить фото бизнеса"
                 disabled={photoUploading}
                 style={{
                   width: 72, height: 72, borderRadius: 16, cursor: 'pointer',

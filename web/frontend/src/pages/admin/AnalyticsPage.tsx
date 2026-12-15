@@ -67,7 +67,7 @@ function KpiCard({ label, value, icon, color, cur, prev, isPoints }: {
   label: string; value: string; icon: React.ReactNode; color: string; cur: number; prev: number; isPoints?: boolean
 }) {
   return (
-    <div className="ds-card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="ds-card soft-kpi-card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span className="ds-sub">{label}</span>
         <span style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'var(--s-accent-soft)', color }}>
@@ -236,6 +236,7 @@ export function AnalyticsPage() {
   return (
     <AdminShell
       title="Аналитика"
+      pageClassName="soft-analytics-page"
       headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
     >
       <div className="ds-context" style={{ paddingBottom: 8 }}>
