@@ -1,0 +1,177 @@
+/* ServGo Soft — booking journey only. AirFrame, login, account, Mail and
+ * the public catalog keep their existing appearance until separately reviewed.
+ * No changes to the booking state machine, legal consent or payment flow. */
+html .bf-root.bf-soft-booking {
+  --bf-ink: #191b22;
+  --bf-muted: #565d6b;
+  --bf-soft-ink: #5b6270;
+  --bf-blue: #1764d5;
+  --bf-blue-deep: #1255bb;
+  --bf-line: #e5e5ec;
+  --bf-tint: #e4edfc;
+  --bf-soft-bg: #f2f2f7;
+  --bf-soft-surface: #fff;
+  --bf-soft-surface-2: #e9e9ef;
+  --bf-soft-surface-3: #e0e2e9;
+  --bf-soft-primary: #1764d5;
+  --bf-soft-primary-ink: #fff;
+  --bf-soft-warn-bg: #fdf2df;
+  --bf-soft-warn-ink: #775019;
+  --bf-soft-error: #ac3434;
+  --bf-soft-success: #216b4f;
+  --bf-soft-touch: 44px;
+  background: var(--bf-soft-bg);
+  color: var(--bf-ink);
+}
+html[data-theme='dark'] .bf-root.bf-soft-booking {
+  --bf-ink: #f7f7fa;
+  --bf-muted: #aeb9ca;
+  --bf-soft-ink: #9aa8bd;
+  --bf-blue: #91bfff;
+  --bf-blue-deep: #a2c6ff;
+  --bf-line: #3c485b;
+  --bf-tint: #344a68;
+  --bf-soft-bg: #101620;
+  --bf-soft-surface: #222b39;
+  --bf-soft-surface-2: #293342;
+  --bf-soft-surface-3: #364253;
+  --bf-soft-primary: #448bf5;
+  --bf-soft-primary-ink: #101620;
+  --bf-soft-warn-bg: #473b29;
+  --bf-soft-warn-ink: #f3d09b;
+  --bf-soft-error: #fba5a5;
+  --bf-soft-success: #83d8b7;
+}
+.bf-root.bf-soft-booking :is(.bf-device,.bf-screen,.bf-topbar,.bf-panel,.bf-bottombar,.bf-sheet,.bf-aside,.bf-chat-widget) {
+  background: var(--bf-soft-surface); color: var(--bf-ink);
+  border-color: var(--bf-line);
+}
+.bf-root.bf-soft-booking :is(.bf-aside,.bf-sheet) { border-radius: 18px; }
+.bf-root.bf-soft-booking .bf-logo { border-color: var(--bf-soft-surface); }
+.bf-root.bf-soft-booking :is(.bf-h1,.bf-h2,.bf-option-title,.bf-choice-name,.bf-stage-big,.bf-review-value,.bf-fields h3,.bf-aside-line strong,.bf-receipt strong,.bf-method-title) {
+  color: var(--bf-ink); overflow-wrap: anywhere;
+}
+.bf-root.bf-soft-booking :is(.bf-intro,.bf-choice-details,.bf-address,.bf-option-meta,.bf-option-price,.bf-stage-detail,.bf-stage-metrics,.bf-stepcount,.bf-stage-kicker,.bf-dayname,.bf-times-sub,.bf-placeholder,.bf-summary,.bf-field-label,.bf-policy,.bf-review-label,.bf-breakdown,.bf-aside-addr,.bf-aside-label,.bf-aside-value,.bf-aside-line,.bf-pay-caption,.bf-receipt > div,.bf-method p,.bf-upload-hint,.bf-powered,.bf-save-url,.bf-repeat,.bf-legal,.bf-sheet p,.bf-sheet .details) {
+  color: var(--bf-muted);
+}
+.bf-root.bf-soft-booking .bf-aside-row.is-set .bf-aside-value { color: var(--bf-ink); }
+.bf-root.bf-soft-booking :is(.bf-option,.bf-time,.bf-choice,.bf-trail-chip,.bf-info-btn,.bf-monthnav button,.bf-user,.bf-sheet-close,.bf-chat-close,.bf-back,.bf-review-edit,.bf-more,.bf-about,.bf-stepper button,.bf-call,.bf-secondary,.bf-link-btn,.bf-upload-btn,.bf-text-alt,.bf-fold summary) {
+  min-height: var(--bf-soft-touch);
+}
+.bf-root.bf-soft-booking :is(.bf-info-btn,.bf-monthnav button,.bf-user,.bf-sheet-close,.bf-chat-close,.bf-stepper button) {
+  width: 44px; height: 44px; min-width: 44px; flex-shrink: 0;
+}
+.bf-root.bf-soft-booking .bf-info-btn { right: 0; background: transparent; color: var(--bf-blue); }
+.bf-root.bf-soft-booking .bf-option.has-info { padding-right: 52px; }
+.bf-root.bf-soft-booking .bf-choice { padding: 8px; border-radius: 12px; }
+.bf-root.bf-soft-booking .bf-option { padding-block: 8px; border-radius: 12px; }
+.bf-root.bf-soft-booking .bf-option-data { min-width: 0; overflow-wrap: anywhere; }
+.bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg,.bf-help-arrow) {
+  width: 14px; height: 14px; stroke-width: 1.5; opacity: .65;
+}
+.bf-root.bf-soft-booking :is(.bf-choice-icon,.bf-mini-icon,.bf-stage-symbol,.bf-user,.bf-sheet-close,.bf-chat-close,.bf-stepper button,.bf-trail-chip,.bf-link-btn,.bf-method,.bf-fold,.bf-help,.bf-call,.bf-aside-call) {
+  background: var(--bf-soft-surface-2); color: var(--bf-blue);
+}
+.bf-root.bf-soft-booking :is(.bf-help-text strong,.bf-help-text span,.bf-note strong,.bf-method-chip,.bf-repeat,.bf-text-alt,.bf-back,.bf-about,.bf-review-edit,.bf-more,.bf-upload-btn,.bf-pay-big) {
+  color: var(--bf-blue);
+}
+.bf-root.bf-soft-booking .bf-note { background: var(--bf-soft-surface-2); color: var(--bf-muted); border-radius: 12px; padding: 12px; }
+.bf-root.bf-soft-booking .bf-note.is-warn,
+.bf-root.bf-soft-booking .bf-note.is-warn strong { background: var(--bf-soft-warn-bg); color: var(--bf-soft-warn-ink); }
+.bf-root.bf-soft-booking .bf-error,
+.bf-root.bf-soft-booking .bf-field-error { color: var(--bf-soft-error); }
+.bf-root.bf-soft-booking .bf-flow-status { color: var(--bf-soft-warn-ink); }
+.bf-root.bf-soft-booking .bf-flow-status.is-ok { color: var(--bf-soft-success); }
+.bf-root.bf-soft-booking .bf-primary {
+  min-height: 48px; border-radius: 14px; background: var(--bf-soft-primary);
+  color: var(--bf-soft-primary-ink); box-shadow: none;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.bf-root.bf-soft-booking .bf-primary:disabled {
+  background: var(--bf-soft-surface-3); color: var(--bf-muted); box-shadow: none;
+}
+.bf-root.bf-soft-booking :is(.bf-option.selected,.bf-time.selected,.bf-choice:active) {
+  background: var(--bf-tint); color: var(--bf-blue);
+}
+.bf-root.bf-soft-booking .bf-option.selected .bf-option-title { color: var(--bf-blue); }
+.bf-root.bf-soft-booking .bf-option.selected::after,
+.bf-root.bf-soft-booking .bf-time.selected::after { animation: none; }
+.bf-root.bf-soft-booking .bf-time {
+  background: var(--bf-soft-surface-2); color: var(--bf-ink); border-radius: 12px;
+}
+.bf-root.bf-soft-booking .bf-time.selected {
+  background: var(--bf-tint); color: var(--bf-blue); box-shadow: inset 0 0 0 1px var(--bf-blue);
+}
+.bf-root.bf-soft-booking .bf-time::before { display: none; }
+.bf-root.bf-soft-booking .bf-time-skel { min-height: 44px; background: var(--bf-soft-surface-2); }
+.bf-root.bf-soft-booking .bf-time-grid { gap: 8px; }
+.bf-root.bf-soft-booking .bf-day {
+  width: min(44px,100%); height: 44px; color: var(--bf-ink); border-radius: 12px;
+}
+.bf-root.bf-soft-booking .bf-day:disabled { color: var(--bf-soft-ink); opacity: .6; }
+.bf-root.bf-soft-booking .bf-day.today:not(.selected):not(:disabled) { color: var(--bf-blue); }
+.bf-root.bf-soft-booking .bf-day.selected {
+  background: var(--bf-soft-primary); color: var(--bf-soft-primary-ink); text-shadow: none;
+}
+.bf-root.bf-soft-booking .bf-monthnav button { color: var(--bf-blue); }
+.bf-root.bf-soft-booking .bf-monthnav button:disabled { opacity: .5; }
+.bf-root.bf-soft-booking .bf-review-row > div { min-width: 0; }
+.bf-root.bf-soft-booking .bf-review-edit { flex-shrink: 0; padding-inline: 8px; }
+.bf-root.bf-soft-booking .bf-screen--review .bf-col--main .bf-review {
+  background: var(--bf-soft-surface-2); border-radius: 18px; filter: none; padding: 12px 16px;
+}
+.bf-root.bf-soft-booking .bf-screen--review .bf-col--main .bf-review::after { display: none; }
+.bf-root.bf-soft-booking .bf-screen--review .bf-col--main :is(.bf-review-row + .bf-review-row,.bf-breakdown,.bf-total) { border-color: var(--bf-line); }
+.bf-root.bf-soft-booking .bf-field-label { font-size: 13px; margin-top: 8px; }
+.bf-root.bf-soft-booking .bf-input {
+  min-height: 44px; height: auto; margin-top: 8px; padding: 10px 12px;
+  background: var(--bf-soft-surface-2); border: 1px solid var(--bf-line);
+  border-radius: 12px; color: var(--bf-ink); font-size: 16px;
+}
+.bf-root.bf-soft-booking .bf-input.is-error { border-color: var(--bf-soft-error); }
+.bf-root.bf-soft-booking .bf-input::placeholder { color: var(--bf-soft-ink); }
+.bf-root.bf-soft-booking .bf-pair > label { min-width: 0; }
+.bf-root.bf-soft-booking .bf-switch { width: 48px; height: 44px; background: transparent; flex-shrink: 0; }
+.bf-root.bf-soft-booking .bf-switch::after {
+  content: ""; position: absolute; inset: 9px 0; background: var(--bf-soft-surface-3);
+  border-radius: 999px; pointer-events: none;
+}
+.bf-root.bf-soft-booking .bf-switch.on::after { background: var(--bf-soft-primary); }
+.bf-root.bf-soft-booking .bf-switch::before { top: 12px; left: 3px; width: 20px; height: 20px; z-index: 1; }
+.bf-root.bf-soft-booking .bf-switch.on::before { transform: translateX(22px); }
+.bf-root.bf-soft-booking .bf-legal { min-height: 44px; font-size: 13px; }
+.bf-root.bf-soft-booking .bf-legal span { min-width: 0; overflow-wrap: anywhere; }
+.bf-root.bf-soft-booking :is(button,a,input,textarea,summary):focus-visible {
+  outline: 2px solid var(--bf-blue); outline-offset: 2px;
+}
+@media (max-width: 899px) {
+  .bf-root.bf-soft-booking .bf-sheet { border-radius: 18px 18px 0 0; }
+  .bf-root.bf-soft-booking .bf-inside-nav,
+  .bf-root.bf-soft-booking .bf-inner,
+  .bf-root.bf-soft-booking .bf-panel,
+  .bf-root.bf-soft-booking .bf-bottombar { padding-inline: 16px; }
+  .bf-root.bf-soft-booking .bf-logo { left: 16px; }
+  .bf-root.bf-soft-booking .bf-stage { flex: 0 0 auto; padding: 8px 0; }
+  .bf-root.bf-soft-booking .bf-intro { display: block; font-size: 13px; }
+  .bf-root.bf-soft-booking .bf-summary { display: block; white-space: normal; overflow-wrap: anywhere; }
+  .bf-root.bf-soft-booking .bf-choice-details { display: block; }
+  .bf-root.bf-soft-booking .bf-has-fab .bf-inner { padding-bottom: 60px; }
+}
+@media (max-width: 430px) {
+  .bf-root.bf-soft-booking .bf-pair { grid-template-columns: minmax(0,1fr); gap: 4px; }
+}
+@media (min-width: 900px) {
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-option {
+    background: var(--bf-soft-surface-2); border-color: var(--bf-line);
+  }
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-option.selected {
+    background: var(--bf-tint); border-color: var(--bf-blue); box-shadow: none;
+  }
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-option.has-info { padding-right: 60px; }
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-info-btn { right: 8px; }
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-list { grid-template-columns: repeat(auto-fill,minmax(min(250px,100%),1fr)); }
+  .bf-root.bf-soft-booking .bf-body.has-aside .bf-time-grid { grid-template-columns: repeat(auto-fill,minmax(min(64px,100%),1fr)); }
+}
+@media (forced-colors: active) {
+  .bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg,.bf-help-arrow) { opacity: 1; }
+}

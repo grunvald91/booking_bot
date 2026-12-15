@@ -44,6 +44,7 @@ import { ACCUSATIVE, choosePhrase } from '../../utils/bookingLabels'
 import { resolveBookingEntry, resourceSupportsService, getAvailableResources, getAvailableServices, type BookingFlowOrder } from './bookingEntry'
 import { withSeoRef } from '../../utils/seoReferral'
 import './booking-flow.css'
+import './booking-soft.css'
 
 // ── Helpers ──
 
@@ -1935,7 +1936,7 @@ function BookingPageInner() {
   const progressPct = selectionSteps.length > 0 ? Math.round((progressDone / selectionSteps.length) * 100) : 0
 
   return createPortal(
-    <div className="bf-root">
+    <div className="bf-root bf-soft-booking">
       <main className={`bf-device bf-on-${screen}${chatReady && !isDesktop ? ' bf-has-fab' : ''}${showAside ? ' bf-aside-on' : ''}`} aria-label="Онлайн-запись ServGo" onClickCapture={(e) => { if ((e.target as HTMLElement).closest?.('.bf-option, .bf-time, .bf-day, .bf-choice, .bf-primary')) haptic(8) }}>
         <header className="bf-topbar">
           <Link to="/" className="bf-brand" aria-label="ServGo"><Logo size={28} /></Link>
