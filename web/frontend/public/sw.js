@@ -19,6 +19,7 @@ const READY_KEY = '/__servgo-install-ready__'
 const PRECACHE = ['/index.html', '/offline.html', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css']
 const NAVIGATION_DEADLINE_MS = 15_000
 const STATIC_DEADLINE_MS = 15_000
+const INSTALL_DOWNLOAD_DEADLINE_MS = 60_000
 const PUBLIC_ICONS = new Set(['/favicon.svg', '/icon-192.png', '/icon-512.png', '/pwa-core.js', '/pwa-controls.css'])
 
 function offlineAppRoute(path) {
@@ -119,15 +120,28 @@ async function activeOfflineCache() {
   return caches.open(name.startsWith(CACHE_PREFIX) ? name : CACHE_NAME)
 }
 
-self.addEventListener('install', (event) => {
-  event.waitUntil((async () => {
-    const staging = CACHE_PREFIX + Date.now() + '-' + Math.random().toString(36).slice(2)
-    try {
-      const cache = await caches.open(staging)
+// Stage downloads within one total budget. Cache.addAll cannot be aborted, but
+// it only owns the unpublished staging cache. A late completion must never
+// publish READY/NEXT or activate the worker after the deadline.
+async function installDownloads(cache) {
+  const controller = new AbortController()
+  const signal = controller.signal
+  let timer
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('ServGo offline asset download deadline exceeded')
+        controller.abort(error)
+        reject(error)
+      }, INSTALL_DOWNLOAD_DEADLINE_MS)
+    })
+    const download = (async () => {
       await cache.addAll(PRECACHE)
-      const manifest = await fetch('/offline-assets.json', { cache: 'no-store' })
+      signal.throwIfAborted()
+      const manifest = await fetch('/offline-assets.json', { cache: 'no-store', signal })
       if (!manifest.ok) throw new Error('Offline asset manifest unavailable')
       const assetPaths = await manifest.json()
+      signal.throwIfAborted()
       if (!Array.isArray(assetPaths) || assetPaths.length === 0 ||
           !assetPaths.every((path) => typeof path === 'string' && publicStaticAsset(path)) ||
           !assetPaths.some((path) => /\.js$/i.test(path)) ||
@@ -135,6 +149,21 @@ self.addEventListener('install', (event) => {
         throw new Error('Invalid offline asset manifest')
       }
       await cache.addAll(assetPaths)
+      signal.throwIfAborted()
+    })()
+    await Promise.race([download, deadline])
+    signal.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const staging = CACHE_PREFIX + Date.now() + '-' + Math.random().toString(36).slice(2)
+    try {
+      const cache = await caches.open(staging)
+      await installDownloads(cache)
       await cache.put(READY_KEY, new Response('ready'))
       const meta = await caches.open(META_CACHE)
       await meta.put(NEXT_CACHE_KEY, new Response(staging))
