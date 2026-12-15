@@ -15,7 +15,7 @@ function response(body, type = 'text/plain', headers = {}) {
   return value
 }
 
-function createHarness(network = async () => response('live'), { failBundle = false, windows = [], clock = { setTimeout, clearTimeout } } = {}) {
+function createHarness(network = async () => response('live'), { failBundle = false, windows = [], clock = { setTimeout, clearTimeout }, installAssetHook, manifestHook } = {}) {
   const listeners = new Map()
   const entries = new Map()
   const networkRequests = []
@@ -30,6 +30,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     return {
       items,
       async addAll(paths) {
+        if (installAssetHook) await installAssetHook(paths)
         if (failNextBundle && paths.some(path => String(path).endsWith('.js'))) {
           // Emulate Cache.addAll partially writing before the network fails.
           items.set(key(paths[0]), response('partial download'))
@@ -73,6 +74,7 @@ function createHarness(network = async () => response('live'), { failBundle = fa
   const fetch = async (request, options) => {
     networkRequests.push(request)
     if (request === '/offline-assets.json') {
+      if (manifestHook) return manifestHook(options)
       return new Response(JSON.stringify(['/assets/app-123.js', '/assets/app-123.css']), {
         headers: { 'Content-Type': 'application/json' },
       })
@@ -425,5 +427,53 @@ test('uncached public asset aborts on deadline, cached assets remain available w
   await assert.rejects(pending, /deadline exceeded/)
   assert.equal(signal.aborted, true)
   assert.equal(await (await h.activeCache()).match('/assets/missing.js'), undefined)
+  assert.deepEqual(clock.delays(), [])
+})
+
+
+test('stalled install bundle never publishes a late update and keeps active cache', async () => {
+  const clock = manualClock()
+  let stall = false, finish
+  const h = createHarness(undefined, { clock, installAssetHook: async paths => {
+    if (stall && paths.includes('/assets/app-123.js')) {
+      await new Promise(resolve => { finish = resolve })
+    }
+  } })
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const previous = await h.activeCacheName()
+  stall = true
+  const failed = h.dispatch('install').done
+  while (!finish) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clock.delays(), [60000])
+  clock.expire()
+  await assert.rejects(failed, /offline asset download deadline exceeded/)
+  assert.equal(await h.activeCacheName(), previous)
+  const meta = await h.caches.open('servgo-pwa-cache-meta')
+  assert.equal(await meta.match('/__servgo-next-cache__'), undefined)
+  finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(await meta.match('/__servgo-next-cache__'), undefined)
+  assert.equal((await h.caches.keys()).filter(name => name.startsWith('servgo-pwa-v4-install-')).length, 1)
+  assert.ok(await (await h.activeCache()).match('/index.html'))
+  assert.deepEqual(clock.delays(), [])
+})
+
+test('stalled manifest body aborts the install and cannot activate after a late response', async () => {
+  const clock = manualClock()
+  let signal, finish
+  const h = createHarness(undefined, { clock, manifestHook: async options => {
+    signal = options.signal
+    return { ok: true, json: () => new Promise(resolve => { finish = resolve }) }
+  } })
+  const failed = h.dispatch('install').done
+  while (!finish) await new Promise(resolve => setImmediate(resolve))
+  clock.expire()
+  await assert.rejects(failed, /offline asset download deadline exceeded/)
+  assert.equal(signal.aborted, true)
+  finish(['/assets/app-123.js', '/assets/app-123.css'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.hasActivatedNewWorker(), false)
+  assert.equal((await h.caches.keys()).some(name => name.startsWith('servgo-pwa-v4-install-')), false)
   assert.deepEqual(clock.delays(), [])
 })
