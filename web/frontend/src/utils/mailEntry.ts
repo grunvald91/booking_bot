@@ -22,3 +22,21 @@ export function requestOwnerMailEntry(token: string, installed: boolean, caller:
     return { state: 'ready', url }
   })
 }
+
+
+/** Authorization is always a fresh server decision; never use offline snapshots. */
+export function requestOwnerMailPermission(token: string, caller: AbortSignal): Promise<boolean> {
+  return withRequestDeadline(15_000, false, caller, async signal => {
+    const response = await fetch('/api/owner-mail/permission', {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token },
+      signal,
+    })
+    if (!response.ok) return false
+    const data: unknown = await response.json()
+    signal.throwIfAborted()
+    return Boolean(data && typeof data === 'object' && 'allowed' in data && data.allowed === true)
+  })
+}

@@ -319,7 +319,7 @@ function mailEntryHarness(fetch) {
   const clock = timers()
   const deadline = moduleFor('api/requestDeadline.ts', clock)
   const trusted = moduleFor('utils/mailTicketUrl.ts', { URL })
-  const { requestOwnerMailEntry } = moduleFor('utils/mailEntry.ts', {
+  const { requestOwnerMailEntry, requestOwnerMailPermission } = moduleFor('utils/mailEntry.ts', {
     fetch,
     require(name) {
       if (name === '../api/requestDeadline') return deadline
@@ -327,7 +327,7 @@ function mailEntryHarness(fetch) {
       throw Error(name)
     },
   })
-  return { requestOwnerMailEntry, clock }
+  return { requestOwnerMailEntry, requestOwnerMailPermission, clock }
 }
 
 test('Mail entry returns only a validated ticket and preserves authorization rejection', async () => {
@@ -399,4 +399,39 @@ test('Mail page guards navigation and cancels effect on cleanup and identity cha
   assert.match(source, /addEventListener\('servgo-account-changed', invalidate\)/)
   assert.match(source, /return \(\) => \{\s+controller.abort\(\)/)
   assert.match(source, /void Promise.resolve\(\).then\(async \(\) => \{\s+if \(!current\(\)\) return/)
+})
+
+
+test('Mail permission requires exact server boolean and never follows redirects', async () => {
+  for (const [status, payload, expected] of [[200,{allowed:true},true],[200,{allowed:'true'},false],[200,null,false],[200,{},false],[403,{allowed:true},false],[503,{allowed:true},false]]) {
+    let calls=0
+    const h=mailEntryHarness(async (path,init)=>{
+      calls++
+      assert.equal(path,'/api/owner-mail/permission')
+      assert.equal(init.method,'GET')
+      assert.equal(init.cache,'no-store')
+      assert.equal(init.redirect,'error')
+      assert.equal(init.headers.Authorization,'Bearer A')
+      return {ok:status===200,status,json:async()=>payload}
+    })
+    assert.equal(await h.requestOwnerMailPermission('A',new AbortController().signal),expected)
+    assert.equal(calls,1)
+  }
+})
+
+test('Mail permission timeout covers a stalled response body and ignores a late grant', async () => {
+  let signal, finish
+  const h=mailEntryHarness(async (_path,init)=>{
+    signal=init.signal
+    return {ok:true,status:200,json:()=>new Promise(resolve=>{finish=resolve})}
+  })
+  const pending=h.requestOwnerMailPermission('A',new AbortController().signal)
+  await settle()
+  assert.deepEqual(h.clock.delays(),[15000])
+  h.clock.fire()
+  await assert.rejects(pending,{name:'RequestTimeoutError',mutation:false})
+  assert.equal(signal.aborted,true)
+  finish({allowed:true})
+  await settle()
+  assert.deepEqual(h.clock.delays(),[])
 })

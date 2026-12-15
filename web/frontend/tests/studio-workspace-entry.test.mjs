@@ -77,8 +77,12 @@ test('native Growth setup has a safe error screen and a protected admin route', 
 
 test('admin mail item requires server-confirmed platform owner permission', () => {
   const admin = readFileSync(new URL('components/AdminShell.tsx', root), 'utf8')
-  assert.match(admin, /fetch\('\/api\/owner-mail\/permission'/)
-  assert.match(admin, /res\.ok && \(await res\.json\(\)\)\.allowed === true/)
+  const permission = readFileSync(new URL('utils/mailEntry.ts', root), 'utf8')
+  const hook = readFileSync(new URL('hooks/useOwnerMailPermission.ts', root), 'utf8')
+  assert.match(admin, /useOwnerMailPermission\(!loadingOnly\)/)
+  assert.match(permission, /fetch\('\/api\/owner-mail\/permission'/)
+  assert.match(permission, /data\.allowed === true/)
+  assert.match(hook, /requestOwnerMailPermission\(token, controller\.signal\)/)
   assert.match(admin, /mailAllowed && <OwnerMailEntry/)
   assert.match(admin, /to: '\/workspace\/mail', label: 'Почта ServGo'/)
   assert.match(admin, /MORE\.filter\(item => mailAllowed \|\| item\.to !== '\/workspace\/mail'\)/)
@@ -210,4 +214,82 @@ test('returning to the same company does not reactivate an obsolete callback',as
   h.requests[0].resolve({url:trustedTicket})
   await opening
   assert.deepEqual(h.locations,[trustedTicket])
+})
+
+
+function permissionHarness() {
+  const slots=[], listeners=new Map(), storage=new Map([['token','A']]), requests=[]
+  let index=0, layout, deps, cleanup
+  const react={
+    useState(initial){const i=index++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v}]},
+    useLayoutEffect(fn,dependencies){layout={fn,dependencies}}
+  }
+  const exports={}
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('hooks/useOwnerMailPermission.ts',root),'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText,{
+    exports,AbortController,localStorage:{getItem:key=>storage.get(key)??null},
+    window:{addEventListener(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn)},
+      removeEventListener(name,fn){listeners.get(name)?.delete(fn)}},
+    require(name){
+      if(name==='react')return react
+      if(name==='../utils/mailEntry')return {requestOwnerMailPermission:(token,signal)=>new Promise((resolve,reject)=>requests.push({token,signal,resolve,reject}))}
+      throw Error(name)
+    }
+  })
+  function render(enabled=true){
+    index=0
+    const result=exports.useOwnerMailPermission(enabled)
+    if(!deps||layout.dependencies.some((v,i)=>v!==deps[i])){
+      cleanup?.();cleanup=layout.fn();deps=layout.dependencies
+    }
+    return result
+  }
+  const fire=(name,event={})=>{for(const fn of listeners.get(name)||[])fn(event)}
+  return {render,requests,storage,fire,unmount(){cleanup?.()}}
+}
+async function settlePermission(){for(let i=0;i<8;i++)await Promise.resolve()}
+
+test('admin Mail permission fails closed on account A-B-A change and ignores late grants',async()=>{
+  const h=permissionHarness()
+  assert.equal(h.render(),false)
+  await settlePermission()
+  h.requests[0].resolve(true)
+  await settlePermission()
+  assert.equal(h.render(),true)
+  h.storage.set('token','B')
+  h.fire('storage',{key:'token'})
+  assert.equal(h.render(),false)
+  await settlePermission()
+  h.storage.set('token','A')
+  h.fire('storage',{key:'token'})
+  assert.equal(h.render(),false)
+  await settlePermission()
+  assert.equal(h.requests[1].signal.aborted,true)
+  h.requests[1].resolve(true)
+  await settlePermission()
+  assert.equal(h.render(),false)
+  h.requests[2].resolve(true)
+  await settlePermission()
+  assert.equal(h.render(),true)
+  h.storage.set('servgoExplicitLogout','1')
+  h.fire('servgo-logout')
+  assert.equal(h.render(),false)
+  await settlePermission()
+  assert.equal(h.requests.length,3)
+})
+
+test('admin startup placeholder does not issue Mail permission; unmount cancels real read',async()=>{
+  const h=permissionHarness()
+  assert.equal(h.render(false),false)
+  await settlePermission()
+  assert.equal(h.requests.length,0)
+  assert.equal(h.render(true),false)
+  await settlePermission()
+  assert.equal(h.requests.length,1)
+  h.unmount()
+  assert.equal(h.requests[0].signal.aborted,true)
+  h.requests[0].resolve(true)
+  await settlePermission()
+  assert.equal(h.render(false),false)
 })
