@@ -1,3 +1,5 @@
+import { withRequestDeadline } from '../api/requestDeadline'
+
 // Browser subscription possession is not proof of the current account binding.
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -25,6 +27,14 @@ function bodyOf(subscription: PushSubscription, notifyToken?: string | null): Su
 }
 let tail: Promise<unknown> = Promise.resolve()
 let generation = 0
+// Observe account changes even when another tab performs the login/logout.
+// A restored token must not make an older in-flight operation current again.
+const invalidateIdentity = () => { generation += 1 }
+window.addEventListener('servgo-logout', invalidateIdentity)
+window.addEventListener('servgo-account-changed', invalidateIdentity)
+window.addEventListener('storage', event => {
+  if (event.key === 'token' || event.key === 'servgoExplicitLogout' || event.key === null) invalidateIdentity()
+})
 // Serialize local changes and, where supported, cross-tab changes. No tokens,
 // subscription endpoints or booking credentials are persisted by this module.
 async function serialized<T>(task: () => Promise<T>): Promise<T> {
@@ -42,17 +52,17 @@ function bounded<T>(promise: Promise<T>, ms = 8000): Promise<T> {
   })
 }
 async function request<T>(path: string, body?: SubscriptionBody, token?: string | null): Promise<T> {
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), 8000)
-  try {
+  // A read-only subscription-status POST does not change server state.
+  // Race the complete network operation, not just cooperative fetch abortion.
+  return withRequestDeadline<T>(8000, path === 'subscribe' || path === 'revoke', undefined, async signal => {
     const response = await fetch('/api/notifications/' + path, {
       method: body ? 'POST' : 'GET', cache: 'no-store', credentials: 'omit',
       headers: { ...(body ? {'Content-Type':'application/json'} : {}), ...(token ? {Authorization:'Bearer '+token} : {}) },
-      body: body ? JSON.stringify(body) : undefined, signal: controller.signal,
+      body: body ? JSON.stringify(body) : undefined, signal,
     })
     if (!response.ok) throw new Error('Не удалось проверить или изменить подписку (HTTP ' + response.status + ')')
     return await response.json() as T
-  } finally { window.clearTimeout(timer) }
+  })
 }
 async function registration(create = false): Promise<ServiceWorkerRegistration | undefined> {
   if (!supportsWebPush()) return undefined
@@ -102,14 +112,24 @@ function identity(notifyToken?: string | null) {
 export async function servGoPushEnabled(notifyToken?: string | null): Promise<boolean> {
   const context = identity(notifyToken)
   if (!supportsWebPush() || Notification.permission !== 'granted' || !context.allowed) return false
-  return serialized(async () => {
-    if (!context.current()) return false
+  let expired = false
+  const current = () => !expired && context.current()
+  // The read must not wait forever behind a browser subscription operation.
+  // Leave the actual lifecycle lock intact; expired queued reads do no work.
+  const check = serialized(async () => {
+    if (!current()) return false
     const reg = await registration()
+    if (!current()) return false
     const sub = reg && await bounded(reg.pushManager.getSubscription())
-    if (!sub) return false
+    if (!sub || !current()) return false
     const status = await request<{enabled:boolean}>('subscription-status',bodyOf(sub,notifyToken),context.token)
-    return context.current() && status.enabled === true
+    return current() && status?.enabled === true
   })
+  try {
+    return await bounded(check, 12000)
+  } finally {
+    expired = true
+  }
 }
 export async function enableServGoPush(notifyToken?: string | null) {
   if (!supportsWebPush()) throw new Error('Web Push не поддерживается этим браузером')
@@ -139,7 +159,8 @@ export async function enableServGoPush(notifyToken?: string | null) {
     sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
     try {
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
-      await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      const acknowledgement = await request<{ok:boolean}>('subscribe',bodyOf(sub,notifyToken),context.token)
+      if (acknowledgement?.ok !== true) throw new Error('Подключение уведомлений не подтверждено')
       if (!context.current()) throw new Error('Аккаунт изменился. Повторите подключение.')
       return sub
     } catch (error) {
