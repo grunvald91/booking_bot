@@ -362,3 +362,11 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
 @media (forced-colors: active) {
   .bf-root.bf-soft-client .sg-login__chevron { opacity: 1; }
 }
+
+/* Readable descriptions and legal copy on the inspected customer pages.
+ * Preserve button/status colors; do not make secondary actions more prominent. */
+.bf-root.bf-soft-client .bf-shell-page .ds-card p.ds-sub {
+  font-size: 14px; font-weight: 400; color: var(--s-muted);
+}
+.bf-root.bf-soft-client .bf-shell-page :is(.ds-caption,.ds-hint) { font-size: 12px; font-weight: 400; }
+.bf-root.bf-soft-client :is(.bf-biz-line,.bf-option-meta,.bf-choice-details) { font-size: 12px; }

@@ -35,6 +35,9 @@ def main():
                     {"id": 1, "name": "Тестовая компания с длинным названием", "business_type": "salon", "is_active": True, "photos": '["fixture"]'},
                     {"id": 2, "name": "Другой бизнес", "business_type": "salon", "is_active": True},
                 ]))
+                # Normal-state screenshots must use a valid attention response.
+                # Production error handling is unchanged; do not hide the warning with CSS.
+                page.route("**/api/admin/prepayments/attention", lambda r: r.fulfill(json={"count": 0, "first": None}))
                 page.route("**/api/admin/dashboard", lambda r: r.fulfill(json={
                     "today_bookings": 123, "total_revenue": 1234567, "confirmed_count": 12, "pending_count": 4,
                 }))

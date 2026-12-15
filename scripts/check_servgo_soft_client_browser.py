@@ -188,6 +188,11 @@ def main():
                         assert layout["boxes"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in layout["boxes"]), (route,width,layout)
                         if width in (320,390,1280):
                             page.screenshot(path=str(screenshots/f"client-{route.split('?')[0].strip('/').replace('/','-')}-{theme}-{width}.png"))
+                    if route.startswith("/legal/"):
+                        paragraphs=page.locator(".bf-shell-page .ds-card p.ds-sub")
+                        assert paragraphs.count()>0
+                        for paragraph in paragraphs.all():
+                            assert paragraph.evaluate("(el)=>parseFloat(getComputedStyle(el).fontSize)")>=14
                     if route.startswith("/b/"):
                         assert page.get_by_role("button",name="Оплата отправлена ✓").is_disabled()
                 assert not writes, writes
