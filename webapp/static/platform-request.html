@@ -25,6 +25,20 @@ a{color:var(--blue-press);text-underline-offset:2px}
 html.embedded body{background:#fff}html.embedded main{width:100%;margin:0;padding:16px 19px 10px;border:0;border-radius:0}
 html.embedded h1{font-size:clamp(22px,6.4vw,27px);padding-right:34px}
 @media(max-height:500px){html.embedded main{padding-block:5px 8px}.intro{margin-bottom:10px}form{gap:9px}}
+/* An opt-in treatment for the final chapter. Standalone layout is unchanged. */
+html.embedded.inline,html.embedded.inline body{background:transparent}
+html.embedded.inline main{width:100%;margin:0;padding:4px 4px 10px;background:transparent;border:0;border-radius:0}
+html.inline h1,html.inline .intro{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;margin:0;padding:0}
+html.inline form{gap:10px}
+html.inline .field span{font-size:14px;letter-spacing:-.01em;color:#173b68}
+html.inline .field input{min-height:47px;padding:8px 13px;background:#ffffffa8;border:1px solid transparent;border-bottom-color:#9bb2d0;border-radius:11px;color:#101620}
+html.inline .field input::placeholder{color:#546781;opacity:1}
+html.inline .field input:focus{background:#fff;border-bottom-color:#1764d5}
+html.inline .consent{color:#344866;font-size:13px}
+html.inline .human-check{min-height:44px;background:#ffffff65;border:1px solid #aebfda;color:#173b68;font-weight:600}
+html.inline button{min-height:48px;border-radius:14px}
+html.inline #feedback[data-kind=success]{background:#ffffffa8}
+html.inline #help a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border:1px solid #8da6c8;border-radius:11px;text-decoration:none;font-size:14px;font-weight:650}
 </style>
 
 </head><body>
@@ -45,6 +59,15 @@ html.embedded h1{font-size:clamp(22px,6.4vw,27px);padding-right:34px}
 (() => {
  'use strict';
  if (self !== top) document.documentElement.classList.add('embedded');
+ if(self!==top&&new URLSearchParams(location.search).get('view')==='inline'){
+  document.documentElement.classList.add('inline');
+  const content=document.querySelector('main');
+  const signalSize=()=>parent.postMessage({type:'servgo-inline-size',height:Math.ceil(content.getBoundingClientRect().height)+2},'*');
+  // Only a pixel count is sent; all contact data stays in this form.
+  if(typeof ResizeObserver==='function')new ResizeObserver(signalSize).observe(content);
+  addEventListener('load',signalSize,{once:true});
+ }
+
  const form=document.querySelector('#request'), button=document.querySelector('#send'), status=document.querySelector('#feedback'), verifyBox=document.querySelector('#verification'), human=document.querySelector('#human'), indicator=document.querySelector('#verify-label');
  const name=form.elements.name, contact=form.elements.contact, consent=form.elements.consent;
  let proof='', expires=0, busy=false;
