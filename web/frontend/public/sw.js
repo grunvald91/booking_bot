@@ -111,6 +111,51 @@ self.addEventListener('activate', (event) => {
   })())
 })
 
+// Bound the wait for response headers, even if a transport ignores abort.
+const NAVIGATION_TIMEOUT_MS = 8000
+const STATIC_TIMEOUT_MS = 15000
+const CACHE_TIMEOUT_MS = 2000
+
+async function withDeadline(ms, operation) {
+  const controller = new AbortController()
+  let timer
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('ServGo network or storage deadline exceeded'))
+          controller.abort()
+        }, ms)
+      }),
+      Promise.resolve().then(() => operation(controller.signal)),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function fetchWithDeadline(request, ms) {
+  return withDeadline(ms, signal => fetch(request, { signal }))
+}
+
+async function offlineNavigation(path) {
+  try {
+    const cached = await withDeadline(CACHE_TIMEOUT_MS, async () => {
+      const cache = await activeOfflineCache()
+      if (offlineAppRoute(path)) {
+        const appShell = await cache.match('/index.html')
+        if (appShell) return appShell
+      }
+      return cache.match('/offline.html')
+    })
+    if (cached) return cached
+  } catch (_) { /* CacheStorage may be unavailable or stalled. */ }
+  return new Response('ServGo: нет соединения. Проверьте интернет и обновите страницу.', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return
@@ -119,39 +164,42 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
 
   if (request.mode === 'navigate') {
-    // Always fetch live pages when online. Offline only: serve the prebuilt,
-    // user-independent shell for BookingBot SPA routes. Never cache live HTML.
-    event.respondWith(fetch(request).catch(async () => {
-      const cache = await activeOfflineCache()
-      if (offlineAppRoute(url.pathname)) {
-        const appShell = await cache.match('/index.html')
-        if (appShell) return appShell
-      }
-      const fallback = await cache.match('/offline.html')
-      return fallback || new Response('ServGo: нет соединения', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      })
-    }))
+    // Network first. A timeout is a transport failure, NOT a permission
+    // denial. Return real HTTP responses (including 401/403) unchanged.
+    // Never cache or substitute authenticated HTML.
+    event.respondWith(fetchWithDeadline(request, NAVIGATION_TIMEOUT_MS)
+      .catch(() => offlineNavigation(url.pathname)))
     return
   }
 
-  // Do not intercept API requests or protected files. In particular:
-  // /api, /admin, /workspace, /studio, /mail, /my, /attachments.
+  // Do not intercept API requests or protected files.
   if (request.cache === 'no-store' ||
       (!PUBLIC_ICONS.has(url.pathname) && !publicStaticAsset(url.pathname))) return
 
-  event.respondWith((async () => {
-    const cache = await activeOfflineCache()
-    const cached = await cache.match(request)
-    if (cached) return cached
+  let cacheWrite = Promise.resolve()
+  const served = (async () => {
+    let cache
+    try {
+      const result = await withDeadline(CACHE_TIMEOUT_MS, async () => {
+        const active = await activeOfflineCache()
+        return { cache: active, cached: await active.match(request) }
+      })
+      cache = result.cache
+      if (result.cached) return result.cached
+    } catch (_) { /* A storage failure must not block a live asset. */ }
 
-    const response = await fetch(request)
-    if (cacheableStaticResponse(response)) {
-      try { await cache.put(request, response.clone()) } catch (_) { /* quota / private mode */ }
+    const response = await fetchWithDeadline(request, STATIC_TIMEOUT_MS)
+    if (cache && cacheableStaticResponse(response)) {
+      // Do not hold the live response until its cloned body is written.
+      // CacheStorage writes cannot be physically cancelled; a slow write
+      // does not block delivery, and only public static files enter it.
+      cacheWrite = withDeadline(CACHE_TIMEOUT_MS, () => cache.put(request, response.clone()))
+        .catch(() => {})
     }
     return response
-  })())
+  })()
+  event.respondWith(served)
+  event.waitUntil(served.then(() => cacheWrite, () => {}))
 })
 
 // Notification destinations are a small, read-only navigation contract.
