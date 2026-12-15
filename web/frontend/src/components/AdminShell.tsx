@@ -10,6 +10,7 @@ import {
 import { CreateBusinessSheet } from './CreateBusinessSheet'
 import { PwaNotice } from './PwaSettingsButton'
 import { useTheme } from '../hooks/useTheme'
+import '../styles/servgo-soft-admin.css'
 import { useOwnerMailPermission } from '../hooks/useOwnerMailPermission'
 
 // Нижняя панель: пять пунктов, которые нужны каждый день. Всё остальное —
@@ -69,7 +70,7 @@ export function AdminShell({
     navigate('/login', { replace: true })
   }
   return createPortal(
-    <div className="ds-screen" data-theme={theme}>
+    <div className="ds-screen ds-soft-admin" data-theme={theme}>
       {/* На телефоне в шапке только название и выбор бизнеса: почта, тема и
           выход живут в «Ещё», чтобы ничего не обрезалось. */}
       <header className="ds-shell-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, padding: '5px 16px', flexShrink: 0 }}>
