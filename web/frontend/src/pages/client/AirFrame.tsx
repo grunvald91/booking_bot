@@ -64,9 +64,12 @@ export function AirFrame({
   const navigate = useNavigate()
   const { pathname } = useLocation()
   // Apply the same skin to loading/error and resolved frames on these routes.
-  // Never opt login, Mail, Studio, chat or the legacy surfaces in implicitly.
+  // Explicit routes only: Mail, Studio, public blog and legacy surfaces stay independent.
   const route = pathname.replace(/\/$/, '') || '/'
-  const soft = route === '/' || route === '/my' || route === '/account' || /^\/business\/[^/]+$/.test(route)
+  const soft = ['/', '/my', '/account', '/chat', '/subscriptions', '/login', '/login/yandex', '/login/vk'].includes(route)
+    || /^\/business\/[^/]+$/.test(route)
+    || /^\/(?:rental\/)?b\/[^/]+$/.test(route)
+    || /^\/legal\/(?:privacy|consent|terms)\/[^/]+$/.test(route)
   const loggedIn = !sessionPending && !!localStorage.getItem('token')
   const role = localStorage.getItem('userRole')
   const isAdmin = loggedIn && (role === 'admin' || role === 'owner')

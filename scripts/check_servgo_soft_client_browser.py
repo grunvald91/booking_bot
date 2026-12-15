@@ -133,9 +133,71 @@ def main():
                         assert layout["boxes"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in layout["boxes"]), (route,width,layout)
                         if width in (320,390,1280):
                             page.screenshot(path=str(screenshots/f"client-{route.strip('/').replace('/','-') or 'home'}-{theme}-{width}.png"))
+                # Read-only fixtures for remaining client routes; no actual messages,
+                # purchases, receipts or provider OAuth requests.
+                page.route("**/api/ai/history?*", lambda r: r.fulfill(json={
+                    "mode":"ai","messages":[{"id":"fixture-1","role":"ai","text":"Тестовый ответ помощника с длинной строкой для проверки переноса."}],
+                }))
+                page.route("**/api/subscriptions?*", lambda r: r.fulfill(json=[
+                    {"id":91,"name":"Тестовый абонемент с длинным названием","price":15000,"validity_days":30,
+                     "sessions_count":10,"services":[{"id":11,"name":"Тестовая услуга","quantity":10}]}
+                ]))
+                page.route("**/api/my/subscriptions",lambda r:r.fulfill(json=[]))
+                page.route("**/api/bookings/by-token/soft-fixture",lambda r:r.fulfill(json={
+                    "notify_token":"soft-fixture","business_name":"Тестовая компания с длинным названием",
+                    "status":"pending_prepayment","date":"2099-12-01","time":"12:30","duration_minutes":60,
+                    "services":[{"name":"Тестовая услуга с длинным названием","is_additional":False}],
+                    "total_price":1500,"prepayment_enabled":True,"prepayment_amount":500,
+                    "require_receipt_for_prepayment":True,"payment_details":"Тестовые реквизиты",
+                }))
+                for route, ready, controls in (
+                    ("/chat?business_id=1", ".bf-chat-input", ".bf-user, .bf-chat-input button, .bf-chat-links button, .bf-chat-links a"),
+                    ("/subscriptions?business_id=1", ".ds-seg--full", ".bf-user, .ds-seg button, .ds-card .ds-btn"),
+                    ("/b/soft-fixture", ".ds-card input[type=file]", ".bf-user, .ds-card .ds-btn"),
+                    ("/legal/terms/1", ".bf-shell-page .ds-card", ".bf-user, .bf-tab"),
+                ):
+                    page.set_viewport_size({"width":390,"height":844})
+                    page.goto(url+route, wait_until="domcontentloaded")
+                    page.locator(ready).first.wait_for(timeout=15000)
+                    for width,height in SIZES:
+                        page.set_viewport_size({"width":width,"height":height})
+                        layout=page.evaluate("""selector => {
+                          const root=document.querySelector('.bf-soft-client');
+                          const frame=root.querySelector('.bf-device'), inner=root.querySelector('.bf-inner'), header=root.querySelector('.bf-topbar');
+                          const boxes=[...root.querySelectorAll(selector)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
+                          return {theme:document.documentElement.dataset.theme,
+                            overflow:frame.scrollWidth>frame.clientWidth+1||inner.scrollWidth>inner.clientWidth+1||header.scrollWidth>header.clientWidth+1,
+                            boxes:boxes.map(r=>[r.width,r.height,r.left,r.right])};
+                        }""", controls)
+                        assert layout["theme"]==theme and not layout["overflow"], (route,width,layout)
+                        assert layout["boxes"] and all(w>=43.5 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in layout["boxes"]), (route,width,layout)
+                        if width in (320,390,1280):
+                            page.screenshot(path=str(screenshots/f"client-{route.split('?')[0].strip('/').replace('/','-')}-{theme}-{width}.png"))
+                    if route.startswith("/b/"):
+                        assert page.get_by_role("button",name="Оплата отправлена ✓").is_disabled()
                 assert not writes, writes
                 assert not errors, errors
                 context.close()
+                # Public login is tested without any stored identity. Existing login
+                # smoke independently checks email, phone OTP and provider links.
+                guest=browser.new_context(viewport={"width":390,"height":844},service_workers="block",reduced_motion="reduce")
+                guest.add_init_script(f"localStorage.setItem('servgo-theme', {json.dumps(theme)})")
+                login=guest.new_page()
+                login.goto(url+"/login",wait_until="domcontentloaded")
+                login.locator(".bf-soft-client .sg-login__method").first.wait_for(timeout=15000)
+                for width,height in SIZES:
+                    login.set_viewport_size({"width":width,"height":height})
+                    result=login.evaluate("""() => {
+                      const root=document.querySelector('.bf-soft-client'), panel=root.querySelector('.sg-login');
+                      const r=panel.getBoundingClientRect(), controls=[...panel.querySelectorAll('.sg-login__method,.sg-login__provider')].map(e=>e.getBoundingClientRect());
+                      return {theme:document.documentElement.dataset.theme, left:r.left,right:r.right,
+                        width:r.width, controls:controls.map(c=>[c.width,c.height,c.left,c.right])};
+                    }""")
+                    assert result["theme"]==theme and result["left"]>=-1 and result["right"]<=width+1, (width,result)
+                    assert len(result["controls"])==5 and all(w>=44 and h>=43.5 and left>=-1 and right<=width+1 for w,h,left,right in result["controls"]), (width,result)
+                    if width in (320,390,1280):
+                        login.screenshot(path=str(screenshots/f"login-{theme}-{width}.png"))
+                guest.close()
             browser.close()
         print("SERVGO_SOFT_CLIENT_BOOKING_OK")
     finally:
