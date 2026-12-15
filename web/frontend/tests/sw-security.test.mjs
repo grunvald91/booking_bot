@@ -15,12 +15,14 @@ function response(body, type = 'text/plain', headers = {}) {
   return value
 }
 
-function createHarness(network = async () => response('live'), { failBundle = false, windows = [] } = {}) {
+function createHarness(network = async () => response('live'), { failBundle = false, windows = [], fakeTimers = false } = {}) {
   const listeners = new Map()
   const entries = new Map()
   const networkRequests = []
   const opened = []
   const notifications = []
+  const timers = new Map()
+  let timerId = 0
   let skippedWaiting = false
   let failNextBundle = failBundle
   const key = (request) => new URL(typeof request === 'string' ? request : request.url, ORIGIN).href
@@ -70,17 +72,20 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     registration: { showNotification: async (...args) => { notifications.push(args) } },
   }
 
-  const fetch = async (request) => {
+  const fetch = async (request, options) => {
     networkRequests.push(request)
     if (request === '/offline-assets.json') {
       return new Response(JSON.stringify(['/assets/app-123.js', '/assets/app-123.css']), {
         headers: { 'Content-Type': 'application/json' },
       })
     }
-    return network(request)
+    return network(request, options)
   }
 
-  runInNewContext(script, { self, caches, fetch, URL, Response })
+  runInNewContext(script, { self, caches, fetch, URL, Response, AbortController,
+    setTimeout: fakeTimers ? (fn, ms) => { const id = ++timerId; timers.set(id, {fn, ms}); return id } : setTimeout,
+    clearTimeout: fakeTimers ? id => timers.delete(id) : clearTimeout,
+  })
 
   function dispatch(name, data = {}) {
     const waits = []
@@ -107,7 +112,13 @@ function createHarness(network = async () => response('live'), { failBundle = fa
     return pointer ? pointer.text() : 'servgo-pwa-v4'
   }
   return {
-    dispatch, request, caches, entries, networkRequests, self, opened, notifications,
+    dispatch, request, caches, entries, networkRequests, self, opened, notifications, timers,
+    expire(ms) {
+      const match = [...timers.entries()].find(([, timer]) => timer.ms === ms)
+      assert.ok(match, 'no active deadline for ' + ms)
+      timers.delete(match[0])
+      match[1].fn()
+    },
     hasActivatedNewWorker: () => skippedWaiting,
     setFailBundle: value => { failNextBundle = value },
     activeCacheName,
@@ -338,4 +349,77 @@ test('Studio notification uses only the canonical authenticated workspace', asyn
     await h.dispatch('notificationclick',{notification:{data:{url},close(){}}}).done
     assert.deepEqual(h.opened,[ORIGIN+expected])
   }
+})
+
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('stalled navigation aborts at its deadline and the next navigation uses the live network', async () => {
+  let signal, attempts = 0
+  const h = createHarness(async (_req, opts) => {
+    signal = opts.signal
+    return ++attempts === 1 ? new Promise(() => {}) : response('live again', 'text/html')
+  }, {fakeTimers:true})
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const waiting = h.request('/admin/schedule')
+  await tick()
+  h.expire(8000)
+  assert.equal(await (await waiting).text(), 'public asset')
+  assert.equal(signal.aborted, true)
+  assert.equal(await (await h.request('/admin/schedule')).text(), 'live again')
+  assert.equal(h.timers.size, 0)
+})
+
+test('stalled private workspace receives only neutral offline page, never the SPA or private HTML', async () => {
+  const h = createHarness(() => new Promise(() => {}), {fakeTimers:true})
+  await h.dispatch('install').done
+  await h.dispatch('activate').done
+  const waiting = h.request('/workspace/mail/inbox')
+  await tick()
+  h.expire(8000)
+  assert.match(await (await waiting).text(), /Нет соединения с ServGo/)
+  assert.equal(await (await h.activeCache()).match('/workspace/mail/inbox'), undefined)
+})
+
+test('HTTP access denial is returned as-is and not replaced by offline content', async () => {
+  for (const status of [401,403]) {
+    const h = createHarness(async () => new Response('denied', {status}))
+    await h.dispatch('install').done
+    await h.dispatch('activate').done
+    const served = await h.request('/admin/schedule')
+    assert.equal(served.status, status)
+    assert.equal(await served.text(), 'denied')
+  }
+})
+
+test('cache failure never blocks a live public asset or an offline fallback', async () => {
+  const h = createHarness(async () => response('live asset','application/javascript'))
+  h.caches.open = async () => { throw Error('Cache unavailable') }
+  assert.equal(await (await h.request('/assets/new.js',{mode:'cors'})).text(),'live asset')
+  const offline = createHarness(async () => { throw Error('offline') })
+  offline.caches.open = async () => { throw Error('Cache unavailable') }
+  assert.equal((await offline.request('/my')).status,503)
+})
+
+test('uncached asset timeout does not wait forever even if transport ignores abort', async () => {
+  let signal
+  const h = createHarness((_req,opts) => { signal=opts.signal; return new Promise(() => {}) }, {fakeTimers:true})
+  const waiting = h.request('/assets/new.js',{mode:'cors'})
+  const rejected = assert.rejects(waiting,/deadline exceeded/)
+  await tick()
+  h.expire(15000)
+  await rejected
+  assert.equal(signal.aborted,true)
+  assert.equal(h.timers.size,0)
+})
+
+test('stalled cache read falls back to live public network', async () => {
+  const h = createHarness(async () => response('fresh','application/javascript'), {fakeTimers:true})
+  h.caches.open = () => new Promise(() => {})
+  const waiting = h.request('/assets/new.js',{mode:'cors'})
+  await tick()
+  h.expire(2000)
+  assert.equal(await (await waiting).text(),'fresh')
+  assert.equal(h.timers.size,0)
 })
