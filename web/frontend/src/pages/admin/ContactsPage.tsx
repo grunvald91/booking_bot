@@ -310,7 +310,7 @@ function ContactsWorkspace({ businessId }: { businessId: number }) {
               value={search} onChange={e => setSearch(e.target.value)} />
             {search && <button aria-label="Очистить поиск" onClick={() => setSearch('')}><X size={16} /></button>}
           </div>
-          <button className="ds-btn ds-btn--primary crm-add" onClick={() => setEditor('new')}><Plus size={17} /><span>Добавить</span></button>
+          <button className="ds-btn ds-btn--primary crm-add" aria-label="Добавить контакт" onClick={() => setEditor('new')}><Plus size={17} /><span>Добавить</span></button>
         </div>
         <div className="crm-filters" role="group" aria-label="Фильтр клиентов">
           {FILTERS.map(f => <button key={f.value} className={'ds-chip' + (filter === f.value ? ' active' : '')}

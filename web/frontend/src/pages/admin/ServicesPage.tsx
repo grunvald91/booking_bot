@@ -310,14 +310,13 @@ export function ServicesPage() {
   const renderServiceCard = (service: Service, group: Service[], idx: number) => (
     <div
       key={service.id}
+      className="soft-catalog-row"
       style={{
         padding: '10px 2px 9px',
         borderBottom: '1px solid var(--s-line)',
-        opacity: service.is_active ? 1 : 0.55,
-        transition: 'opacity 0.2s ease',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+      <div className="soft-catalog-main" style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span className="ds-h3">{service.name}</span>
@@ -331,7 +330,7 @@ export function ServicesPage() {
           {service.description && (
             <p className="ds-sub" style={{ marginTop: 2 }}>{service.description}</p>
           )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6 }}>
+          <div className="soft-catalog-meta" style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6 }}>
             <span style={{ fontSize: 12.5, fontWeight: 550, color: 'var(--s-text)' }}>
               {formatPrice(service.price, service.is_hourly_price)}
               {service.pricing_type === 'per_person' && (
@@ -350,7 +349,7 @@ export function ServicesPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+        <div className="soft-catalog-actions" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {/* Reorder buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginRight: 2 }}>
             <button
@@ -404,6 +403,7 @@ export function ServicesPage() {
     return (
       <AdminShell
         title="Услуги"
+      pageClassName="soft-services-page"
         headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
@@ -419,6 +419,7 @@ export function ServicesPage() {
   return (
     <AdminShell
       title="Услуги"
+      pageClassName="soft-services-page"
       headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
     >
       {/* Каталог: краткая сводка по реальному списку */}

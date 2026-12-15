@@ -137,3 +137,81 @@
 @media (prefers-reduced-motion: reduce) {
   .ds-soft-admin .ds-biz-select > svg { transition: none !important; }
 }
+
+
+/* Working sections — same shell, only local layout and visual semantics.
+ * Keep status text and business actions unchanged. */
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) {
+  min-width: 0;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) > .ds-context {
+  flex: 0 0 auto; justify-content: flex-start; min-height: 0;
+  gap: var(--sg-soft-space-sm); padding-block: 8px 16px;
+}
+.ds-soft-admin :is(.soft-services-page,.soft-employees-page,.soft-analytics-page,.soft-settings-page,.crm-page) > .ds-context .ds-context-help {
+  display: block; font-size: 13px; overflow-wrap: anywhere;
+}
+.ds-soft-admin :is(.soft-catalog-row,.soft-employee-row) {
+  padding: 12px !important; background: var(--s-surface);
+  border: 0 !important; border-radius: var(--r-xl); margin-bottom: 8px; min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-catalog-meta { flex-wrap: wrap; }
+.ds-soft-admin .soft-catalog-actions { flex-wrap: wrap; }
+.ds-soft-admin .soft-catalog-actions :is(.ds-btn,.ds-icon-btn),
+.ds-soft-admin .soft-employee-meta button,
+.ds-soft-admin .crm-page :is(.crm-add,.crm-inline-action,.crm-back,.crm-dialog-header .ds-icon-btn,.ds-btn--sm,.ds-chip) {
+  min-width: var(--sg-soft-touch); min-height: var(--sg-soft-touch);
+}
+.ds-soft-admin .soft-catalog-actions :is(.ds-btn,.ds-icon-btn) { border-radius: var(--r-md); }
+.ds-soft-admin .soft-catalog-actions .ds-icon-btn:disabled { opacity: .4; cursor: default; }
+.ds-soft-admin .soft-employee-meta button { justify-content: center; padding-inline: 8px; }
+.ds-soft-admin .crm-page :is(.crm-search,.crm-contact-row) {
+  min-height: var(--sg-soft-touch); border-radius: var(--r-md);
+}
+.ds-soft-admin .crm-page .crm-chevron { width: 14px; height: 14px; stroke-width: 1.5; opacity: .65; }
+.ds-soft-admin .crm-page .crm-search button { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.ds-soft-admin .crm-page .crm-add { min-width: var(--sg-soft-touch); }
+.ds-soft-admin .crm-page .crm-dialog { border-radius: var(--r-xl); }
+.ds-soft-admin .crm-page .crm-inline-action { padding-inline: 4px; }
+.ds-soft-admin .crm-page .crm-filters { gap: var(--sg-soft-space-sm); }
+.ds-soft-admin .soft-analytics-page .ds-stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px !important; }
+.ds-soft-admin .soft-analytics-page .soft-kpi-card { min-width: 0; overflow-wrap: anywhere; background: var(--s-surface); }
+.ds-soft-admin .soft-analytics-page .soft-kpi-card > p { font-weight: 550 !important; }
+.ds-soft-admin .soft-analytics-page .ds-seg--full button { min-height: var(--sg-soft-touch); min-width: 0; }
+.ds-soft-admin .soft-settings-page .ds-form-narrow { gap: 12px !important; }
+.ds-soft-admin .soft-settings-page .ds-form-narrow > section {
+  background: var(--s-surface); border-radius: var(--r-xl);
+  padding: 16px !important; border: 0 !important; min-width: 0; overflow-wrap: anywhere;
+}
+.ds-soft-admin .soft-settings-page .ds-form-narrow .ds-field { margin-bottom: 16px; }
+.ds-soft-admin .soft-settings-page .ds-field-row > .ds-input { min-width: 0; }
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row { min-height: 44px; padding-block: 8px; }
+.ds-soft-admin :is(.soft-services-page,.soft-settings-page) .ds-toggle-row > .ds-toggle::after {
+  content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px;
+  transform: translate(-50%,-50%);
+}
+@media (max-width: 899px) {
+  .ds-soft-admin .soft-catalog-main { flex-direction: column; align-items: stretch !important; }
+  .ds-soft-admin .soft-catalog-actions { width: 100%; justify-content: flex-end; gap: 4px; }
+  .ds-soft-admin .soft-catalog-main .soft-catalog-actions > div { flex-direction: row !important; margin-right: auto !important; }
+  .ds-soft-admin .soft-employee-main { flex-wrap: wrap; }
+  .ds-soft-admin .soft-employee-main .soft-catalog-actions { flex-basis: 100%; }
+  .ds-soft-admin .soft-employee-meta { margin-left: 0 !important; }
+  .ds-soft-admin .crm-page .crm-contact-text > strong { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (min-width: 900px) {
+  .ds-soft-admin .soft-analytics-page .ds-stats-grid { grid-template-columns: repeat(4,minmax(0,1fr)) !important; }
+}
+@media (forced-colors: active) {
+  .ds-soft-admin .crm-page .crm-chevron { opacity: 1; }
+}
+
+.ds-soft-admin .soft-settings-toggle::before {
+  content: ""; position: absolute; inset: 8px 0; border-radius: 999px;
+  background: var(--s-surface-3); pointer-events: none;
+}
+.ds-soft-admin .soft-settings-toggle[aria-checked="true"]::before { background: var(--s-accent); }
+@media (prefers-reduced-motion: reduce) {
+  .ds-soft-admin .soft-settings-toggle > span { transition: none !important; }
+}

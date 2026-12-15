@@ -83,6 +83,53 @@ def main():
                         page.screenshot(path=str(screenshots / f"admin-{theme}-{width}.png"))
                     if width == 1280:
                         page.screenshot(path=str(screenshots / f"admin-{theme}-{width}.png"))
+                # Actual admin routes, synthetic API fixtures only. Do not write bookings/settings.
+                page.route("**/api/admin/businesses/1/services", lambda r: r.fulfill(json=[
+                    {"id": 11, "name": "Услуга с длинным названием для проверки", "description": "Описание услуги", "price": 1234567,
+                     "duration_minutes": 60, "is_active": True, "is_additional": False, "pricing_type": "fixed"},
+                    {"id": 12, "name": "Неактивная услуга", "price": 500, "duration_minutes": 30, "is_active": False, "is_additional": False},
+                ]))
+                page.route("**/api/admin/businesses/1/employees*", lambda r: r.fulfill(json=[
+                    {"id": 21, "name": "Мастер с длинным именем для проверки", "role": "master", "is_active": True,
+                     "specialization": "Длинное название специализации"},
+                    {"id": 22, "name": "Неактивный мастер", "role": "master", "is_active": False},
+                ]))
+                page.route("**/api/admin/businesses/1/detail", lambda r: r.fulfill(json={
+                    "id": 1, "name": "Тестовая компания", "business_type": "salon", "allow_multiple_services": False,
+                    "working_hours_start": "09:00", "working_hours_end": "18:00",
+                }))
+                page.route("**/api/admin/businesses/1/contacts?*", lambda r: r.fulfill(json={
+                    "items": [{"key": "m:1", "name": "Тестовый клиент с длинным именем", "stage": "active",
+                               "phone": "+70000000000", "bookings_count": 1}], "total": 1, "page": 1, "page_size": 50,
+                }))
+                page.route("**/api/admin/analytics/1/overview?*", lambda r: r.fulfill(json={
+                    "kpis": {"revenue": 1234567, "revenue_prev": 1000000, "bookings": 24, "bookings_prev": 20,
+                             "avg_check": 51440, "avg_check_prev": 50000, "load_percent": 45, "load_percent_prev": 40},
+                    "daily": [], "top_services": [], "top_employees": [],
+                }))
+                for suffix, ready, controls in (
+                    ("services", ".soft-catalog-row", ".soft-catalog-actions button"),
+                    ("employees", ".soft-employee-row", ".soft-catalog-actions button"),
+                    ("contacts", ".crm-contact-row", ".crm-add, .crm-filters button"),
+                    ("analytics", ".soft-kpi-card", ".ds-seg--full button"),
+                    ("settings", ".soft-settings-toggle", ".soft-settings-toggle"),
+                ):
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    page.goto(url + "/admin/" + suffix, wait_until="domcontentloaded")
+                    page.locator(ready).first.wait_for(timeout=15000)
+                    for width, height in ((320, 600), (360, 800), (390, 844), (430, 900), (768, 900), (1280, 900)):
+                        page.set_viewport_size({"width": width, "height": height})
+                        geometry = page.evaluate("""selector => {
+                          const root = document.querySelector('.ds-soft-admin');
+                          const scroller = root.querySelector('.ds-shell-content');
+                          const targets = [...root.querySelectorAll(selector)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0 && r.height>0);
+                          return {theme:root.dataset.theme, overflow:scroller.scrollWidth>scroller.clientWidth+1,
+                            targets:targets.map(r=>[r.width,r.height])};
+                        }""", controls)
+                        assert geometry["theme"] == theme and not geometry["overflow"], (suffix, width, geometry)
+                        assert geometry["targets"] and all(w >= 43.5 and h >= 43.5 for w,h in geometry["targets"]), (suffix,width,geometry)
+                        if width in (390,1280):
+                            page.screenshot(path=str(screenshots / f"{suffix}-{theme}-{width}.png"))
                 assert not errors, errors
                 ctx.close()
             browser.close()

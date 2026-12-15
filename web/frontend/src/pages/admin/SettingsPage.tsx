@@ -59,24 +59,26 @@ function reminderLabel(minutes: number) {
   return `${minutes} мин.`
 }
 
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
+      className="soft-settings-toggle"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
       style={{
         position: 'relative',
         display: 'inline-flex',
-        height: 28,
+        height: 44,
         width: 48,
         flexShrink: 0,
         cursor: 'pointer',
         borderRadius: 999,
         border: 'none',
         transition: 'background 0.2s ease',
-        background: checked ? 'var(--s-accent)' : 'var(--s-surface-3)',
+        background: 'transparent',
       }}
     >
       <span
@@ -89,7 +91,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean
           background: '#fff',
           boxShadow: '0 1px 4px rgba(0,0,0,0.25)',
           position: 'absolute',
-          top: 4,
+          top: 12,
           left: checked ? 24 : 4,
           transition: 'left 0.2s ease',
         }}
@@ -528,6 +530,7 @@ export function SettingsPage() {
     return (
       <AdminShell
         title="Настройки"
+        pageClassName="soft-settings-page"
         headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
       >
         <PwaSettingsButton className="sg-pwa-entry" />
@@ -544,6 +547,7 @@ export function SettingsPage() {
   return (
     <AdminShell
       title="Настройки"
+        pageClassName="soft-settings-page"
       headerExtra={<BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />}
     >
       <PwaSettingsButton className="sg-pwa-entry" />
@@ -620,6 +624,7 @@ export function SettingsPage() {
                   <div className="ds-caption">Telegram и PWA, если уведомления разрешены на устройстве</div>
                 </div>
                 <Toggle
+                  label={group.title}
                   checked={form[group.enabledField] ?? true}
                   onChange={(value) => updateField(group.enabledField, value)}
                 />
@@ -1280,7 +1285,7 @@ export function SettingsPage() {
               <div className="ds-text" style={{ fontWeight: 600 }}>Показывать документы и требовать отдельные согласия</div>
               <p className="ds-caption" style={{ marginTop: 3 }}>После включения клиент не сможет завершить запись без двух самостоятельных подтверждений.</p>
             </div>
-            <Toggle checked={form.legal_documents_enabled ?? false} onChange={(v) => updateField('legal_documents_enabled', v)} />
+            <Toggle label="Показывать документы и требовать отдельные согласия" checked={form.legal_documents_enabled ?? false} onChange={(v) => updateField('legal_documents_enabled', v)} />
           </div>
 
           {businessId && (
@@ -1307,7 +1312,7 @@ export function SettingsPage() {
               <div className="ds-text" style={{ fontWeight: 600 }}>Пускать администраторов в маркетинговую студию</div>
               <p className="ds-caption" style={{ marginTop: 3 }}>Администраторы заведения смогут работать с постами, контент-планом и видео. Управлять доступом и удалять компанию можете только вы.</p>
             </div>
-            <Toggle checked={form.studio_admin_access ?? false} onChange={handleStudioAccess} />
+            <Toggle label="Пускать администраторов в маркетинговую студию" checked={form.studio_admin_access ?? false} onChange={handleStudioAccess} />
           </div>
           {businessId && <p className="ds-caption" style={{ marginTop: 10 }}>Номер вашего заведения для подключения к студии: <b>{businessId}</b></p>}
         </section>
@@ -1329,6 +1334,7 @@ export function SettingsPage() {
           >
             <span className="ds-text" style={{ fontWeight: 600 }}>Включить предоплату</span>
             <Toggle
+              label="Включить предоплату"
               checked={form.prepayment_enabled ?? false}
               onChange={(v) => updateField('prepayment_enabled', v)}
             />
@@ -1387,6 +1393,7 @@ export function SettingsPage() {
               >
                 <span className="ds-text" style={{ fontWeight: 600 }}>Требовать чек</span>
                 <Toggle
+                  label="Требовать чек"
                   checked={form.require_receipt_for_prepayment ?? false}
                   onChange={(v) => updateField('require_receipt_for_prepayment', v)}
                 />

@@ -362,6 +362,7 @@ export function EmployeesPage() {
   return (
     <AdminShell
       title={isVenueRental ? "Залы" : "Мастера"}
+      pageClassName="soft-employees-page"
       headerExtra={
         <BusinessSelector businesses={businesses} selectedId={businessId} onSelect={selectBusiness} />
       }
@@ -411,9 +412,10 @@ export function EmployeesPage() {
             return (
               <div
                 key={emp.id}
-                style={{ padding: '10px 3px 11px', borderBottom: '1px solid var(--s-line)', opacity: emp.is_active === false ? 0.6 : 1 }}
+                className="soft-employee-row"
+                style={{ padding: '10px 3px 11px', borderBottom: '1px solid var(--s-line)' }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="soft-employee-main" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   {/* Avatar */}
                   <div style={{
                     width: 44, height: 44, borderRadius: isVenueRental ? 13 : '50%', flexShrink: 0, overflow: 'hidden',
@@ -447,7 +449,7 @@ export function EmployeesPage() {
                   </div>
 
                   {/* Action controls */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  <div className="soft-catalog-actions" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                     <button
                       onClick={() => toggleActive(emp.id)}
                       className={`ds-btn ds-btn--sm ${emp.is_active !== false ? 'ds-badge--completed' : 'ds-badge--cancelled'}`}
@@ -475,7 +477,7 @@ export function EmployeesPage() {
                 </div>
 
                 {/* Info badges row */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 9, marginLeft: 54 }}>
+                <div className="soft-employee-meta" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 9, marginLeft: 54 }}>
                   {/* Role badge */}
                   <span className={`ds-badge ${badge.variant}`}>{badge.label}</span>
 
