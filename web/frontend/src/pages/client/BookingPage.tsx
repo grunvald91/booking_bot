@@ -829,6 +829,13 @@ function BookingPageInner() {
   const handleSubmit = async () => {
     if (!selectedDate || !selectedTime || !businessId) return
 
+    // An explicitly offline browser must not attempt a booking mutation.
+    // Keep the form intact and let the user submit deliberately after reconnect.
+    if (navigator.onLine === false) {
+      setBookingError('Нет соединения. Данные записи сохранены на экране. После восстановления связи нажмите «Оформить запись».')
+      return
+    }
+
     // Валидация контактов: подсветить пустые поля и сфокусировать первое
     const errs: { name?: boolean; phone?: boolean; email?: boolean } = {}
     if (!clientName.trim()) errs.name = true
