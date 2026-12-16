@@ -328,6 +328,10 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as foreign:
                     await client_booking_result(db, owner, key)
                 self.assertEqual(foreign.exception.status_code, 404)
+                with self.assertRaises(HTTPException) as expired:
+                    await create_booking(fixed, db, None, "d" * 64, "Bearer expired")
+                self.assertEqual(expired.exception.status_code, 401)
+                self.assertEqual(len((await db.scalars(select(Booking))).all()), 1)
                 self.assertEqual(notify.await_count, 1)
 
 
