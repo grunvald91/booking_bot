@@ -713,6 +713,7 @@ async def _incompatible_resource_services(
 
 _BOOKING_RECEIPT_HEADERS = {"Cache-Control": "private, no-store"}
 _BookingKey = Annotated[Optional[str], Header(alias="X-Booking-Request-Id", pattern=r"^[0-9a-f]{64}$")]
+_BookingAuthorization = Annotated[Optional[str], Header(alias="Authorization")]
 
 
 def _booking_key_digest(key: str) -> str:
@@ -762,8 +763,11 @@ async def client_booking_result(
     db: AsyncSession = Depends(get_db),
     user: Optional[User] = Depends(get_current_user_optional),
     request_id: _BookingKey = None,
+    authorization: _BookingAuthorization = None,
 ):
     """Read the exact receipt without performing a new booking or notification."""
+    if authorization and user is None:
+        raise _receipt_error(401, "Сеанс доступа истёк")
     if not request_id:
         raise _receipt_error(404, "Квитанция не найдена")
     row = await db.get(ClientBookingRequest, _booking_key_digest(request_id))
@@ -778,9 +782,14 @@ async def create_booking(
     db: AsyncSession = Depends(get_db),
     user: Optional[User] = Depends(get_current_user_optional),
     request_id: _BookingKey = None,
+    authorization: _BookingAuthorization = None,
 ):
     if not request_id:
         return await create_booking_visit(body, db, user)
+    # Optional legacy authentication may fall back to a guest. A keyed
+    # operation must not change its principal after an expired session.
+    if authorization and user is None:
+        raise _receipt_error(401, "Сеанс доступа истёк")
     digest = _booking_key_digest(request_id)
     fingerprint = _booking_fingerprint(request_id, body)
     actor_id = user.id if user else None
@@ -867,7 +876,7 @@ async def create_booking_visit(
             body.client_name or "Web Client",
             body.client_phone,
             client_email,
-            commit=request_receipt is None,
+            **({"commit": False} if request_receipt is not None else {}),
         )
     elif client_email and booking_user.email != client_email:
         # Keep the email the client explicitly supplied for future reminders.
