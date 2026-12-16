@@ -4,9 +4,11 @@ Client-facing routes: browse businesses, view slots, create/cancel bookings.
 
 from datetime_utils import utc_now
 from datetime import datetime, date, time, timedelta
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -15,8 +17,8 @@ import httpx
 import uuid
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException, Query, File, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, File, UploadFile
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select, func, and_, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +26,7 @@ from sqlalchemy.orm import selectinload
 
 from ..photo_transport import create_photo_client
 from ..database import get_db, Business, Service, Employee, EmployeeService, Booking, User, VenueTimePricing
-from database.models import SeoBookingAttribution
+from database.models import ClientBookingRequest, SeoBookingAttribution
 from ..seo_referrals import article_booking_link, read_reference
 from ..deps import get_current_user, get_current_user_optional
 from database.crud import get_or_create_guest_user
@@ -709,17 +711,116 @@ async def _incompatible_resource_services(
 
 # ---------- POST /bookings ----------
 
+_BOOKING_RECEIPT_HEADERS = {"Cache-Control": "private, no-store"}
+_BookingKey = Annotated[Optional[str], Header(alias="X-Booking-Request-Id", pattern=r"^[0-9a-f]{64}$")]
+
+
+def _booking_key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("ascii")).hexdigest()
+
+
+def _booking_fingerprint(key: str, body: CreateBookingIn) -> str:
+    # Salt the payload fingerprint with the secret operation credential.
+    payload = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hmac.new(key.encode("ascii"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _receipt_error(status: int, detail: str):
+    return HTTPException(status, detail=detail, headers=_BOOKING_RECEIPT_HEADERS)
+
+
+def _booking_response(bookings: list[BookingOut]):
+    return JSONResponse([item.model_dump(mode="json") for item in bookings],
+                        headers=_BOOKING_RECEIPT_HEADERS)
+
+
+async def _read_client_receipt(db: AsyncSession, row: ClientBookingRequest, actor_id: Optional[int]):
+    if row.actor_id != actor_id:
+        raise _receipt_error(404, "Квитанция не найдена")
+    if not row.booking_ids or row.client_id is None:
+        raise _receipt_error(409, "Результат операции пока неизвестен")
+    rows = (await db.scalars(select(Booking).where(
+        Booking.id.in_(row.booking_ids),
+        Booking.business_id == row.business_id,
+        Booking.client_id == row.client_id,
+    ).options(selectinload(Booking.business), selectinload(Booking.service),
+              selectinload(Booking.employee)))).all()
+    by_id = {booking.id: booking for booking in rows}
+    if set(by_id) != set(row.booking_ids):
+        # A previous operation is not permission to create a replacement.
+        raise _receipt_error(410, "Запись была создана, но больше недоступна")
+    result = []
+    for booking_id in row.booking_ids:
+        booking = by_id[booking_id]
+        can_c, can_r = _can_modify_booking(booking)
+        result.append(_booking_to_out(booking, can_cancel=can_c, can_reschedule=can_r))
+    return _booking_response(result)
+
+
+@router.get("/bookings/result", response_model=List[BookingOut])
+async def client_booking_result(
+    db: AsyncSession = Depends(get_db),
+    user: Optional[User] = Depends(get_current_user_optional),
+    request_id: _BookingKey = None,
+):
+    """Read the exact receipt without performing a new booking or notification."""
+    if not request_id:
+        raise _receipt_error(404, "Квитанция не найдена")
+    row = await db.get(ClientBookingRequest, _booking_key_digest(request_id))
+    if row is None:
+        raise _receipt_error(404, "Квитанция не найдена")
+    return await _read_client_receipt(db, row, user.id if user else None)
+
+
 @router.post("/bookings", response_model=List[BookingOut])
 async def create_booking(
     body: CreateBookingIn,
     db: AsyncSession = Depends(get_db),
     user: Optional[User] = Depends(get_current_user_optional),
+    request_id: _BookingKey = None,
 ):
-    return await create_booking_visit(body, db, user)
+    if not request_id:
+        return await create_booking_visit(body, db, user)
+    digest = _booking_key_digest(request_id)
+    fingerprint = _booking_fingerprint(request_id, body)
+    actor_id = user.id if user else None
+
+    async def replay(prior):
+        if (prior.actor_id != actor_id or prior.business_id != body.business_id
+                or not hmac.compare_digest(prior.fingerprint, fingerprint)):
+            raise _receipt_error(409, "Квитанция не соответствует запросу")
+        return await _read_client_receipt(db, prior, actor_id)
+
+    prior = await db.get(ClientBookingRequest, digest)
+    if prior is not None:
+        return await replay(prior)
+
+    # The unique key claim is in the SAME transaction as all booking rows.
+    # A concurrent identical request waits for the winner's commit, then reads
+    # its receipt. A rolled-back attempt leaves neither a claim nor a booking.
+    receipt = ClientBookingRequest(key_digest=digest, business_id=body.business_id,
+                                   actor_id=actor_id, fingerprint=fingerprint,
+                                   booking_ids=[])
+    db.add(receipt)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        prior = await db.get(ClientBookingRequest, digest)
+        if prior is None:
+            raise
+        return await replay(prior)
+    try:
+        result = await create_booking_visit(body, db, user, request_receipt=receipt)
+    except Exception:
+        await db.rollback()
+        raise
+    return _booking_response(result)
 
 
 async def create_booking_visit(
     body: CreateBookingIn, db: AsyncSession, user: Optional[User], *, commit: bool = True,
+    request_receipt: Optional[ClientBookingRequest] = None,
 ):
     """Create a complete visit atomically under one resource lock."""
     biz_result = await db.execute(select(Business).where(Business.id == body.business_id))
@@ -766,6 +867,7 @@ async def create_booking_visit(
             body.client_name or "Web Client",
             body.client_phone,
             client_email,
+            commit=request_receipt is None,
         )
     elif client_email and booking_user.email != client_email:
         # Keep the email the client explicitly supplied for future reminders.
@@ -947,6 +1049,10 @@ async def create_booking_visit(
                     await db.flush()
             except SQLAlchemyError as exc:
                 logger.warning("SEO referral attribution skipped: %s", type(exc).__name__)
+        if request_receipt is not None:
+            await db.flush()
+            request_receipt.client_id = booking_user.id
+            request_receipt.booking_ids = [booking.id for booking in created_bookings]
         if commit:
             await db.commit()
         else:
