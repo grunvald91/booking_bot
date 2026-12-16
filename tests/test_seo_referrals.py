@@ -247,5 +247,89 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 403)
 
 
+    async def test_client_booking_receipt_survives_lost_response_and_replays_series(self):
+        import json
+        from fastapi import HTTPException
+        from database.models import ClientBookingRequest
+        from web.api.routes.client import create_booking, client_booking_result
+
+        key = "a" * 64
+        body = CreateBookingIn(business_id=self.business_id,
+                               service_ids=self.service_ids,
+                               date=date.today() + timedelta(days=14),
+                               time="10:00", repeat_weeks=2)
+        with patch("web.api.routes.client.notify_created_visit", new_callable=AsyncMock) as notify:
+            async with self.sessions() as db:
+                owner = await db.get(User, self.owner_id)
+                first = await create_booking(body, db, owner, key)
+                first_rows = json.loads(first.body)
+                self.assertEqual(len(first_rows), 4)
+                self.assertEqual(first.headers["cache-control"], "private, no-store")
+            # A different database session represents a browser whose response was lost.
+            async with self.sessions() as db:
+                owner = await db.get(User, self.owner_id)
+                recovered = await client_booking_result(db, owner, key)
+                replay = await create_booking(body, db, owner, key)
+                self.assertEqual(json.loads(recovered.body), first_rows)
+                self.assertEqual(json.loads(replay.body), first_rows)
+                self.assertEqual(len((await db.scalars(select(Booking))).all()), 4)
+                receipt = (await db.scalars(select(ClientBookingRequest))).one()
+                self.assertNotEqual(receipt.key_digest, key)
+                self.assertEqual(receipt.booking_ids, [b["id"] for b in first_rows])
+                changed = body.model_copy(update={"time":"11:00"})
+                with self.assertRaises(HTTPException) as conflict:
+                    await create_booking(changed, db, owner, key)
+                self.assertEqual(conflict.exception.status_code, 409)
+                with self.assertRaises(HTTPException) as foreign:
+                    await client_booking_result(db, None, key)
+                self.assertEqual(foreign.exception.status_code, 404)
+                self.assertEqual(notify.await_count, 1)
+                await db.delete(await db.get(Booking, first_rows[0]["id"]))
+                await db.commit()
+            async with self.sessions() as db:
+                owner = await db.get(User, self.owner_id)
+                with self.assertRaises(HTTPException) as deleted:
+                    await create_booking(body, db, owner, key)
+                self.assertEqual(deleted.exception.status_code, 410)
+                self.assertEqual(len((await db.scalars(select(Booking))).all()), 3)
+                self.assertEqual(notify.await_count, 1)
+
+    async def test_guest_receipt_rolls_back_with_failed_visit_and_replays_once(self):
+        import json
+        from fastapi import HTTPException
+        from database.models import ClientBookingRequest
+        from web.api.routes.client import create_booking, client_booking_result
+
+        key = "b" * 64
+        body = CreateBookingIn(business_id=self.business_id, service_ids=[999999],
+                               date=date.today() + timedelta(days=15), time="11:00",
+                               client_name="Тестовый гость", client_phone="+79000000001")
+        with patch("web.api.routes.client.notify_created_visit", new_callable=AsyncMock) as notify:
+            async with self.sessions() as db:
+                with self.assertRaises(HTTPException) as invalid:
+                    await create_booking(body, db, None, key)
+                self.assertEqual(invalid.exception.status_code, 404)
+                self.assertEqual((await db.scalars(select(ClientBookingRequest))).all(), [])
+                self.assertEqual(len((await db.scalars(select(User))).all()), 1)
+            fixed = body.model_copy(update={"service_ids":[self.service_ids[0]]})
+            async with self.sessions() as db:
+                first = await create_booking(fixed, db, None, key)
+            async with self.sessions() as db:
+                receipt = await client_booking_result(db, None, key)
+                self.assertEqual(json.loads(first.body), json.loads(receipt.body))
+                replay = await create_booking(fixed, db, None, key)
+                self.assertEqual(json.loads(replay.body), json.loads(receipt.body))
+                self.assertEqual(len((await db.scalars(select(Booking))).all()), 1)
+                self.assertEqual(len((await db.scalars(select(User))).all()), 2)
+                with self.assertRaises(HTTPException) as missing:
+                    await client_booking_result(db, None, "c" * 64)
+                self.assertEqual(missing.exception.status_code, 404)
+                owner = await db.get(User, self.owner_id)
+                with self.assertRaises(HTTPException) as foreign:
+                    await client_booking_result(db, owner, key)
+                self.assertEqual(foreign.exception.status_code, 404)
+                self.assertEqual(notify.await_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
