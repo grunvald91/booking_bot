@@ -165,6 +165,49 @@ async def run(mode):
         result = dict(business_id=b, history=len(all_rows)-len(month), first_month=len(month), staff=len(STAFF), services=len(SERVICES),
                       all_fictional=True, public_catalog=False, first_month_status=dict(Counter(r.status for r in month)),
                       first_month_distinct_clients=len({r.client_id for r in month}))
+        if mode == 'inspect':
+            assert b == 18, 'Unexpected salon workspace'
+            hh = (business.working_hours_start,business.working_hours_end,business.break_start,business.break_end)
+            assert hh == tuple(at(m) for m in (*HOURS,*BREAK)), 'Hours differ from opening/break configuration'
+            staff_rows = (await db.scalars(select(Employee).where(Employee.business_id==b).order_by(Employee.id))).all()
+            services_rows = (await db.scalars(select(Service).where(Service.business_id==b).order_by(Service.sort_order))).all()
+            assert [(s.name,s.duration_minutes,s.price) for s in services_rows] == list(SERVICES)
+            assert all(s.is_active and not s.is_additional for s in services_rows)
+            service_ids = {s.id for s in services_rows}
+            links = (await db.execute(select(EmployeeService.employee_id,EmployeeService.service_id)
+                .where(EmployeeService.employee_id.in_([e.id for e in staff_rows])))).all()
+            roster, workdays, permitted = [], {}, {}
+            for i, e in enumerate(staff_rows):
+                assert (e.name,e.specialization)==STAFF[i][:2] and e.is_active and e.role=='master'
+                expected = {services_rows[j].id for j in STAFF[i][3]}
+                actual = [sid for eid,sid in links if eid==e.id]
+                assert len(actual)==len(set(actual)) and set(actual)==expected and set(actual)<=service_ids
+                permitted[e.id] = set(actual)
+                dates = set(map(date.fromisoformat,json.loads(e.duty_schedule)))
+                off = (await db.scalars(select(EmployeeDayOff.date).where(EmployeeDayOff.employee_id==e.id,
+                    EmployeeDayOff.date>=START,EmployeeDayOff.date<SWITCH))).all()
+                expected_on={d for d in days(START,SWITCH) if working(i,d)}
+                assert dates.intersection(days(START,SWITCH))==expected_on
+                assert len(off)==len(set(off)) and set(off)==set(days(START,SWITCH))-expected_on
+                workdays[e.id] = dates-set(off)
+                roster.append(dict(name=e.name,weekdays=STAFF[i][2],shifts=len(expected_on),off=len(off),
+                    exceptions=[d.isoformat() for d in sorted(off) if d.weekday() in STAFF[i][2]],
+                    services=[s.name for s in services_rows if s.id in permitted[e.id]]))
+            by_slot = {}
+            for r in sorted(month,key=lambda x:(x.booking_date,x.booking_time)):
+                assert r.employee_id in workdays and r.booking_date in workdays[r.employee_id]
+                assert r.service_id in permitted[r.employee_id]
+                service = next(s for s in services_rows if s.id==r.service_id)
+                assert r.resource_duration_minutes==service.duration_minutes and r.estimated_price==service.price
+                minutes=r.booking_time.hour*60+r.booking_time.minute
+                end=minutes+service.duration_minutes
+                assert HOURS[0]<=minutes and end<=HOURS[1] and (end<=BREAK[0] or minutes>=BREAK[1])
+                key=(r.employee_id,r.booking_date)
+                assert by_slot.get(key,0)<=minutes, 'Overlapping booking'
+                by_slot[key]=end
+            # Print separately from the generic seed/inspect result, which must keep its invariant shape.
+            print(json.dumps(dict(roster_verified=True, hours=[t.isoformat(timespec='minutes') for t in hh],
+                roster=roster,services=SERVICES,checked_bookings=len(month)),ensure_ascii=False))
     print(json.dumps(result,ensure_ascii=False))
 
 if __name__ == '__main__':
