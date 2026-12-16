@@ -1091,6 +1091,20 @@ def check_booking_update_and_reconnect(browser, url, server):
         assert name.input_value() == "Тестовый черновик"
         assert phone.input_value() == "+7 900 000 00 01"
         assert not writes, "Reconnect automatically submitted a booking"
+        # Confirm deliberately against the loopback fixture. Two synchronous
+        # clicks must share the existing in-flight submission guard.
+        responses = []
+        def complete_booking(route):
+            responses.append(route.request.post_data_json)
+            route.fulfill(json={"id": 910002, "status": "confirmed",
+                                "business_name": "Тестовая компания",
+                                "date": "2099-11-20", "time": "10:00"})
+        page.route("**/api/bookings", complete_booking)
+        submit.evaluate("(button) => { button.click(); button.click(); }")
+        page.get_by_role("heading", name="Запись создана", exact=True).wait_for(timeout=15000)
+        assert len(writes) == len(responses) == 1, "Duplicate booking submission"
+        assert responses[0]["client_name"] == "Тестовый черновик"
+        assert responses[0]["client_phone"] == "+7 900 000 00 01"
         assert not errors, errors
         print("PWA_BROWSER_REAL_WORKER_UPDATE_AND_BOOKING_DRAFT_OK", flush=True)
     finally:
