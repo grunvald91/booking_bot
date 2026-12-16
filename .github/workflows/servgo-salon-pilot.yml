@@ -1,0 +1,57 @@
+name: ServGo private salon pilot
+on:
+  push:
+    branches: [ops/servgo-salon-pilot-20261216]
+    paths: [.github/workflows/servgo-salon-pilot.yml, ops/servgo-salon-pilot-mode.txt]
+permissions:
+  contents: read
+concurrency:
+  group: servgo-private-salon-pilot
+  cancel-in-progress: false
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SERVER_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python scripts/servgo_salon_pilot.py plan && python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+      - name: Apply only to the private simulation workspace
+        run: |
+          python - <<'PY'
+          import base64, hashlib, json, os, pathlib, shlex
+          import paramiko
+          class Pinned(paramiko.MissingHostKeyPolicy):
+              def missing_host_key(self, client, hostname, key):
+                  fp = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
+                  if fp != 'uQJp3lT4golKb3lsDTCFozGWR1ihlu1w/Oa4cSzCdpU':
+                      raise paramiko.SSHException('Host key mismatch')
+                  client.get_host_keys().add(hostname, key.get_name(), key)
+          payload = base64.b64encode(pathlib.Path('scripts/servgo_salon_pilot.py').read_bytes()).decode()
+          mode = pathlib.Path('ops/servgo-salon-pilot-mode.txt').read_text().split()[0]
+          assert mode in ('seed','advance','inspect')
+          code = "import base64;exec(compile(base64.b64decode('" + payload + "'),'servgo-salon.py','exec'))"
+          ssh = paramiko.SSHClient()
+          ssh.set_missing_host_key_policy(Pinned())
+          try:
+              ssh.connect('155.212.162.47',username='root',password=os.environ['SERVER_PASSWORD'],look_for_keys=False,allow_agent=False,
+                          timeout=12,banner_timeout=25,auth_timeout=15)
+              def run(step):
+                  _, out, err = ssh.exec_command("cd /opt/booking_bot && ./venv/bin/python -c " + shlex.quote(code) + " "+step,timeout=70)
+                  stdout = out.read().decode()
+                  status = out.channel.recv_exit_status()
+                  if status:
+                      errors = err.read().decode(errors='replace').splitlines()
+                      raise RuntimeError(f'Salon operation failed (step={step}, exit={status}, type={errors[-1].split(":")[0] if errors else "unknown"})')
+                  data=json.loads(stdout.strip().splitlines()[-1])
+                  assert data['all_fictional'] and not data['public_catalog'] and data['first_month']==145
+                  print(json.dumps(data,ensure_ascii=False))
+                  return data
+              result=run(mode)
+              if mode!='inspect':
+                  assert run('inspect') == result
+                  print('Committed state verified by a second database read')
+          finally:
+              ssh.close()
+          PY
