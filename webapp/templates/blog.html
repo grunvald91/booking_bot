@@ -67,7 +67,7 @@
     <meta name="twitter:card" content="summary_large_image">
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=3">
     <link rel="stylesheet" href="/static/css/landing.css?v=12">
-    <link rel="stylesheet" href="/static/css/blog.css?v=5">
+    <link rel="stylesheet" href="/static/css/blog.css?v=6">
     {% if article %}
     <script type="application/ld+json">
     {
@@ -130,7 +130,7 @@
                     <p class="eyebrow">Журнал для владельцев бизнеса</p>
                     <h1 id="blog-title">Меньше рутины.<br><span>Больше возможностей.</span></h1>
                     <p class="blog-hero-lead">Понятно рассказываем, как находить клиентов, автоматизировать маркетинг и превращать обращения в записи. Без сложных терминов и пустых обещаний.</p>
-                    <a class="primary-action" href="#articles" style="margin-left:0">Читать статьи <span aria-hidden="true">↗</span></a>
+                    <a class="primary-action" href="#articles" style="margin-left:0">Читать статьи</a>
                     <ul class="blog-pillar-list">
                         <li>ИИ-маркетинг</li>
                         <li>Онлайн-запись 24/7</li>
@@ -175,7 +175,7 @@
                             <span class="blog-kicker">{{ featured.category }} · В центре внимания</span>
                             <h2>{{ featured.title }}</h2>
                             <p>{{ featured.description }}</p>
-                            <span class="blog-text-link">Читать статью <span aria-hidden="true">→</span></span>
+                            <span class="blog-text-link">Читать статью</span>
                         </div>
                         <div class="blog-feature-art">
                             {{ article_art(featured, true) }}
@@ -192,7 +192,7 @@
                                 <span class="blog-kicker">{{ post.category }}</span>
                                 <h3>{{ post.title }}</h3>
                                 <p>{{ post.description }}</p>
-                                <span class="blog-text-link">Читать <span aria-hidden="true">→</span></span>
+                                <span class="blog-text-link">Читать</span>
                             </div>
                         </a>
                         {% endfor %}
@@ -202,7 +202,7 @@
                     <div class="blog-empty" role="status">
                         <h2>Пока ничего не нашли</h2>
                         <p>Попробуйте другой запрос или откройте все темы.</p>
-                        <a href="/blog">Смотреть все статьи →</a>
+                        <a href="/blog">Смотреть все статьи</a>
                     </div>
                 {% endif %}
                 <aside class="blog-cta" aria-label="О платформе ServGo">
@@ -211,7 +211,7 @@
                         <h2>Меньше ручной работы — больше времени на клиентов</h2>
                         <p>В ServGo мы объединяем ИИ-маркетинг и онлайн-запись в понятный путь для сервисного бизнеса.</p>
                     </div>
-                    <a class="primary-action" href="/#launch">Посмотреть платформу <span aria-hidden="true">↗</span></a>
+                    <a class="primary-action" href="/#launch">Посмотреть платформу</a>
                 </aside>
             </div>
         </section>
@@ -380,7 +380,7 @@
                     <p>{{ article.cta_text or 'Маркетинг и запись клиентов могут работать в одной системе.' }}</p>
                 </div>
                 <div class="blog-cta-actions">
-                    <a class="primary-action" rel="nofollow" href="{{ commercial_cta_url or '/#launch' }}">Обсудить подключение ServGo <span aria-hidden="true">↗</span></a>
+                    <a class="primary-action" rel="nofollow" href="{{ commercial_cta_url or '/#launch' }}">Обсудить подключение ServGo</a>
                     {% if article.from_feed %}
                     <details class="blog-cta-modules">
                         <summary>Интересует конкретная возможность?</summary>
@@ -404,7 +404,7 @@
                 {% for post in related %}
                     <a class="blog-card" href="/blog/{{ post.slug }}">
                         <div class="blog-card-art">{{ article_art(post) }}</div>
-                        <div class="blog-card-body"><span class="blog-kicker">{{ post.category }}</span><h3>{{ post.title }}</h3><p>{{ post.description }}</p><span class="blog-text-link">Читать <span aria-hidden="true">→</span></span></div>
+                        <div class="blog-card-body"><span class="blog-kicker">{{ post.category }}</span><h3>{{ post.title }}</h3><p>{{ post.description }}</p><span class="blog-text-link">Читать</span></div>
                     </a>
                 {% endfor %}
                 </div>

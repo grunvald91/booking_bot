@@ -17,6 +17,17 @@ class NicheLandingsRenderTest(unittest.IsolatedAsyncioTestCase):
                 res = await client.get(f'/{slug}')
                 self.assertEqual(res.status, 200, f'/{slug}')
 
+    async def test_public_actions_have_no_redundant_arrows(self):
+        async with TestClient(TestServer(create_webapp())) as client:
+            root = await (await client.get('/')).text()
+            self.assertIn('data-open-connect-form>Подключить ServGo</button>', root)
+            self.assertIn('Рассчитать</a>', root)
+            self.assertIn('href="#growth">Смотреть возможности', root)
+            for path in ['/'] + [f'/{slug}' for slug in list_niches()]:
+                html = await (await client.get(path)).text()
+                self.assertNotIn('<span aria-hidden="true">→</span>', html, path)
+                self.assertNotRegex(html, r'data-open-connect-form>[^<]*<svg', path)
+
     async def test_offer_is_single_source_for_prices(self):
         """Цены берутся из _offer.yaml: старые 9 900 ₽ нигде не остаются."""
         async with TestClient(TestServer(create_webapp())) as client:

@@ -194,9 +194,10 @@
 .blog-page .blog-today li:before {content:none}
 .blog-page .blog-sources {margin:40px 0}
 .blog-page .blog-sources h2 {font-size:22px;margin:0 0 13px}
-.blog-page .blog-sources ul {margin:0}
-.blog-page .blog-sources li:before {content:"↗";color:var(--blue)}
-.blog-page .blog-sources a {color:#244BD6;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.blog-page .blog-sources ul {margin:0;list-style:disc;padding-left:22px}
+.blog-page .blog-sources li {padding:7px 0}
+.blog-page .blog-sources li:before {content:none}
+.blog-page .blog-sources a {color:#244BD6;text-decoration:none;font-weight:600;overflow-wrap:anywhere}
 .blog-page .blog-side .blog-side-small {font-size:11px;line-height:1.6;margin:22px 0 0;border-top:1px solid var(--line);padding-top:15px;color:var(--gray)}
 @media (max-width:720px) {
  .blog-page .blog-takeaways,.blog-page .blog-example,.blog-page .blog-today {padding:19px}
@@ -291,7 +292,7 @@
 .blog-page .blog-cta-modules { width:100%; color:#D3DDF6; font-size:13px; }
 .blog-page .blog-cta-modules summary { cursor:pointer; font-weight:600; text-align:right; }
 .blog-page .blog-cta-modules nav { display:flex; gap:6px 12px; flex-wrap:wrap; justify-content:flex-end; margin-top:10px; }
-.blog-page .blog-cta-modules a { color:#fff; text-decoration:underline; text-underline-offset:3px; font-size:12px; }
+.blog-page .blog-cta-modules a { color:#fff; text-decoration:none; font-weight:650; font-size:12px; }
 .blog-page .blog-cta-modules a:focus-visible { outline:2px solid #fff; outline-offset:3px; }
 @media (max-width: 720px) {
     .blog-page .blog-cta-actions { align-items:stretch; max-width:none; margin-top:18px; }
@@ -342,7 +343,7 @@
   .blog-page .blog-mobile-toc ol { margin:0 12px 12px; list-style:decimal; padding-left:22px; }
   .blog-page .blog-mobile-toc li { padding:0 0 0 3px; }
   .blog-page .blog-mobile-toc li::before { content:none; }
-  .blog-page .blog-mobile-toc a { display:block; padding-block:8px; color:#244381; text-decoration:underline; text-underline-offset:3px; }
+  .blog-page .blog-mobile-toc a { display:block; padding-block:8px; color:#244381; text-decoration:none; font-weight:600; }
 }
 .blog-page .blog-reading-layout { padding-bottom:40px; }
 .blog-page .blog-article-next { padding-bottom:40px; }

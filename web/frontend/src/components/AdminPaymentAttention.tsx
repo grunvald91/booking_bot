@@ -142,7 +142,7 @@ function PendingPayments() {
             style={{ background: '#f1f5f9', color: '#334155', borderRadius: 9, padding: '10px 14px' }}>Свернуть и вернуться к расписанию</button>
           <button style={{ background: '#166534', color: 'white', borderRadius: 9, padding: '10px 14px', fontWeight: 600, opacity: busy || !ready ? .5 : 1 }} disabled={busy || !ready} onClick={() => void decide('confirm')}>Да, деньги поступили</button>
           <button style={{ background: '#fff1f2', color: '#9f1239', border: '1px solid #fda4af', borderRadius: 9, padding: '10px 14px', fontWeight: 600, opacity: busy || !ready ? .5 : 1 }} disabled={busy || !ready} onClick={() => void decide('reject')}>Нет, поступление не подтверждено</button>
-          <button style={{ textDecoration: 'underline', padding: '8px 0' }} onClick={queue}>Открыть список предоплат</button>
+          <button style={{ background: '#f1f5f9', color: '#334155', borderRadius: 9, padding: '10px 14px', fontWeight: 600 }} onClick={queue}>Открыть список предоплат</button>
         </div>
         <p>Ожидают решения: {attention.count}. Уведомление останется до проверки.</p>
       </section>

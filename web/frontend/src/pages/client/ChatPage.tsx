@@ -1,6 +1,6 @@
 import { Fragment, useState, useRef, useEffect, useCallback } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Sparkles, Send, Check, Loader2, RotateCw, ChevronRight, ArrowRight, X } from 'lucide-react'
+import { Sparkles, Send, Check, Loader2, RotateCw, ChevronRight, X } from 'lucide-react'
 import { api, type Business, type SalesPendingAction, type SalesConfirmation, type SalesSlotOffer } from '../../api/client'
 import { AirFrame } from './AirFrame'
 
@@ -111,7 +111,7 @@ function SlotPicker({ offer, busy, onChoose }: {
       <button type="button" className="bf-primary bf-chat-cta" disabled={!choice || busy || expired}
         onClick={() => { if (choice) onChoose(choice.employee_id, time) }}>
         {busy ? <><Loader2 className="animate-spin" /> Проверяю время…</>
-          : choice ? <>Выбрать {time}{resources.length > 1 ? ` · ${choice.employee_name}` : ''} <ArrowRight /></>
+          : choice ? <>Выбрать {time}{resources.length > 1 ? ` · ${choice.employee_name}` : ''}</>
             : 'Выберите время'}
       </button>
     </div>
