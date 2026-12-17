@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { useParams, useSearchParams, Link } from 'react-router-dom'
-import { MapPin, Phone, Clock, Navigation, DoorOpen, X, ChevronRight, ArrowRight, Sparkles } from 'lucide-react'
+import { MapPin, Phone, Clock, Navigation, DoorOpen, X, ChevronRight, Sparkles } from 'lucide-react'
 import { api, ApiError, type EmployeeWithPricing } from '../../api/client'
 import { useScopedQuery } from '../../hooks/useScopedQuery'
 import { AirFrame, HeroArt } from './AirFrame'
@@ -68,7 +68,7 @@ function ResourceSheet({ emp, isVenue, businessId, seoRef, onClose }: { emp: Emp
         {emp.description?.trim() && <p>{linkifyText(emp.description)}</p>}
         {details.length > 0 && <div className="details">{details.map((d) => <div key={d}>{d}</div>)}</div>}
         <Link to={withSeoRef(`/book/${businessId}?employee=${emp.id}`, seoRef)} className="bf-primary bf-sheet-cta">
-          {isVenue ? 'Забронировать' : 'Записаться'} <ArrowRight />
+          {isVenue ? 'Забронировать' : 'Записаться'}
         </Link>
       </div>
     </div>
@@ -296,7 +296,7 @@ function BusinessPageContent({ id }: { id?: string }) {
         </div>
         <div className="bf-bottombar">
           <Link to={`/chat?business_id=${business.id}`} className="bf-secondary"><Sparkles />Помочь выбрать</Link>
-          <Link to={`/book/${business.id}`} className="bf-primary">{isVenue ? 'Забронировать' : 'Записаться'} <ArrowRight /></Link>
+          <Link to={`/book/${business.id}`} className="bf-primary">{isVenue ? 'Забронировать' : 'Записаться'}</Link>
         </div>
       </section>
     </AirFrame>

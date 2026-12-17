@@ -8,7 +8,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowLeft,
-  ArrowRight,
   Sparkles,
   User,
   Users,
@@ -1162,7 +1161,7 @@ function BookingPageInner() {
         </div>
         {ready ? (
           <div className="bf-bottombar">
-            <button type="button" className="bf-primary" onClick={() => go('review')}>Перейти к записи <ArrowRight /></button>
+            <button type="button" className="bf-primary" onClick={() => go('review')}>Перейти к записи</button>
           </div>
         ) : (
           <footer className="bf-home-footer">
@@ -1190,7 +1189,6 @@ function BookingPageInner() {
         <strong>Не можете выбрать? Напишите</strong>
         <span>Подскажем в чате, какая услуга вам подходит</span>
       </span>
-      <ArrowRight className="bf-help-arrow" aria-hidden="true" />
     </>
   )
 
@@ -1276,7 +1274,7 @@ function BookingPageInner() {
           {backButton}
           {multiService && (
             <button type="button" className="bf-primary" disabled={selectedServices.length === 0} onClick={() => advanceAfter({ date: false })}>
-              Продолжить <ArrowRight />
+              Продолжить
             </button>
           )}
         </div>
@@ -1438,7 +1436,7 @@ function BookingPageInner() {
         <div className="bf-bottombar">
           <div className="bf-summary">{dateDone ? `${ruDate(selectedDate!)} · ${selectedTime}` : 'Показано только свободное время'}</div>
           {backButton}
-          <button type="button" className="bf-primary" disabled={!dateDone} onClick={() => advanceAfter({ date: true })}>Продолжить <ArrowRight /></button>
+          <button type="button" className="bf-primary" disabled={!dateDone} onClick={() => advanceAfter({ date: true })}>Продолжить</button>
         </div>
       </section>
     )
@@ -1516,7 +1514,7 @@ function BookingPageInner() {
         <div className="bf-bottombar">
           <div className="bf-summary">{selectedAddons.size > 0 ? `Добавлено: ${selectedAddons.size}` : 'Можно пропустить'}{totalPrice > 0 ? ` · итого ${formatPrice(totalPrice)}` : ''}</div>
           {backButton}
-          <button type="button" className="bf-primary" onClick={() => { setExtrasSeen(true); pushStep(); setScreen('review') }}>Продолжить <ArrowRight /></button>
+          <button type="button" className="bf-primary" onClick={() => { setExtrasSeen(true); pushStep(); setScreen('review') }}>Продолжить</button>
         </div>
       </section>
     )
@@ -1680,7 +1678,7 @@ function BookingPageInner() {
           <div className="bf-summary">{missing.length > 0 ? `Осталось: ${missing.join(', ')}` : `${serviceLabel}${dateDone ? ` · ${ruDate(selectedDate!)} · ${selectedTime}` : ''}`}</div>
           {backButton}
           <button type="button" className="bf-primary" onClick={handleSubmit} disabled={submitting}>
-            {submitting ? <><span className="bf-spinner" />Оформляем…</> : <>Оформить запись <ArrowRight /></>}
+            {submitting ? <><span className="bf-spinner" />Оформляем…</> : <>Оформить запись</>}
           </button>
         </div>
       </section>
@@ -1768,8 +1766,8 @@ function BookingPageInner() {
         <div className="bf-bottombar">
           {done ? (
             createdNotifyToken
-              ? <Link to={`/b/${createdNotifyToken}`} className="bf-primary">Статус записи <ArrowRight /></Link>
-              : <button type="button" className="bf-primary" onClick={() => navigate('/')}>На главную <ArrowRight /></button>
+              ? <Link to={`/b/${createdNotifyToken}`} className="bf-primary">Статус записи</Link>
+              : <button type="button" className="bf-primary" onClick={() => navigate('/')}>На главную</button>
           ) : (
             <>
               <button type="button" className="bf-primary" disabled={!pendingReceipt || receiptUploading} onClick={handleReceiptSubmit}>
@@ -1848,7 +1846,7 @@ function BookingPageInner() {
           </div>
         </SuccessErrorBoundary>
         <div className="bf-bottombar">
-          <button type="button" className="bf-primary" onClick={() => navigate('/')}>На главную <ArrowRight /></button>
+          <button type="button" className="bf-primary" onClick={() => navigate('/')}>На главную</button>
         </div>
       </section>
     )

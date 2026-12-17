@@ -152,7 +152,7 @@ function DashboardContent({ businesses, businessId }: { businesses: Business[]; 
                     <span className={`ds-status-point ${b.status === 'confirmed' ? '' : 'warn'}`} title={statusWord(b.status)} />
                   </Link>
                 ))}
-                <Link to="/admin/schedule" className="dash-context-all">Открыть расписание →</Link>
+                <Link to="/admin/schedule" className="dash-context-all">Открыть расписание</Link>
               </>
             )}
           </div>
