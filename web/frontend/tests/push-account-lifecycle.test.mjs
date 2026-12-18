@@ -36,7 +36,7 @@ function harness({enabled=false,offline=false,locks=false,refuseRemoval=false,st
    if(stallPath && url.endsWith('/'+stallPath)){
      return {ok:true,json:()=>new Promise(resolve=>{resolveBody=resolve;resolveStarted(options.signal)})}
    }
-   return {ok:true,json:async()=>url.endsWith('subscription-status')?{enabled}:url.endsWith('vapid-public-key')?{public_key:'YWJj'}:{ok:url.endsWith('/subscribe')?subscribeOk:true}}
+   return {ok:true,json:async()=>url.endsWith('subscription-status')?{enabled}:url.endsWith('vapid-public-key')?{public_key:'YWJj'}:url.endsWith('/prepare-subscription')?{enrollment_id:'a'.repeat(22)}:{ok:url.endsWith('/subscribe')?subscribeOk:true}}
  }}
  if(locks) { let queue=firstLock; env.navigator.locks={request:(name,task)=>{lockRequests.push(name);const next=queue.then(task);queue=next.catch(()=>{});return next}} }
  env.exports={}
@@ -68,7 +68,10 @@ test('explicit enable retires mismatched local subscription before creating a ne
  const h=harness()
  const sub=await h.enableServGoPush()
  assert.equal(sub.toJSON().endpoint,'https://push.example/new')
- assert.deepEqual(h.calls.map(c=>c.url.split('/').pop()),['subscription-status','revoke','vapid-public-key','subscribe'])
+ assert.deepEqual(h.calls.map(c=>c.url.split('/').pop()),['subscription-status','revoke','vapid-public-key','prepare-subscription','subscribe']
+ )
+ assert.equal(JSON.parse(h.calls.at(-1).options.body).enrollment_id,'a'.repeat(22)
+ )
  assert.equal(h.prompted,1)
 })
 test('account change during permission does not subscribe under a new account',async()=>{
@@ -148,4 +151,30 @@ test('cross-tab A-B-A change invalidates a delayed push status response',async()
  h.fire('storage',{key:'token'})
  h.finishBody({enabled:true})
  assert.equal(await pending,false)
+})
+
+
+test('account change during server preparation never activates the stale enrollment',async()=>{
+ const h=harness({stallPath:'prepare-subscription'})
+ const pending=h.enableServGoPush()
+ await h.started
+ h.storage.set('token','account-B')
+ h.fire('servgo-account-changed')
+ h.finishBody({enrollment_id:'b'.repeat(22)})
+ await assert.rejects(pending,/Аккаунт изменился/)
+ assert.equal(h.sub,null)
+ assert.equal(h.calls.filter(c=>c.url.endsWith('/subscribe')).length,0)
+})
+
+test('lost preparation is not repeated and a late grant never activates push',async()=>{
+ const h=harness({stallPath:'prepare-subscription'})
+ const pending=h.enableServGoPush()
+ const signal=await h.started
+ h.fireDeadline()
+ await assert.rejects(pending,{name:'RequestTimeoutError',mutation:true})
+ assert.equal(signal.aborted,true)
+ h.finishBody({enrollment_id:'b'.repeat(22)})
+ assert.equal(h.sub,null)
+ assert.equal(h.calls.filter(c=>c.url.endsWith('/prepare-subscription')).length,1)
+ assert.equal(h.calls.filter(c=>c.url.endsWith('/subscribe')).length,0)
 })

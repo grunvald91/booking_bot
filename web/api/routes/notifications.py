@@ -6,7 +6,7 @@ after a guest booking, to the booking owner resolved by the booking notify_token
 """
 
 from datetime_utils import utc_now
-from secrets import compare_digest
+from secrets import compare_digest, token_urlsafe
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -32,6 +32,7 @@ class PushSubscriptionIn(BaseModel):
     endpoint: str = Field(min_length=8, max_length=4096)
     keys: PushKeysIn
     notify_token: Optional[str] = Field(default=None, max_length=128)
+    enrollment_id: Optional[str] = Field(default=None, min_length=22, max_length=22, pattern=r'^[A-Za-z0-9_-]+$')
 
 
 async def _resolve_subscription_user(
@@ -69,6 +70,62 @@ def _same_keys(subscription: PushSubscription, body: PushSubscriptionIn) -> bool
             and compare_digest(subscription.auth.encode(), body.keys.auth.encode()))
 
 
+# Reserve a separate inactive state in binding_scope. A real scope is only
+# published when the corresponding one-time enrollment is activated.
+# 22-character nonce + prefix + even a 64-bit booking ID fits VARCHAR(64).
+_PENDING_PREFIX = "pending:"
+_RETIRED_SCOPE = "retired"
+
+
+def _pending_scope(enrollment_id: str, scope: str) -> str:
+    return f"{_PENDING_PREFIX}{enrollment_id}:{scope}"
+
+
+def _retire(subscription: PushSubscription) -> None:
+    subscription.is_active = False
+    subscription.binding_scope = _RETIRED_SCOPE
+    subscription.updated_at = utc_now()
+
+
+@router.post("/prepare-subscription")
+async def prepare_subscription(
+    body: PushSubscriptionIn,
+    response: Response,
+    user: Optional[User] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """Authorize a fresh browser enrollment, without enabling delivery.
+
+    A delayed prepare can at worst replace an inactive pending enrollment.
+    Only the matching one-time activation may make it active.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    owner, scope = await _resolve_subscription_user(body, user, db)
+    if not trusted_push_endpoint(body.endpoint):
+        raise HTTPException(422, 'Unsupported browser push provider')
+    subscription = await db.scalar(select(PushSubscription).where(
+        PushSubscription.endpoint == body.endpoint).with_for_update())
+    enrollment_id = token_urlsafe(16)
+    pending = _pending_scope(enrollment_id, scope)
+    if subscription:
+        if subscription.is_active or not _same_keys(subscription, body):
+            raise HTTPException(409, "Reset the previous browser subscription first")
+        subscription.user_id = owner.id
+        subscription.binding_scope = pending
+        subscription.updated_at = utc_now()
+    else:
+        db.add(PushSubscription(
+            user_id=owner.id, endpoint=body.endpoint, binding_scope=pending,
+            p256dh=body.keys.p256dh, auth=body.keys.auth, is_active=False,
+        ))
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Subscription changed concurrently; retry") from None
+    return {"enrollment_id": enrollment_id}
+
+
 @router.post("/subscription-status")
 async def subscription_status(
     body: PushSubscriptionIn,
@@ -99,9 +156,9 @@ async def revoke_browser_subscription(
     response.headers["Cache-Control"] = "private, no-store"
     sub = await db.scalar(select(PushSubscription).where(
         PushSubscription.endpoint == body.endpoint).with_for_update())
-    if sub and _same_keys(sub, body) and sub.is_active:
-        sub.is_active = False
-        sub.updated_at = utc_now()
+    if sub and _same_keys(sub, body):
+        # Also invalidate a prepared-but-not-yet-activated enrollment.
+        _retire(sub)
         await db.commit()
     return {"ok": True}
 
@@ -131,29 +188,22 @@ async def subscribe(
     )
     subscription = result.scalar_one_or_none()
 
-    newly_bound = not subscription or not subscription.is_active
-    if subscription:
-        if not _same_keys(subscription, body) or (subscription.is_active and (
-            subscription.user_id != owner.id or subscription.binding_scope != scope
-        )):
-            raise HTTPException(status_code=409, detail="Reset the previous browser subscription first")
-        subscription.user_id = owner.id
-        subscription.binding_scope = scope
-        subscription.p256dh = body.keys.p256dh
-        subscription.auth = body.keys.auth
-        subscription.is_active = True
-        subscription.failure_count = 0
-        subscription.updated_at = utc_now()
-    else:
-        subscription = PushSubscription(
-            user_id=owner.id,
-            binding_scope=scope,
-            endpoint=body.endpoint,
-            p256dh=body.keys.p256dh,
-            auth=body.keys.auth,
-            is_active=True,
-        )
-        db.add(subscription)
+    if not subscription or not _same_keys(subscription, body) or subscription.user_id != owner.id:
+        raise HTTPException(409, "Prepare a fresh browser subscription first")
+    if subscription.is_active:
+        # Legacy clients may acknowledge an already active binding, but can
+        # never re-enable a revoked binding without a fresh enrollment.
+        if subscription.binding_scope != scope:
+            raise HTTPException(409, "Reset the previous browser subscription first")
+        return {"ok": True}
+    if not body.enrollment_id or not compare_digest(
+        subscription.binding_scope, _pending_scope(body.enrollment_id, scope)
+    ):
+        raise HTTPException(409, "Browser subscription enrollment expired")
+    subscription.binding_scope = scope
+    subscription.is_active = True
+    subscription.failure_count = 0
+    subscription.updated_at = utc_now()
 
     try:
         await db.commit()
@@ -165,7 +215,7 @@ async def subscribe(
     # the browser a notify_token. Deliver the already-created booking event now
     # so guest clients get the same immediate PWA confirmation as authenticated
     # clients. Prepayment-gated bookings wait for owner confirmation.
-    if body.notify_token and newly_bound and scope != ACCOUNT_SCOPE:
+    if body.notify_token and scope != ACCOUNT_SCOPE:
         try:
             booking_result = await db.execute(
                 select(Booking)
@@ -212,12 +262,13 @@ async def unsubscribe(
         select(PushSubscription).where(
             PushSubscription.endpoint == body.endpoint,
             PushSubscription.user_id == owner.id,
-            PushSubscription.binding_scope == scope,
         ).with_for_update()
     )
     subscription = result.scalar_one_or_none()
     if subscription and _same_keys(subscription, body):
-        subscription.is_active = False
-        subscription.updated_at = utc_now()
-        await db.commit()
+        binding = subscription.binding_scope
+        pending_scope = binding.split(":", 2)[-1] if binding.startswith(_PENDING_PREFIX) else None
+        if binding == scope or pending_scope == scope:
+            _retire(subscription)
+            await db.commit()
     return {"ok": True}
