@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowRight, BookOpen, ChevronRight } from 'lucide-react'
+import { BookOpen, ChevronRight } from 'lucide-react'
 import { api, type BusinessDetail, type BusinessBlogFeed, type BusinessBlogArticle } from '../../api/client'
 import { AirFrame } from './AirFrame'
 import { applySeo, shortText } from '../../utils/seo'
@@ -76,7 +76,7 @@ export function BusinessBlogPage() {
       <section className="bf-screen"><div className="bf-inner bf-page">
         <h1 className="bf-h2">Статьи пока недоступны</h1>
         <p className="bf-intro">Вернитесь на страницу компании, чтобы посмотреть услуги и записаться.</p>
-        <Link to={base} className="bf-primary">О компании <ArrowRight /></Link>
+        <Link to={base} className="bf-primary">О компании</Link>
       </div></section>
     </AirFrame>
   )
@@ -122,7 +122,7 @@ export function BusinessBlogPage() {
                   <h2 className="bf-h2">{article.cta || 'Запишитесь на услугу'}</h2>
                   <p className="bf-intro">Выберите услугу и подходящее время в {business.name}.</p>
                   <Link to={companyLink} className="bf-secondary">О компании</Link>
-                  <Link to={bookingLink} className="bf-primary">Записаться <ArrowRight /></Link>
+                  <Link to={bookingLink} className="bf-primary">Записаться</Link>
                 </section>
                 <Link to={`${base}/blog`} className="bf-about">Все статьи</Link>
               </article>
@@ -149,7 +149,7 @@ export function BusinessBlogPage() {
         </div>
         <div className="bf-bottombar">
           <Link to={companyLink} className="bf-secondary">О компании</Link>
-          <Link to={bookingLink} className="bf-primary">Записаться <ArrowRight /></Link>
+          <Link to={bookingLink} className="bf-primary">Записаться</Link>
         </div>
       </section>
     </AirFrame>

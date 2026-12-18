@@ -863,7 +863,6 @@ button.bf-chip { border: 0; cursor: pointer; font: inherit; font-size: 11.5px; }
 .bf-help-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bf-help-text strong { font-size: 15px; font-weight: 620; color: #1d4f99; letter-spacing: -0.02em; }
 .bf-help-text span { font-size: 12.5px; color: #5f7590; line-height: 1.3; }
-.bf-help-arrow { width: 18px; height: 18px; color: #2f6fd6; flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) { .bf-help-icon::after { animation: none; } }
 @media (min-width: 900px) {
   .bf-body .bf-inside-nav--call { align-items: center; }

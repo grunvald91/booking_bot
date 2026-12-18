@@ -92,7 +92,7 @@ jobs:
 
       - name: Verify ServGo theme migration and synchronization
         working-directory: web/frontend
-        run: node --test tests/servgo-theme.test.mjs tests/servgo-air-export.test.mjs
+        run: node --test tests/servgo-theme.test.mjs tests/servgo-air-export.test.mjs tests/decorative-actions.test.mjs
 
       - name: Build frontend
         working-directory: web/frontend

@@ -227,7 +227,7 @@ html.sc-ready .story-voice-act[data-story-phase="book"] .story-book {
     padding-top:14px; border-top:1px solid var(--line);
 }
 .growth-hero-notes .hero-note { font-size:12px; }
-.growth-hero-notes a { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+.growth-hero-notes a { color:var(--accent); text-decoration:none; font-weight:600; }
 .story-voice-heading { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; align-items:start; }
 .story-voice-heading h2 {
     color:var(--board-ink); font-size:clamp(28px,3.8vw,48px);

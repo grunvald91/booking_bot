@@ -69,7 +69,7 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
 .bf-root.bf-soft-booking .bf-choice { padding: 8px; border-radius: 12px; }
 .bf-root.bf-soft-booking .bf-option { padding-block: 8px; border-radius: 12px; }
 .bf-root.bf-soft-booking .bf-option-data { min-width: 0; overflow-wrap: anywhere; }
-.bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg,.bf-help-arrow) {
+.bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg) {
   width: 14px; height: 14px; stroke-width: 1.5; opacity: .65;
 }
 .bf-root.bf-soft-booking :is(.bf-choice-icon,.bf-mini-icon,.bf-stage-symbol,.bf-user,.bf-sheet-close,.bf-chat-close,.bf-stepper button,.bf-trail-chip,.bf-link-btn,.bf-method,.bf-fold,.bf-help,.bf-call,.bf-aside-call) {
@@ -176,7 +176,7 @@ html[data-theme='dark'] .bf-root:is(.bf-soft-booking,.bf-soft-client) {
   .bf-root.bf-soft-booking .bf-body.has-aside .bf-time-grid { grid-template-columns: repeat(auto-fill,minmax(min(64px,100%),1fr)); }
 }
 @media (forced-colors: active) {
-  .bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg,.bf-help-arrow) { opacity: 1; }
+  .bf-root.bf-soft-booking :is(.bf-choice .bf-chevron,.bf-monthnav svg) { opacity: 1; }
 }
 
 

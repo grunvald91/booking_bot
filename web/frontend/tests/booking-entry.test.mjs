@@ -155,3 +155,18 @@ test('несовместимая пара в resource_first сохраняет �
   assert.equal(result.resource.id, 22)
   assert.equal(result.step, 'calendar')
 })
+
+test('booking and dashboard text actions omit redundant decorative arrows', () => {
+  const read = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
+  const booking = read('pages/client/BookingPage.tsx')
+  const business = read('pages/client/BusinessPage.tsx')
+  const dashboard = read('pages/admin/AdminDashboard.tsx')
+  assert.ok(!booking.includes('<ArrowRight') && !booking.includes('bf-help-arrow'))
+  assert.ok(!business.includes('<ArrowRight'))
+  assert.ok(dashboard.includes('className="dash-context-all">Открыть расписание</Link>'))
+  assert.ok(booking.includes('<ArrowLeft'))
+  assert.ok(business.includes('<ChevronRight'))
+  assert.ok(booking.includes('Открыть ↗'))
+  assert.ok(!read('pages/client/booking-flow.css').includes('bf-help-arrow'))
+  assert.ok(!read('pages/client/booking-soft.css').includes('bf-help-arrow'))
+})

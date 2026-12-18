@@ -127,6 +127,20 @@ class BlogFeedPagesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.patch.stop()
 
+    async def test_blog_actions_keep_destinations_without_decorative_arrows(self):
+        async with TestClient(TestServer(create_webapp())) as c:
+            index = await (await c.get('/blog')).text()
+            article = await (await c.get('/blog/kak-vybrat-crm')).text()
+        self.assertIn('href="#articles" style="margin-left:0">Читать статьи</a>', index)
+        self.assertIn('href="/blog/kak-vybrat-crm"', index)
+        self.assertIn('class="blog-text-link">Читать статью</span>', index)
+        self.assertIn('href="/#launch">Посмотреть платформу</a>', index)
+        self.assertIn('>Обсудить подключение ServGo</a>', article)
+        self.assertIn('href="/blog">← Вернуться ко всем статьям</a>', article)
+        for html in (index, article):
+            self.assertNotIn('<span aria-hidden="true">→</span>', html)
+            self.assertNotIn('<span aria-hidden="true">↗</span>', html)
+
     async def test_article_has_answer_faq_and_jsonld(self):
         async with TestClient(TestServer(create_webapp())) as c:
             res = await c.get('/blog/kak-vybrat-crm')
