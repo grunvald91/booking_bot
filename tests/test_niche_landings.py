@@ -22,10 +22,11 @@ class NicheLandingsRenderTest(unittest.IsolatedAsyncioTestCase):
             root = await (await client.get('/')).text()
             self.assertIn('data-open-connect-form>Подключить ServGo</button>', root)
             self.assertIn('Рассчитать</a>', root)
-            self.assertIn('href="#growth">Смотреть возможности', root)
+            self.assertIn('href="#growth">Смотреть возможности</a>', root)
             for path in ['/'] + [f'/{slug}' for slug in list_niches()]:
                 html = await (await client.get(path)).text()
                 self.assertNotIn('<span aria-hidden="true">→</span>', html, path)
+                self.assertNotIn('<span aria-hidden="true">↓</span>', html, path)
                 self.assertNotRegex(html, r'data-open-connect-form>[^<]*<svg', path)
 
     async def test_offer_is_single_source_for_prices(self):

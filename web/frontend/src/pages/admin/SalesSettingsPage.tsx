@@ -72,7 +72,7 @@ function BusinessSettings({ businessId }: { businessId: number }) {
 export function SalesSettingsPage() {
   const { businesses, selectedId, selectBusiness } = useAdminBusiness()
   return <AdminShell title="Настройки ИИ-продавца" headerExtra={<BusinessSelector businesses={businesses} selectedId={selectedId} onSelect={selectBusiness} />}>
-    <Link to="/admin/sales">← Диалоги для оператора</Link>
+    <Link to="/admin/sales">Диалоги для оператора</Link>
     {selectedId && <BusinessSettings key={selectedId} businessId={selectedId} />}
   </AdminShell>
 }

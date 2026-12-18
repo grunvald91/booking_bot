@@ -136,10 +136,11 @@ class BlogFeedPagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('class="blog-text-link">Читать статью</span>', index)
         self.assertIn('href="/#launch">Посмотреть платформу</a>', index)
         self.assertIn('>Обсудить подключение ServGo</a>', article)
-        self.assertIn('href="/blog">← Вернуться ко всем статьям</a>', article)
+        self.assertIn('href="/blog">Вернуться ко всем статьям</a>', article)
         for html in (index, article):
             self.assertNotIn('<span aria-hidden="true">→</span>', html)
             self.assertNotIn('<span aria-hidden="true">↗</span>', html)
+            self.assertNotRegex(html, r'[←↓↑↗]\s*</a>|>\s*[←↓↑]')
 
     async def test_article_has_answer_faq_and_jsonld(self):
         async with TestClient(TestServer(create_webapp())) as c:
