@@ -61,6 +61,17 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.split("?", 1)[0] == "/sw.js" and getattr(self.server, "sw_test_revision", ""):
+            # A real, byte-different worker using the same tested implementation.
+            # Do not mutate dist or the production worker.
+            source = (DIST / "sw.js").read_bytes() + b"\n// browser recovery fixture " + self.server.sw_test_revision.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(source)))
+            self.end_headers()
+            self.wfile.write(source)
+            return
         if self.path in PRIVATE_PATHS:
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1033,6 +1044,75 @@ def check_dashboard_recovery(browser, url):
         ctx.close()
 
 
+def check_booking_update_and_reconnect(browser, url, server):
+    """Real SW activation and offline/online transition on an unfinished booking."""
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = ctx.new_page()
+        writes = []
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda req: writes.append(req.url)
+                if req.method == "POST" and req.url.split("?", 1)[0] == url + "/api/bookings" else None)
+        page.goto(url + "/book/1?service=11", wait_until="domcontentloaded")
+        page.get_by_text("Выберите удобный день", exact=False).first.wait_for(timeout=15000)
+        page.locator(".bf-day:not([disabled])").first.click()
+        page.locator(".bf-time").first.wait_for(timeout=10000)
+        page.locator(".bf-time").first.click()
+        page.get_by_text("Проверьте запись", exact=False).first.wait_for(timeout=10000)
+        name = page.get_by_placeholder("Как к вам обращаться?")
+        phone = page.get_by_placeholder("+7 (___) ___-__-__")
+        name.fill("Тестовый черновик")
+        phone.fill("+7 900 000 00 01")
+        submit = page.get_by_role("button", name="Оформить запись", exact=True)
+        page.wait_for_function("!!navigator.serviceWorker.controller && !!window.ServGoPWA", timeout=25000)
+        page.evaluate("""() => {
+            window.__recoveryDocument = 'original';
+            window.__beforeWorker = navigator.serviceWorker.controller;
+        }""")
+        server.sw_test_revision = "booking-draft-v2"
+        page.evaluate("async () => { const r = await navigator.serviceWorker.ready; await r.update(); }")
+        page.wait_for_function("""() =>
+            navigator.serviceWorker.controller !== window.__beforeWorker &&
+            ServGoPWA.state().updateAvailable === true
+        """, timeout=30000)
+        assert page.evaluate("window.__recoveryDocument") == "original", "Worker update reloaded the draft"
+        assert name.input_value() == "Тестовый черновик"
+        assert phone.input_value() == "+7 900 000 00 01"
+        assert not writes, "Worker update submitted a booking"
+        ctx.set_offline(True)
+        page.wait_for_function("navigator.onLine === false")
+        submit.click()
+        page.get_by_role("alert").filter(has_text="Данные записи сохранены на экране").wait_for(timeout=10000)
+        assert not writes, "Offline form attempted a booking POST"
+        ctx.set_offline(False)
+        page.wait_for_function("navigator.onLine === true")
+        assert page.evaluate("window.__recoveryDocument") == "original"
+        assert name.input_value() == "Тестовый черновик"
+        assert phone.input_value() == "+7 900 000 00 01"
+        assert not writes, "Reconnect automatically submitted a booking"
+        # Confirm deliberately against the loopback fixture. Two synchronous
+        # clicks must share the existing in-flight submission guard.
+        responses = []
+        def complete_booking(route):
+            responses.append(route.request.post_data_json)
+            route.fulfill(json={"id": 910002, "status": "confirmed",
+                                "business_name": "Тестовая компания",
+                                "date": "2099-11-20", "time": "10:00"})
+        page.route("**/api/bookings", complete_booking)
+        submit.evaluate("(button) => { button.click(); button.click(); }")
+        page.get_by_role("heading", name="Запись создана", exact=True).wait_for(timeout=15000)
+        assert len(writes) == len(responses) == 1, "Duplicate booking submission"
+        assert responses[0]["client_name"] == "Тестовый черновик"
+        assert responses[0]["client_phone"] == "+7 900 000 00 01"
+        assert not errors, errors
+        print("PWA_BROWSER_REAL_WORKER_UPDATE_AND_BOOKING_DRAFT_OK", flush=True)
+    finally:
+        ctx.set_offline(False)
+        ctx.close()
+        server.sw_test_revision = ""
+
+
 def main(voice_only=False):
     if not (DIST / "sw.js").is_file():
         raise RuntimeError("Build web/frontend/dist first")
@@ -1289,6 +1369,7 @@ def main(voice_only=False):
             check_js_recovery(browser, url)
             check_denied_auth_cleanup(browser, url)
             check_dashboard_recovery(browser, url)
+            check_booking_update_and_reconnect(browser, url, server)
             check_admin_voice(p, url)
             browser.close()
     finally:
