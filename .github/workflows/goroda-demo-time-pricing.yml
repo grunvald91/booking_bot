@@ -1,0 +1,64 @@
+name: GorodA demo time pricing
+on:
+  pull_request:
+    paths:
+      - 'scripts/configure_goroda_demo_time_pricing.py'
+      - '.github/workflows/goroda-demo-time-pricing.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/configure_goroda_demo_time_pricing.py'
+      - '.github/workflows/goroda-demo-time-pricing.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/configure_goroda_demo_time_pricing.py --self-test
+      - run: python -m py_compile scripts/configure_goroda_demo_time_pricing.py
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-server
+      cancel-in-progress: false
+    env:
+      SERVER_HOST: ${{ vars.SERVER_HOST || '155.212.162.47' }}
+      SERVER_USER: ${{ vars.SERVER_USER || 'root' }}
+      SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
+      SSHPASS: ${{ secrets.SERVER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply only the agreed demo Red room rules
+        run: |
+          set -euo pipefail
+          test -n "$SSHPASS"
+          command -v sshpass >/dev/null || (sudo apt-get update && sudo apt-get install -y sshpass)
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'cd /opt/booking_bot && ./venv/bin/python -' < scripts/configure_goroda_demo_time_pricing.py
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" 'cd /opt/booking_bot && ./venv/bin/python - --apply' < scripts/configure_goroda_demo_time_pricing.py
+      - name: Read-only public API verification of price boundaries
+        run: |
+          python - <<'PY'
+          import json,urllib.request,urllib.parse
+          from datetime import date,timedelta
+          def get(path):
+              req=urllib.request.Request('https://servgo.ru/api'+path,headers={'Accept':'application/json','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=20) as res: return json.load(res)
+          d=get('/businesses/5')
+          assert d['id']==5 and d['name']=='ГородА (ПРИМЕР)'
+          rooms={x['id']:x for x in d['employees']}
+          rules=rooms[15]['time_pricing']
+          assert sorted((x['time_from'][:5],x['time_to'][:5],x['price_per_hour'],x['day_type']) for x in rules)==[('08:00','12:00',500,'all'),('12:00','18:00',600,'all'),('18:00','23:00',700,'all')]
+          for start,duration,expected in [('08:00',60,500),('12:00',60,600),('18:00',60,700),('17:00',120,1300),('11:30',60,550)]:
+              q=urllib.parse.urlencode(dict(employee_id=15,time=start,duration=duration,date=(date.today()+timedelta(days=1)).isoformat()))
+              result=get('/businesses/5/calculate-price?'+q)
+              assert result['has_time_price'] and result['total']==expected,(start,result['total'],expected)
+          print('public_time_pricing_verified=True')
+          PY
