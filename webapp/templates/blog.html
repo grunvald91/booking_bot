@@ -361,11 +361,11 @@
                 <section class="blog-sources" aria-labelledby="sources-heading">
                     <h2 id="sources-heading">Полезные первоисточники</h2>
                     <ul>{% for title,url in article.sources %}
-                        <li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ title }} ↗</a></li>
+                        <li><a href="{{ url }}" target="_blank" rel="noopener noreferrer" aria-label="{{ title }} (откроется в новой вкладке)">{{ title }}</a></li>
                     {% endfor %}</ul>
                 </section>
                 {% endif %}
-                <a class="blog-text-link" href="/blog">← Вернуться ко всем статьям</a>
+                <a class="blog-text-link" href="/blog">Вернуться ко всем статьям</a>
             </article>
             <aside class="blog-side" aria-label="Оглавление статьи">
                 <h2>В этой статье</h2>

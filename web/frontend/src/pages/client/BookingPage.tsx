@@ -1838,7 +1838,7 @@ function BookingPageInner() {
                   <div className="bf-save-url">{publicUrl}</div>
                   <div style={{ display: 'flex', gap: 12, marginTop: 6 }}>
                     <button type="button" className="bf-review-edit" onClick={async () => { try { await navigator.clipboard.writeText(publicUrl); setToast('Ссылка скопирована') } catch { /* noop */ } }}>Скопировать</button>
-                    <a className="bf-review-edit" href={publicUrl} target="_blank" rel="noopener noreferrer">Открыть ↗</a>
+                    <a className="bf-review-edit" href={publicUrl} target="_blank" rel="noopener noreferrer" title="Откроется в новой вкладке">Открыть</a>
                   </div>
                 </div>
               )}

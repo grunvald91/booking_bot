@@ -31,3 +31,17 @@ test('admin actions retain click handlers and visible styles without decorative 
   assert.ok(action)
   assert.doesNotMatch(action, /textDecoration:\s*'underline'/)
 })
+
+test('text-labeled return, external and scroll actions have no directional glyph', () => {
+  const sale = source('pages/admin/SalesSettingsPage.tsx')
+  assert.match(sale, /<Link to="\/admin\/sales">Диалоги для оператора<\/Link>/)
+  const booking = source('pages/client/BookingPage.tsx')
+  assert.match(booking, /href=\{publicUrl\} target="_blank" rel="noopener noreferrer" title="Откроется в новой вкладке">Открыть<\/a>/)
+  assert.doesNotMatch(booking, /Открыть [←↑→↓↗]/)
+  const template = name => readFileSync(new URL('../../../webapp/templates/' + name, import.meta.url), 'utf8')
+  assert.match(template('landing.html'), /href="#growth">Смотреть возможности<\/a>/)
+  assert.match(template('blog.html'), /href="\/blog">Вернуться ко всем статьям<\/a>/)
+  assert.doesNotMatch(template('blog.html'), /{{ title }} [←↑→↓↗]/)
+  assert.match(template('analytics.html'), /onclick="openSchedule\(\)"/)
+  assert.doesNotMatch(template('analytics.html'), /class="schedule-btn-arrow"/)
+})
