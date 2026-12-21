@@ -12,8 +12,9 @@ NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 
 
 def test_build_sitemap_lists_home_and_every_business_including_demo():
-    xml = sm.build_sitemap([11, 6, 8], "2026-10-18")
+    xml = sm.build_sitemap([11, 6, 8])
     locs = [e.text for e in ET.fromstring(xml).findall("s:url/s:loc", NS)]
+    assert ET.fromstring(xml).findall("s:url/s:lastmod", NS) == []
     assert locs[0] == "https://servgo.ru/"
     assert set(locs[1:]) == {f"https://servgo.ru/business/{i}" for i in (6, 8, 11)}
 

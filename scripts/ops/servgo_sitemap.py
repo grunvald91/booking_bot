@@ -58,13 +58,14 @@ def fetch_company_blog_sitemap(api_url: str, timeout: float = 15.0) -> str:
     return xml
 
 
-def build_sitemap(business_ids: list[int], today: str) -> str:
+def build_sitemap(business_ids: list[int]) -> str:
     rows = [(f"{SITE_URL}/", "daily", "1.0")]
     rows += [(f"{SITE_URL}/business/{bid}", "weekly", "0.8") for bid in business_ids]
     parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    # Cron time is not the modification time of the page. Omit unknown dates.
     for loc, freq, prio in rows:
         parts.append(
-            f"  <url><loc>{escape(loc)}</loc><lastmod>{today}</lastmod>"
+            f"  <url><loc>{escape(loc)}</loc>"
             f"<changefreq>{freq}</changefreq><priority>{prio}</priority></url>"
         )
     parts.append("</urlset>")
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{stamp:%Y-%m-%dT%H:%M:%SZ} sitemap: API error, keeping previous files: {exc}", file=sys.stderr)
         return 1
     try:
-        write_atomic(args.out, build_sitemap(ids, stamp.strftime("%Y-%m-%d")))
+        write_atomic(args.out, build_sitemap(ids))
         if company_xml is not None:
             company_out = os.path.join(os.path.dirname(args.out), "business-blog-sitemap.xml")
             write_atomic(company_out, company_xml)
