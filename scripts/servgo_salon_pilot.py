@@ -138,7 +138,7 @@ async def run(mode):
                     ('cancelled' if disposition=='cancelled' else 'pending' if (c+start)%11==0 else 'confirmed'))
                 # Preserve the forecasted outcome in a private, tagged note; no public contact, tokens or events.
                 db.add(Booking(business_id=business.id,client_id=clients[c].id,employee_id=staff[i].id,service_id=services[si].id,
-                    booking_date=d,booking_time=at(start),status=status,resource_duration_minutes=duration,occupies_resource=status in ('pending','confirmed'),
+                    booking_date=d,booking_time=at(start),status=status,resource_duration_minutes=duration,occupies_resource=True,
                     estimated_price=price,notes=f'{TAG}:{disposition}',created_at=stamp-timedelta(days=2,hours=3),
                     finished_at=stamp+timedelta(minutes=duration-180) if status=='completed' else None,
                     reminder_sent=True,reminder_24h_sent=True,reminder_2h_sent=True,staff_reminder_24h_sent=True,staff_reminder_2h_sent=True))
@@ -146,12 +146,24 @@ async def run(mode):
         b = business.id
         query = select(Booking).where(Booking.business_id==b,Booking.notes.like(f'{TAG}:%'))
         if mode == 'advance':
+            assert b == 18, 'Unexpected salon workspace'
+            main_services = (await db.scalars(select(Service).where(Service.business_id == b))).all()
+            assert sorted((r.name,r.duration_minutes,r.price) for r in main_services) == sorted(SERVICES)
+            assert all(not r.is_additional and r.duration_minutes > 0 for r in main_services)
+            primary_ids = {r.id for r in main_services}
+            tagged = (await db.scalars(query)).all()
+            assert len(tagged) == len(rows)
+            assert await db.scalar(select(func.count()).select_from(Booking).where(Booking.business_id == b)) == len(tagged)
+            assert all(record.service_id in primary_ids for record in tagged)
+            # Resource occupancy is an immutable main-service marker. Status determines
+            # whether a visit blocks the calendar. Do not lose historic completed/cancelled visits.
+            for record in tagged:
+                record.occupies_resource = True
             for record in (await db.scalars(query.where(Booking.booking_date<now.date(),Booking.status.in_(('pending','confirmed'))))).all():
                 result = record.notes.split(':')[-1]
                 if result not in ('completed','cancelled','no_show'):
                     raise RuntimeError('Unknown outcome')
                 record.status = 'completed' if result=='completed' else 'cancelled'
-                record.occupies_resource=False
                 if record.status=='completed':
                     record.finished_at=datetime.combine(record.booking_date,record.booking_time)+timedelta(minutes=record.resource_duration_minutes-180)
             await db.flush()
@@ -167,6 +179,7 @@ async def run(mode):
                       first_month_distinct_clients=len({r.client_id for r in month}))
         if mode == 'inspect':
             assert b == 18, 'Unexpected salon workspace'
+            assert all(r.occupies_resource for r in all_rows), 'Unexpected main-service occupancy marker'
             hh = (business.working_hours_start,business.working_hours_end,business.break_start,business.break_end)
             assert hh == tuple(at(m) for m in (*HOURS,*BREAK)), 'Hours differ from opening/break configuration'
             staff_rows = (await db.scalars(select(Employee).where(Employee.business_id==b).order_by(Employee.id))).all()
