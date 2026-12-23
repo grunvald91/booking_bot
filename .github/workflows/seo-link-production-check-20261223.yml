@@ -1,0 +1,38 @@
+name: ServGo SEO production link graph check
+on:
+  push:
+    branches: [ops/seo-link-production-check-20261223]
+    paths: [.github/workflows/seo-link-production-check-20261223.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grunvald91/Ai_growth_os
+          ref: '385ade689f89f0a0c9a00b2c20c7b80b3b17e203'
+          persist-credentials: false
+      - name: Check published HTML links after deployment
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from seo_index_audit import ORIGIN, ARTICLE, local_path, parse_map, request, HtmlMetadata
+          _, body = request(ORIGIN+"/blog/sitemap.xml")
+          urls = set(parse_map(body, "urlset", lambda p: p=="/blog" or bool(ARTICLE.fullmatch(p)))) - {ORIGIN+"/blog"}
+          assert 0 < len(urls) < 1500
+          def links(url):
+              _, html = request(url)
+              parser = HtmlMetadata()
+              parser.feed(html)
+              return parser.links & (urls - {url})
+          with ThreadPoolExecutor(max_workers=6) as pool:
+              counts = Counter(j for edges in pool.map(links, sorted(urls)) for j in edges)
+          print("LIVE_LINK_GRAPH", "pages", len(urls), "linked", len(counts),
+                "without_incoming", len(urls - counts.keys()), "max_incoming", max(counts.values(), default=0))
+          assert len(counts) >= .9*len(urls), "Coverage below 90%: inspect current catalog and relevance"
+          PY
