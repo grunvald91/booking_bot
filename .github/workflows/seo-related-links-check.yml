@@ -1,0 +1,21 @@
+name: SEO related links regression
+on:
+  pull_request:
+    paths:
+      - 'webapp/blog_related.py'
+      - 'webapp/server.py'
+      - 'tests/test_blog_related.py'
+      - '.github/workflows/seo-related-links-check.yml'
+permissions:
+  contents: read
+concurrency:
+  group: seo-related-links-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile webapp/blog_related.py webapp/server.py
+      - run: python3 -m unittest discover -s tests -p test_blog_related.py -v
