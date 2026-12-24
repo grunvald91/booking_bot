@@ -116,7 +116,7 @@ jobs:
             OUTBOX_CHANGED=1
           fi
           if [ "$OUTBOX_CHANGED" = "1" ]; then
-            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)|webapp/server\.py)$' || true)
+            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/main\.py|bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)|webapp/server\.py)$' || true)
           fi
           if [ "$CANCELLATION_CHANGED" = "1" ] && [ "$OUTBOX_CHANGED" != "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)

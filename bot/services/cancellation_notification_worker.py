@@ -239,14 +239,20 @@ async def deliver(sessions, job_id, token, *, transport=send):
         log_terminal_failure(job)
 
 
-async def drain(sessions, *, limit=20, transport=send, on_ready=None):
+async def drain(sessions, *, limit=20, transport=send, on_ready=None, should_stop=None):
     for index in range(limit):
+        if should_stop is not None and should_stop():
+            break
         claimed = await claim(sessions)
         if index == 0 and on_ready is not None:
             on_ready()
         if claimed is None:
             break
         job_id, token = claimed
+        # A reservation that raced shutdown safely expires without consuming
+        # an attempt. Never start another provider call after the stop gate.
+        if should_stop is not None and should_stop():
+            break
         if token is not None:
             await deliver(sessions, job_id, token, transport=transport)
 
@@ -258,13 +264,13 @@ def mark_worker_ready():
         _worker_ready = True
 
 
-async def run_cancellation_notifications():
+async def run_cancellation_notifications(*, should_stop=None):
     from database.database import async_session_maker
     global _worker_ready
     try:
         # A successful queue claim proves readiness without waiting for a long
         # backlog of network calls. Subsequent failures invalidate readiness.
-        await drain(async_session_maker, on_ready=mark_worker_ready)
+        await drain(async_session_maker, on_ready=mark_worker_ready, should_stop=should_stop)
     except Exception as exc:
         # SQLAlchemy errors can contain serialized private notification bodies.
         logger.error("Cancellation outbox worker failed: %s", type(exc).__name__)
