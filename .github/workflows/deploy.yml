@@ -116,7 +116,164 @@ jobs:
             OUTBOX_CHANGED=1
           fi
           if [ "$OUTBOX_CHANGED" = "1" ]; then
-            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)|webapp/server\.py)$' || true)
+            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/main\.py|bot/services/(scheduler\.py|cancellation_notification[^/]*\.py)|webapp/server\.py) || true)
+          fi
+          if [ "$CANCELLATION_CHANGED" = "1" ] && [ "$OUTBOX_CHANGED" != "1" ]; then
+            WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)
+          fi
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(web/frontend/|scripts/deploy_studio_seo_prerequisite\.py$|scripts/deploy_admin_schedule_voice\.py$|web/api/routes/(admin_voice|studio_schedule)\.py$|database/booking_safety\.py$)'; then
+            FRONTEND_CHANGED=1
+          else
+            FRONTEND_CHANGED=0
+          fi
+
+          PROMO_CHANGED=0
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(webapp/niches/hall-rental\.yaml$|webapp/templates/(niche|promo_story)\.html$|webapp/promo_indexnow_key\.txt$|webapp/static/promo-story-v[0-9]+/|scripts/refresh_servgo_promo\.sh$)'; then
+            PROMO_CHANGED=1
+          fi
+
+          echo "Webapp/bot files to upload:"
+          printf '%s\n' "$WEBAPP_FILES"
+          echo "Frontend changed: $FRONTEND_CHANGED"
+          {
+            echo 'files<<__EOF__'
+            printf '%s\n' "$WEBAPP_FILES"
+            echo '__EOF__'
+            echo "frontend_changed=$FRONTEND_CHANGED"
+            echo "cancellation_changed=$CANCELLATION_CHANGED"
+            echo "outbox_changed=$OUTBOX_CHANGED"
+            echo "outbox_base_ref=$BEFORE"
+            echo "promo_changed=$PROMO_CHANGED"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Validate changed bot code and shared prices
+        if: contains(steps.pick.outputs.files, 'bot/')
+        run: |
+          set -euo pipefail
+          python -m py_compile bot/handlers/common.py bot/keyboards/client_kb.py bot/keyboards/admin_kb.py bot/services/commercial_terms.py
+          python - <<'PY'
+          import json
+          import runpy
+          from pathlib import Path
+
+          offer = json.loads(Path("webapp/niches/_offer.yaml").read_text(encoding="utf-8"))
+          money = lambda amount: f"{amount:,}".replace(",", "\u00a0") + "\u00a0₽"
+          format_terms = runpy.run_path("bot/services/commercial_terms.py")["format_commercial_terms"]
+          html = format_terms({
+              "entry_price_text": money(offer["entry_price"]),
+              "studio_price_text": money(offer["studio_price_month"]),
+              "seats_total": offer["seats_total"],
+          })
+          assert money(offer["entry_price"]) in html
+          assert money(offer["studio_price_month"]) in html
+          assert str(offer["seats_total"]) in html
+          assert "&lt;script&gt;" in format_terms({
+              "entry_price_text": "<script>",
+              "studio_price_text": "1 ₽",
+              "seats_total": 1,
+          })
+          PY
+
+      - name: Set up Node for frontend build
+        if: steps.pick.outputs.frontend_changed == '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Build frontend
+        if: steps.pick.outputs.frontend_changed == '1'
+        working-directory: web/frontend
+        run: |
+          npm ci --legacy-peer-deps
+          node --test tests/seo-bootstrap.test.mjs
+          npm run build
+
+      - name: Deploy client cancellation backend as one guarded release
+        if: steps.pick.outputs.cancellation_changed == '1' && steps.pick.outputs.outbox_changed != '1'
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: 'true'
+        run: |
+          python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
+          python -m pytest -q tests/test_client_cancellation_deploy.py
+          python scripts/deploy_client_cancellation.py
+
+      - name: Deploy cancellation outbox backend and additive schema
+        if: steps.pick.outputs.outbox_changed == '1'
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: 'true'
+          OUTBOX_BASE_REF: ${{ steps.pick.outputs.outbox_base_ref }}
+        run: |
+          python -m pip install --disable-pip-version-check pytest 'paramiko==3.5.1'
+          python -m pytest -q tests/test_client_cancellation_outbox_deploy.py
+          python scripts/deploy_client_cancellation_outbox.py
+
+      - name: Upload changed files (SCP)
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ANY=0
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if [ ! -f "$f" ]; then echo "пропуск (нет файла): $f"; continue; fi
+            ANY=1
+            dir=$(dirname "$f")
+            sshpass -e ssh -n $SSH_OPTS -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" "mkdir -p '$REMOTE_PATH/$dir'"
+            sshpass -e scp $SSH_OPTS -P "$SERVER_PORT" "$f" "$SERVER_USER@$SERVER_HOST:$REMOTE_PATH/$f"
+            echo "залит: $f"
+          done <<< '${{ steps.pick.outputs.files }}'
+          if [ "$ANY" = "0" ]; then echo "Нет файлов для заливки — деплой не требуется."; fi
+          echo "ANY=$ANY" >> "$GITHUB_ENV"
+
+      - name: Upload verified frontend release with rollback
+        if: steps.pick.outputs.frontend_changed == '1'
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: 'true'
+        run: |
+          python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+          # Both workflows share deploy-server concurrency. Install the
+          # reviewed additive SSO patch here first, so frontend does not race
+          # the independently triggered canonical backend workflow.
+          python -m scripts.deploy_studio_canonical_sso
+          python -m scripts.deploy_studio_seo_prerequisite
+          # Refuse the new schedule UI until the voice transport is actually ready.
+          python -m scripts.deploy_admin_schedule_voice
+          python scripts/deploy_servgo_frontend_atomic.py
+
+      - name: Restart service and verify
+        if: env.ANY == '1'
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          sshpass -e ssh -n $SSH_OPTS -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" '
+            set -e
+            systemctl restart '"$SERVICE_NAME"'
+            echo -n "is-active: "; systemctl is-active '"$SERVICE_NAME"'
+            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+              code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8080/ || true)
+              if [ "$code" != "000" ] && [ "$code" -lt 500 ]; then
+                echo "webapp HTTP $code (attempt $attempt)"
+                niche_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 http://127.0.0.1:8080/beauty || true)
+                echo "promo niche HTTP $niche_code"
+                [ "$niche_code" = "200" ] || exit 1
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "Webapp did not become ready on 127.0.0.1:8080"
+            systemctl status '"$SERVICE_NAME"' --no-pager || true
+            journalctl -u '"$SERVICE_NAME"' -n 60 --no-pager || true
+            exit 1
+          '
+
+      - name: Refresh and verify public hall-rental
+        if: steps.pick.outputs.promo_changed == '1'
+        run: bash scripts/refresh_servgo_promo.sh
+ || true)
           fi
           if [ "$CANCELLATION_CHANGED" = "1" ] && [ "$OUTBOX_CHANGED" != "1" ]; then
             WEBAPP_FILES=$(printf '%s\n' "$WEBAPP_FILES" | grep -vE '^(bot/handlers/client\.py|webapp/server\.py)$' || true)
