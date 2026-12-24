@@ -1,0 +1,37 @@
+name: BookingBot graceful shutdown preflight
+on:
+  push:
+    branches: [fix/booking-bot-graceful-shutdown-20261224]
+    paths:
+      - 'bot/main.py'
+      - 'bot/services/scheduler.py'
+      - 'bot/services/cancellation_notification_worker.py'
+      - 'scripts/deploy_client_cancellation_outbox.py'
+      - 'tests/test_client_cancellation_outbox_deploy.py'
+      - '.github/workflows/booking-graceful-shutdown-preflight.yml'
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/fix/booking-bot-graceful-shutdown-20261224'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest 'paramiko==3.5.1'
+      - run: python -m pytest -q tests/test_client_cancellation_outbox_deploy.py
+      - name: Read-only release preflight
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+          APPLY: 'false'
+          OUTBOX_BASE_REF: 2651813f7554f3ef6e46ffcf8c13e75bc75e8f94
+        run: python scripts/deploy_client_cancellation_outbox.py
