@@ -13,6 +13,7 @@ from bot.config import BOT_TOKEN, WEBAPP_HOST, WEBAPP_PORT, WEBAPP_URL
 from bot.telegram_transport import create_bot
 from bot.handlers import common, client, admin, master, admin_management, administrator, subscription_admin, subscription_client, inline_mode, account_link
 from database import init_db
+from database.database import engine
 from bot.services.scheduler import ReminderScheduler
 
 
@@ -55,6 +56,16 @@ async def run_webapp_server():
         return None
 
 
+async def _close_resource(name, close, timeout=10):
+    """Bound normal cleanup; keep attempting the other resource closes."""
+    try:
+        await asyncio.wait_for(close(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.error("Shutdown timeout closing %s", name)
+    except Exception as exc:
+        logger.error("Shutdown error closing %s: %s", name, type(exc).__name__)
+
+
 async def main():
     """Основная функция запуска бота"""
     logger.info("Запуск бота...")
@@ -63,6 +74,8 @@ async def main():
     bot = create_bot(BOT_TOKEN, os.getenv("BOT_PROXY_URL"))
     storage = await _build_storage()
     dp = Dispatcher(storage=storage)
+    scheduler = None
+    webapp_runner = None
 
     # Регистрация роутеров (порядок важен!)
     dp.include_router(account_link.router)
@@ -76,42 +89,48 @@ async def main():
     dp.include_router(admin.router)
     dp.include_router(inline_mode.router)  # Inline-режим (@bot запрос)
 
-    # Инициализация базы данных
-    logger.info("Инициализация базы данных...")
-    await init_db()
-    logger.info("База данных готова")
-
-    # Запуск планировщика уведомлений
-    scheduler = ReminderScheduler(bot)
-    scheduler.start()
-    logger.info("Планировщик уведомлений запущен")
-
-    # Запуск веб-сервера для Mini App
-    webapp_runner = await run_webapp_server()
-
-    # Логирование всех обновлений (outer middleware)
-    @dp.update.outer_middleware()
-    async def log_all_updates(handler, event: Update, data):
-        if event.message:
-            text = event.message.text or ""
-            safe_text = "/start account_[redacted]" if text.startswith("/start account_") else text
-            logger.info("[DEBUG] Message: text='%s', from=%s", safe_text, event.message.from_user.id)
-        elif event.callback_query:
-            logger.info(f"[DEBUG] Callback: data='{event.callback_query.data}', from={event.callback_query.from_user.id}")
-        else:
-            logger.info(f"[DEBUG] Other update type: {event.model_dump_json()[:500]}")
-        result = await handler(event, data)
-        return result
-
-    # Запуск бота
-    logger.info("Бот запущен и готов к работе!")
+    # Close resources even when startup fails after creating the bot.
     try:
-        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        # Инициализация базы данных
+        logger.info("Инициализация базы данных...")
+        await init_db()
+        logger.info("База данных готова")
+
+        # Запуск планировщика уведомлений
+        scheduler = ReminderScheduler(bot)
+        scheduler.start()
+        logger.info("Планировщик уведомлений запущен")
+
+        # Запуск веб-сервера для Mini App
+        webapp_runner = await run_webapp_server()
+
+        # Логирование всех обновлений (outer middleware)
+        @dp.update.outer_middleware()
+        async def log_all_updates(handler, event: Update, data):
+            if event.message:
+                text = event.message.text or ""
+                safe_text = "/start account_[redacted]" if text.startswith("/start account_") else text
+                logger.info("[DEBUG] Message: text='%s', from=%s", safe_text, event.message.from_user.id)
+            elif event.callback_query:
+                logger.info(f"[DEBUG] Callback: data='{event.callback_query.data}', from={event.callback_query.from_user.id}")
+            else:
+                logger.info(f"[DEBUG] Other update type: {event.model_dump_json()[:500]}")
+            result = await handler(event, data)
+            return result
+
+        # Stop scheduler before closing the Telegram session it shares.
+        logger.info("Бот запущен и готов к работе!")
+        await dp.start_polling(
+            bot, allowed_updates=dp.resolve_used_update_types(),
+            close_bot_session=False,
+        )
     finally:
-        scheduler.shutdown()
-        if webapp_runner:
-            await webapp_runner.cleanup()
-        await bot.session.close()
+        if scheduler is not None:
+            await _close_resource("scheduler", scheduler.shutdown, timeout=45)
+        if webapp_runner is not None:
+            await _close_resource("webapp", webapp_runner.cleanup, timeout=15)
+        await _close_resource("telegram session", bot.session.close)
+        await _close_resource("database engine", engine.dispose)
 
 
 if __name__ == "__main__":
