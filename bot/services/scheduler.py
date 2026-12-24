@@ -122,13 +122,13 @@ class ReminderScheduler:
                 _, pending = await asyncio.wait(pending, timeout=DRAIN_TIMEOUT)
             if pending:
                 logger.warning("Cancelling %d background jobs after drain timeout", len(pending))
-                for task in pending:
-                    task.cancel()
+            # AsyncIOExecutor cancels outstanding jobs on shutdown regardless
+            # of its wait flag. Let it cancel once, then await their async
+            # finalizers; a second cancellation can interrupt session cleanup.
+            self.scheduler.shutdown(wait=False)
+            await asyncio.sleep(0)
+            if pending:
                 _, pending = await asyncio.wait(pending, timeout=CANCEL_TIMEOUT)
                 if pending:
                     logger.error("%d background jobs did not finish cancellation", len(pending))
-            # AsyncIOScheduler.shutdown schedules its callback on the loop.
-            # Do not let it cancel active jobs before we have waited above.
-            self.scheduler.shutdown(wait=False)
-            await asyncio.sleep(0)
             logger.info("Reminder scheduler stopped")
