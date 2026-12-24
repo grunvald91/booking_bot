@@ -8,6 +8,7 @@ on:
       - 'bot/services/cancellation_notification_worker.py'
       - 'scripts/deploy_client_cancellation_outbox.py'
       - 'tests/test_client_cancellation_outbox_deploy.py'
+      - '.github/workflows/deploy.yml'
       - '.github/workflows/booking-graceful-shutdown-preflight.yml'
 permissions:
   contents: read
