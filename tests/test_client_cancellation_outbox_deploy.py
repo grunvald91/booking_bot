@@ -142,3 +142,35 @@ def test_idempotent_release_checks_live_worker_and_legacy_routes():
         deploy.release(Mock(), Mock(), targets, old, apply=True)
         retired.assert_called_once()
         worker.assert_called_once()
+
+def test_shutdown_ordering_refuses_preexisting_drift():
+    from unittest.mock import MagicMock
+    sftp = MagicMock()
+    sftp.open.return_value.__enter__.return_value.read.return_value = b"unexpected"
+    with patch.object(deploy, "run", return_value="loaded"):
+        with pytest.raises(RuntimeError, match="Unexpected existing"):
+            deploy.ordering_preflight(Mock(), sftp)
+
+
+def test_shutdown_ordering_installs_exact_dropin_and_checks_live_unit():
+    from unittest.mock import MagicMock
+    sftp = MagicMock()
+    sftp.open.return_value.__enter__.return_value.read.return_value = deploy.ORDERING
+    with patch.object(deploy, "ordering_preflight", return_value=None), \
+         patch.object(deploy, "put") as put, \
+         patch.object(deploy, "run", side_effect=["", " ".join(deploy.ORDERING_DEPENDENCIES)]) as run:
+        client = Mock()
+        deploy.install_ordering(client, sftp, None)
+        put.assert_called_once_with(sftp, deploy.ORDERING_PATH, deploy.ORDERING, 0o644)
+        assert "systemctl daemon-reload" in run.call_args_list[0].args[1]
+        assert "After" in run.call_args_list[1].args[1]
+        assert "[Unit]\nAfter=postgresql@16-main.service redis-server.service" in deploy.ORDERING.decode()
+
+
+def test_shutdown_ordering_rolls_back_only_new_dropin_on_failed_verification():
+    with patch.object(deploy, "ordering_preflight", return_value=None), \
+         patch.object(deploy, "put"), \
+         patch.object(deploy, "run", side_effect=["", "network.target", "", ""]) as run:
+        with pytest.raises(RuntimeError, match="ordering not loaded"):
+            deploy.install_ordering(Mock(), Mock(), None)
+        assert run.call_args_list[2].args[1] == "rm -f " + deploy.ORDERING_PATH
