@@ -166,7 +166,7 @@ async def test_entrypoint_drains_before_session_and_database_close(monkeypatch):
     monkeypatch.setattr(entry, "init_db", AsyncMock())
     monkeypatch.setattr(entry, "ReminderScheduler", Mock(return_value=scheduler))
     monkeypatch.setattr(entry, "run_webapp_server", AsyncMock(return_value=runner))
-    monkeypatch.setattr(entry.engine, "dispose", dispose)
+    monkeypatch.setattr(entry, "engine", Mock(dispose=dispose))
     await entry.main()
     assert events == ["polling stopped", "scheduler", "webapp", "telegram", "database"]
 
