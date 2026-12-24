@@ -22,7 +22,7 @@ from scripts.deploy_business_creation_and_reminders import (  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 BASE_REF = "fa97bdff94c71c27d927bce15d621fac66f0f3cd"
 EXISTING = ("database/client_cancellation_policy.py", "database/client_cancellation.py",
-            "bot/services/scheduler.py", "webapp/server.py")
+            "bot/main.py", "bot/services/scheduler.py", "webapp/server.py")
 NEW = (
     "database/client_cancellation_outbox.py",
     "bot/services/cancellation_notification_plan.py",
@@ -30,6 +30,13 @@ NEW = (
 )
 FILES = NEW + EXISTING
 SERVICES = (WEB_SERVICE, BOT_SERVICE)
+ORDERING_PATH = "/etc/systemd/system/booking-bot.service.d/90-graceful-ordering.conf"
+ORDERING_DEPENDENCIES = ("postgresql@16-main.service", "redis-server.service")
+ORDERING = (
+    "# BookingBot must stop before its database and FSM storage.\n"
+    "[Unit]\n"
+    "After=postgresql@16-main.service redis-server.service\n"
+).encode()
 MIGRATION = """
 import asyncio
 from database.database import engine
@@ -69,6 +76,48 @@ def read_remote(sftp, path):
     except OSError as exc:
         if exc.errno == errno.ENOENT:
             return None
+        raise
+
+
+def ordering_preflight(client, sftp):
+    for service in ORDERING_DEPENDENCIES:
+        if run(client, "systemctl show -p LoadState --value " + service) != "loaded":
+            raise RuntimeError(f"Missing ordering dependency: {service}")
+    try:
+        with sftp.open(ORDERING_PATH, "rb") as handle:
+            current = handle.read()
+    except OSError as exc:
+        if exc.errno != errno.ENOENT:
+            raise
+        current = None
+    if current not in (None, ORDERING):
+        raise RuntimeError("Unexpected existing BookingBot ordering drop-in")
+    return current
+
+
+def install_ordering(client, sftp, current):
+    # This file is an independent, narrowly scoped systemd ordering fix.
+    # After= reverses the order on stop when both units are in the transaction;
+    # no dependency is started or stopped by installing the drop-in.
+    changed = False
+    try:
+        if ordering_preflight(client, sftp) != current:
+            raise RuntimeError("BookingBot ordering changed since preflight")
+        if current is None:
+            put(sftp, ORDERING_PATH, ORDERING, 0o644)
+            changed = True
+        run(client, "systemctl daemon-reload", 60)
+        after = run(client, "systemctl show -p After --value " + BOT_SERVICE).split()
+        if not set(ORDERING_DEPENDENCIES).issubset(after):
+            raise RuntimeError("BookingBot systemd ordering not loaded")
+        with sftp.open(ORDERING_PATH, "rb") as handle:
+            if handle.read() != ORDERING:
+                raise RuntimeError("BookingBot ordering readback mismatch")
+        print("booking_bot_shutdown_ordering=verified")
+    except Exception:
+        if changed:
+            run(client, "rm -f " + shlex.quote(ORDERING_PATH))
+            run(client, "systemctl daemon-reload", 60)
         raise
 
 
@@ -191,7 +240,7 @@ def release(client, sftp, targets, old, *, apply=False):
                 run(client, "cp -p " + shlex.quote(target) + " " + shlex.quote(backup))
                 backups[path] = backup
         stopping = True
-        run(client, "systemctl stop " + " ".join(SERVICES), timeout=90)
+        run(client, "systemctl stop " + " ".join(SERVICES), timeout=115)
         for path in todo:
             if read_remote(sftp, path) != current[path]:
                 raise RuntimeError(f"Production changed before upload: {path}")
@@ -225,7 +274,7 @@ def release(client, sftp, targets, old, *, apply=False):
     except Exception:
         if stopping:
             try:
-                run(client, "systemctl stop " + " ".join(SERVICES), timeout=90)
+                run(client, "systemctl stop " + " ".join(SERVICES), timeout=115)
                 for path in modified:
                     run(client, "cp -p " + shlex.quote(backups[path]) + " " + shlex.quote(ROOT + "/" + path))
                 for path in created:
@@ -253,7 +302,12 @@ def main():
     try:
         sftp = client.open_sftp()
         try:
+            ordering = ordering_preflight(client, sftp)
             release(client, sftp, targets, old, apply=apply)
+            if apply:
+                install_ordering(client, sftp, ordering)
+            else:
+                print("booking_bot_shutdown_ordering_preflight=verified; production_untouched=yes")
         finally:
             sftp.close()
     finally:
