@@ -1,0 +1,38 @@
+name: BookingBot shutdown read-only diagnosis 2026-12-24
+on:
+  push:
+    branches: [diagnostics/booking-bot-shutdown-20261224]
+    paths: ['.github/workflows/booking-bot-shutdown-diagnostic-20261224.yml']
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/diagnostics/booking-bot-shutdown-20261224'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2651813f7554f3ef6e46ffcf8c13e75bc75e8f94
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'paramiko==3.5.1'
+      - name: Read-only service status and classified logs
+        env:
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os, shlex
+          from scripts.deploy_business_creation_and_reminders import connect, run
+          code = "import subprocess as sp, json, datetime, re, hashlib, pathlib\nfrom collections import Counter\ndef cmd(*args):\n    return sp.run(args, text=True, capture_output=True, timeout=16, check=False).stdout.strip()\ndef emit(key,val): print(key+\"=\"+json.dumps(val,ensure_ascii=True))\nprops=[\"ActiveState\",\"SubState\",\"Result\",\"MainPID\",\"NRestarts\",\"ExecMainStartTimestamp\",\"ActiveEnterTimestamp\",\"TimeoutStopUSec\",\"MemoryCurrent\",\"MemoryPeak\",\"MemorySwapCurrent\",\"MemorySwapPeak\",\"TasksCurrent\"]\nfor u in (\"booking-bot.service\",\"booking-web-api.service\"):\n    emit(u,dict(line.split(\"=\",1) for line in cmd(\"systemctl\",\"show\",u,*[\"--property=\"+p for p in props]).splitlines() if \"=\" in line))\nemit(\"NOW\",cmd(\"date\",\"--iso-8601=seconds\"))\nemit(\"WEB_HEALTH\",cmd(\"curl\",\"-sS\",\"--max-time\",\"5\",\"-o\",\"/dev/null\",\"-w\",\"%{http_code}\",\"http://127.0.0.1:8000/health\"))\nfor name in (\"bot/main.py\",\"bot/services/scheduler.py\",\"bot/services/cancellation_notification_worker.py\",\"database/database.py\"):\n    p=pathlib.Path(\"/opt/booking_bot\")/name\n    emit(\"SHA256 \"+name,hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else \"missing\")\nemit(\"MEMORY\", {x.split(\":\")[0]:x.split(\":\")[1].strip() for x in pathlib.Path(\"/proc/meminfo\").read_text().splitlines() if x.split(\":\")[0] in (\"MemTotal\",\"MemAvailable\",\"SwapTotal\",\"SwapFree\")})\ndef journal(*args):\n    for line in cmd(\"journalctl\",\"--no-pager\",\"-o\",\"json\",*args).splitlines():\n        try: yield json.loads(line)\n        except (ValueError,TypeError): continue\ndef time_of(r):\n    try:return datetime.datetime.fromtimestamp(int(r[\"__REALTIME_TIMESTAMP\"])/1e6,datetime.timezone.utc).isoformat()\n    except Exception:return \"unknown\"\npatterns=[(\"systemd_stopping\",r\"Stopping .*Booking Bot\"),(\"signal_term\",r\"SIGTERM|signal 15\"),(\"polling_stopped\",r\"Polling stopped|Stop polling\"),(\"scheduler_stopped\",r\"Reminder scheduler stopped|Scheduler has been shut down\"),(\"cancelled_error\",r\"asyncio.exceptions.CancelledError\"),(\"sqlalchemy_session_exit\",r\"sqlalchemy/ext/asyncio/session.py.*__aexit__\"),(\"timeout_kill\",r\"stop-sigterm.*timed out|Killing process.*SIGKILL\"),(\"failed_timeout\",r\"Failed with result 'timeout'\"),(\"systemd_started\",r\"Started .*Booking Bot\"),(\"polling_started\",r\"Run polling for bot|Start polling\"),(\"outbox_ready\",r\"Cancellation outbox worker ready\"),(\"outbox_failed\",r\"Cancellation outbox worker failed\"),(\"telegram_network_error\",r\"TelegramNetworkError|Failed to fetch updates\"),(\"oom\",r\"Out of memory|oom-kill|Killed process\"),(\"scheduler_job_error\",r\"Job .* raised an exception\")]\nsince=\"2026-12-24 03:39:00 UTC\";until=\"2026-12-24 03:48:00 UTC\"\nfor rec in journal(\"-u\",\"booking-bot.service\",\"--since\",since,\"--until\",until):\n    m=str(rec.get(\"MESSAGE\",\"\"))\n    tags=[n for n,p in patterns if re.search(p,m,re.I)]\n    if tags: emit(\"INCIDENT\",{\"at\":time_of(rec),\"pid\":rec.get(\"_PID\"),\"tags\":tags})\nfor rec in journal(\"--since\",since,\"--until\",until):\n    m=str(rec.get(\"MESSAGE\",\"\")); ident=str(rec.get(\"SYSLOG_IDENTIFIER\",\"\"))\n    tags=[]\n    if re.search(r\"systemctl.*(?:restart|stop|start).*booking-bot\",m,re.I): tags.append(\"explicit_booking_service_command\")\n    if re.search(r\"booking-bot\",m,re.I) and re.search(r\"deploy|cron|timer|sudo\",m+\" \"+ident,re.I): tags.append(\"possible_restart_initiator\")\n    if re.search(r\"out of memory|oom-kill|Killed process\",m,re.I): tags.append(\"oom\")\n    if tags:emit(\"HOST_EVENT\",{\"at\":time_of(rec),\"source\":ident if ident in (\"sudo\",\"CRON\",\"systemd\",\"kernel\",\"sshd\",\"apt\",\"unattended-upgrades\") else \"other\",\"tags\":tags})\ncounts=Counter(); last={}\nfor rec in journal(\"-u\",\"booking-bot.service\",\"--since\",\"2026-12-24 03:44:13 UTC\",\"-n\",\"3000\"):\n    m=str(rec.get(\"MESSAGE\",\"\"))\n    for n,p in patterns:\n        if re.search(p,m,re.I):counts[n]+=1;last[n]=time_of(rec)\nemit(\"POST_RESTART_COUNTS\",dict(counts));emit(\"POST_RESTART_LAST\",last)\n"
+          client = connect(os.environ["SERVGO_PASSWORD"])
+          try:
+              print(run(client, "python3 -c "+shlex.quote(code), timeout=70))
+          finally:
+              client.close()
+          PY
