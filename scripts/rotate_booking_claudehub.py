@@ -134,8 +134,8 @@ def remote_rotate():
         touched = False
         try:
             if not hmac.compare_digest(prior, key):
-                atomic(desired, original_info)
                 touched = True
+                atomic(desired, original_info)
                 confirm(desired, key)
             else:
                 confirm(original, key)
@@ -151,15 +151,18 @@ def remote_rotate():
             try:
                 if touched:
                     # Do not silently overwrite an unrelated concurrent edit.
-                    if path.read_bytes() != desired:
+                    observed = path.read_bytes()
+                    if observed not in (original, desired):
                         raise RuntimeError("rollback_concurrent_edit")
-                    atomic(original, original_info)
+                    if observed == desired:
+                        atomic(original, original_info)
                 stop_start(selected)
                 health()
                 confirm(original, prior)
                 print("rollback=verified; health=ok", flush=True)
             except BaseException:
                 print("rollback=incomplete", flush=True)
+            print("rotation_failure_stage=" + (str(sys.exc_info()[1]) if type(sys.exc_info()[1]) is RuntimeError and re.fullmatch(r"[a-z_]+", str(sys.exc_info()[1])) else "technical_error"), flush=True)
             raise RuntimeError("rotation_failed") from None
 
 def main():
@@ -172,7 +175,7 @@ def main():
         raise RuntimeError("Required secret missing or malformed")
     source = "import sys, re\nKEY=" + repr(KEY) + "\nTOKEN=re.compile(" + repr(TOKEN.pattern) + ")\nLINE=re.compile(" + repr(LINE.pattern) + ")\n"
     source += inspect.getsource(replace_key) + "\n" + inspect.getsource(remote_rotate)
-    source += "\ntry:\n    remote_rotate()\nexcept BaseException as e:\n    print('rotation_error=' + type(e).__name__, flush=True)\n    sys.exit(1)\n"
+    source += "\ntry:\n    remote_rotate()\nexcept BaseException as e:\n    print('rotation_error=' + (str(e) if type(e) is RuntimeError and re.fullmatch(r'[a-z_]+', str(e)) else type(e).__name__), flush=True)\n    sys.exit(1)\n"
     with connect(password) as client:
         stdin, stdout, _ = client.exec_command("/opt/booking_bot/venv/bin/python -c " + shlex.quote(source), timeout=330)
         stdin.write(secret)
