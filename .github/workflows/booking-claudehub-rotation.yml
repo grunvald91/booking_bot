@@ -1,0 +1,39 @@
+name: Booking ClaudeHub one-time key rotation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/booking-claudehub-rotation.yml'
+      - 'scripts/rotate_booking_claudehub.py'
+      - 'tests/test_booking_claudehub_rotation.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/booking-claudehub-rotation.yml'
+      - 'scripts/rotate_booking_claudehub.py'
+      - 'tests/test_booking_claudehub_rotation.py'
+permissions:
+  contents: read
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate isolated key update
+        run: |
+          python -m py_compile scripts/rotate_booking_claudehub.py
+          python tests/test_booking_claudehub_rotation.py
+        env:
+          PYTHONPATH: .
+      - name: Synchronize production BookingBot key
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          ROTATION_KEY: ${{ secrets.API }}
+          SERVGO_PASSWORD: ${{ secrets.SERVER_SSH_PASSWORD }}
+        run: |
+          python -m pip install --disable-pip-version-check 'paramiko==3.5.1'
+          python -m scripts.rotate_booking_claudehub
