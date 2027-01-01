@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "repository": "grunvald91/booking_bot",
+  "approved_at": "2027-01-01T16:03:45.669Z",
+  "operator_approved": true,
+  "target_ready": true,
+  "new_writers_held": true,
+  "workflow_ids": [
+    304641945,
+    388214714,
+    395342894,
+    395572530,
+    431527869,
+    393409850,
+    376534516
+  ]
+}
