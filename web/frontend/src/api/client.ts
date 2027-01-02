@@ -808,14 +808,6 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ...surface, confirmation_id: confirmationId, ...(abandon ? { abandon: true } : {}) }), signal, cache: 'no-store' }),
   adminVoiceCapability: (businessId: number, signal?: AbortSignal) =>
     request<{ configured: boolean; max_duration_ms: number }>(`/admin/schedule/voice/capability?business_id=${businessId}`, { cache: 'no-store', signal }),
-  adminVoiceDictate: (businessId: number, audio: Blob, durationMs: number, date: string | null, employeeId: number | null, signal: AbortSignal) => {
-    const form = new FormData()
-    form.append('audio', audio, 'voice')
-    form.append('duration_ms', String(durationMs))
-    if (date) form.append('selected_date', date)
-    if (employeeId !== null) form.append('employee_id', String(employeeId))
-    return request<{ text: string; empty: boolean }>(`/admin/schedule/voice/dictate?business_id=${businessId}`, { method: 'POST', body: form, signal, cache: 'no-store' })
-  },
   emailCapabilities: () => request<{ available: boolean }>('/auth/email/capabilities'),
   vkCapabilities: () => request<{ available: boolean }>('/auth/vk/capabilities'),
   vkAccount: () => request<{ available: boolean; linked: boolean; name: string | null }>('/auth/vk/account'),

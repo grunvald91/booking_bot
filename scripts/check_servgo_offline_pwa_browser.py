@@ -152,7 +152,26 @@ def check_admin_voice(p, url):
               localStorage.setItem('adminBusinessId','1');
             """)
             errors = []
-            uploads = []
+            decodes, audio_posts = [], []
+            def local_result(language, samples):
+                assert language in ("ru", "en") and samples >= 4800
+                decodes.append(language)
+                return voice_text
+            page.expose_function("localResult", local_result)
+            # Use the real recorder, resampling and model assets. Substitute only
+            # the worker result, so fixtures can drive complex booking dialogues.
+            page.add_init_script("""(() => {
+              const WorkerBase = window.Worker;
+              window.Worker = class extends WorkerBase {
+                postMessage(data, options) {
+                  if (data?.type !== 'recognize' || !(data.pcm instanceof Float32Array)) {
+                    return super.postMessage(data, options);
+                  }
+                  window.localResult(data.language, data.pcm.length).then(text =>
+                    this.dispatchEvent(new MessageEvent('message', {data:{id:data.id,text}})));
+                }
+              }
+            })()""")
             dispatches = []
             voice_text = 'Запиши на массаж завтра'
             dispatch_failure = False
@@ -190,8 +209,8 @@ def check_admin_voice(p, url):
                 elif path == "admin/schedule/voice/capability":
                     route.fulfill(json={"configured": True, "max_duration_ms": capability_max_ms})
                 elif path == "admin/schedule/voice/dictate":
-                    uploads.append((request.headers, request.post_data_buffer or b""))
-                    route.fulfill(json={"text": voice_text, "empty": False})
+                    audio_posts.append(path)
+                    route.abort()
                 elif path == "admin/schedule/dispatch/messages":
                     body = request.post_data_json
                     dispatches.append(("message", body))
@@ -311,10 +330,17 @@ def check_admin_voice(p, url):
             plus = page.get_by_role("button", name="Записать клиента", exact=True)
             page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
             assert page.locator(".sched-dock").evaluate("(el) => {const children=[...el.children].map(c=>c.getBoundingClientRect());return Math.max(...children.map(c=>c.top))-Math.min(...children.map(c=>c.top)) < 12 && el.scrollWidth <= el.clientWidth + 1}")
+            lang = page.locator('.sched-voice-language')
+            assert lang.inner_text() == 'RU'
+            lang.click()
+            assert lang.inner_text() == 'EN'
+            lang.click()
+            assert lang.inner_text() == 'RU'
+            assert not page.evaluate("async () => (await caches.keys()).includes('servgo-tinyasr-v1')")
             plus.click()
             page.get_by_role("dialog", name="Новая запись").wait_for()
             page.get_by_role("dialog", name="Новая запись").get_by_role("button", name="Закрыть", exact=True).click()
-            assert not uploads
+            assert not decodes
 
             def hold():
                 box = plus.bounding_box()
@@ -335,7 +361,7 @@ def check_admin_voice(p, url):
             assert page.get_by_text('Отпустите для отмены', exact=True).is_visible()
             page.mouse.up()
             page.locator(".sched-voice-overlay").wait_for(state="hidden")
-            assert not uploads, "Cancelled audio was uploaded"
+            assert not decodes and not audio_posts, "Cancelled capture escaped"
 
             hold()
             page.mouse.up()
@@ -345,12 +371,8 @@ def check_admin_voice(p, url):
             transcript = page.locator("#schedule-voice-text")
             transcript.wait_for(timeout=10000)
             assert transcript.input_value() == "Запиши на массаж завтра"
-            assert len(uploads) == 1
-            headers, body = uploads[0]
-            assert headers["content-type"].startswith("multipart/form-data; boundary=")
-            assert headers["authorization"] == "Bearer fixture.eyJzdWIiOiIxIn0.signature"
-            assert b'name="audio"' in body and b'name="selected_date"' in body
-            assert b'name="duration_ms"' in body
+            assert len(decodes) == 1
+            assert decodes == ["ru"] and not audio_posts
             assert not errors, errors
             card = page.get_by_label("Карточка записи")
             card.wait_for(timeout=10000)
@@ -371,7 +393,7 @@ def check_admin_voice(p, url):
             assert dispatches[2][1]["revision"] == 1 and dispatches[2][1]["accept"] is True
             assert dispatches[0][1]["session_id"] == dispatches[2][1]["session_id"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
-            assert len(uploads) == 1
+            assert len(decodes) == 1
             if width < 500:
                 # Actual touch pointer events from Chromium CDP, not merely a
                 # narrow viewport with a mouse. Cancel after crossing threshold.
@@ -387,14 +409,14 @@ def check_admin_voice(p, url):
                 assert page.get_by_text("Отпустите для отмены", exact=True).is_visible()
                 touch("touchEnd", [])
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
-                assert len(uploads) == 1, "Touch cancel sent audio"
+                assert len(decodes) == 1, "Touch cancel sent audio"
                 # A second contact invalidates the first hold.
                 touch("touchStart", [{"x": x, "y": y, "id": 1}])
                 page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
                 touch("touchStart", [{"x": x, "y": y, "id": 1}, {"x": x - 90, "y": y - 100, "id": 2}])
                 touch("touchCancel", [])
                 page.locator(".sched-voice-overlay").wait_for(state="hidden")
-                assert len(uploads) == 1, "Interrupted multi-touch sent audio"
+                assert len(decodes) == 1, "Interrupted multi-touch sent audio"
                 print("PWA_ADMIN_VOICE_TOUCH_CANCEL_OK", flush=True)
             # The dispatcher remains the sole interpreter; a failed response
             # must not silently open or submit a separate local booking.
@@ -539,7 +561,7 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             # The long-lived visibility listener must read the latest epoch,
             # not the initial zero from when the schedule was mounted.
-            before_interrupt = len(uploads)
+            before_interrupt = len(decodes)
             draft.get_by_role('button', name='Уточнить голосом', exact=True).click()
             page.get_by_text('Слушаю…', exact=True).wait_for(timeout=10000)
             page.evaluate("""() => {
@@ -551,7 +573,7 @@ def check_admin_voice(p, url):
             assert draft.locator('#draft-time').input_value() == '12:30'
             assert draft.locator('#draft-contact').input_value() == 'm:3'
             assert dispatches[-1][1]['session_id'] == previous_session
-            assert len(uploads) == before_interrupt
+            assert len(decodes) == before_interrupt
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             structured_mode = True
             draft_mode = False
@@ -735,7 +757,7 @@ def check_admin_voice(p, url):
             catalogue_mode = True
             voice_text = "Покажи список услуг"
             page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
-            before = len(uploads)
+            before = len(decodes)
             if width < 500:
                 plus.tap()
                 page.get_by_role("dialog", name="Новая запись").wait_for()
@@ -756,7 +778,7 @@ def check_admin_voice(p, url):
                 page.mouse.up()
             choices = page.get_by_role("group", name="Выбор услуги")
             choices.wait_for(timeout=10000)
-            assert len(uploads) == before + 1
+            assert len(decodes) == before + 1
             assert choices.get_by_role("button").count() == 2
             assert page.get_by_role("button", name="Выбрать: Массаж", exact=True).count() == 0
             assert page.get_by_role("button", name="Завтра", exact=True).is_visible()
@@ -802,7 +824,8 @@ def check_admin_voice(p, url):
             capability_max_ms = 1200
             page.reload(wait_until="domcontentloaded")
             page.get_by_text("Удерживайте «+» — голос", exact=True).wait_for(timeout=15000)
-            before_timeout = len(uploads)
+            page.locator('.sched-voice-language').click()
+            before_timeout = len(decodes)
             if width < 500:
                 box = plus.bounding_box()
                 x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -815,7 +838,8 @@ def check_admin_voice(p, url):
                 touch("touchEnd", [])
             else:
                 page.mouse.up()
-            assert len(uploads) == before_timeout + 1
+            assert len(decodes) == before_timeout + 1 and decodes[-1] == 'en'
+            assert not audio_posts
             assert page.get_by_role("group", name="Выбор услуги").is_visible()
             assert not page.get_by_role("dialog", name="Новая запись").is_visible()
             # Simulate the OS returning a real fake-device stream only after
@@ -833,7 +857,7 @@ def check_admin_voice(p, url):
                 };
               });
             }""")
-            before_permission = len(uploads)
+            before_permission = len(decodes)
             box = plus.bounding_box()
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
             if width < 500:
@@ -850,8 +874,9 @@ def check_admin_voice(p, url):
             page.get_by_text("Микрофон ещё не был готов. Разрешите доступ и повторите запись.", exact=True).wait_for()
             page.evaluate("() => window.__resolveLateVoice()")
             page.wait_for_function("() => window.__lateVoiceStream?.getTracks().every(t => t.readyState === 'ended')")
-            assert len(uploads) == before_permission
+            assert len(decodes) == before_permission
             assert not page.get_by_role("dialog", name="Новая запись").is_visible()
+            assert not audio_posts
             print("PWA_ADMIN_VOICE_CAPTURE_LIFECYCLE_OK", flush=True)
             assert not errors, errors
             context.close()

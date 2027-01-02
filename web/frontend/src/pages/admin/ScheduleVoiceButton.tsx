@@ -6,6 +6,11 @@ import { ScheduleDispatchCard } from './ScheduleDispatchCard'
 import { readPendingApproval, clearPendingApproval, validPendingReceipt } from './bookingPendingApproval'
 import { createVoiceGlow, type VoiceGlowController } from './scheduleVoiceGlow.js'
 
+import '../../voice/tinyasr-client.js'
+
+const localVoice = window.ServGoTinyASR
+localVoice.usePackagedAssets()
+
 type Phase = 'idle' | 'permission' | 'recording' | 'processing' | 'result' | 'error'
 type Capture = {
   controller: AbortController
@@ -99,6 +104,8 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     finally { if (recoveryRequest.current === controller) { recoveryRequest.current = null; setRecoveryBusy(false) } }
   }
   const [capability, setCapability] = useState<{ configured: boolean; max_duration_ms: number } | null>(null)
+  const [language, setLanguage] = useState(() => localVoice.getLanguage())
+  const [loadingModel, setLoadingModel] = useState(false)
   const [phase, setPhase] = useState<Phase>('idle')
   const [text, setText] = useState('')
   const [editingTranscript, setEditingTranscript] = useState(false)
@@ -138,7 +145,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
     glow.current = controller
     return () => { controller?.destroy(); glow.current = null }
   }, [])
-  const supported = typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
+  const supported = localVoice.supported() && typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
   const configured = online && supported && capability?.configured === true
 
   // Suppress Android's native long-press selection before it can cancel the
@@ -447,7 +454,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           return
         }
         try {
-          const result = await api.adminVoiceDictate(businessId, audio, duration, date, employeeId, current.controller.signal)
+          const result = await localVoice.transcribe(audio, current.controller.signal, duration)
           if (capture.current !== current || current.controller.signal.aborted) return
           if (typeof result.text !== 'string' || result.empty || !result.text.trim()) {
             failCapture('Не удалось разобрать речь. Попробуйте ещё раз.')
@@ -460,13 +467,16 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
             phaseRef.current = 'result'
             setPhase('result')
           }
-        } catch {
+        } catch (error) {
           if (capture.current !== current || current.controller.signal.aborted) return
-          failCapture('Не удалось распознать речь. Попробуйте ещё раз.')
+          failCapture(error instanceof Error ? error.message : 'Не удалось распознать речь на устройстве. Аудио не отправлено.')
         } finally {
           if (capture.current === current) { glow.current?.hide(); capture.current = null }
         }
       }
+      setLoadingModel(true)
+      const prepared = () => { if (capture.current === current) setLoadingModel(false) }
+      void localVoice.prepare().then(prepared, prepared)
       recorder.start(250)
       current.started = performance.now()
       glow.current?.start(stream)
@@ -575,9 +585,13 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
         {recoveryText && <p className="sched-booking-recovery" role="status">{recoveryText}</p>}
       </div>, recoverySlot)}
 
-    {configured && !active && !pendingApproval && <button type="button" className="sched-voice-hint" onClick={() => void start(false)}>
-      <Mic size={14} /> Удерживайте «+» — голос
-    </button>}
+    {configured && !active && !pendingApproval && <div className="sched-voice-hint">
+      <button type="button" className="sched-voice-language" aria-label={language === 'ru' ? 'Язык диктовки: Русский → English' : 'Язык диктовки: English → Русский'}
+        title="Язык диктовки на устройстве" onClick={() => setLanguage(localVoice.setLanguage(language === 'ru' ? 'en' : 'ru'))}>
+        {language.toUpperCase()}
+      </button>
+      <button type="button" onClick={() => void start(false)}><Mic size={14} /> Удерживайте «+» — голос</button>
+    </div>}
     <button ref={fab} type="button" className="sched-fab" disabled={!online || !!pendingApproval || active && !held}
       title={!online ? 'Изменения доступны только при подключении' : configured ? 'Нажмите для записи, удерживайте для голоса' : 'Записать клиента'}
       aria-label="Записать клиента" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
@@ -607,7 +621,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
           <span aria-hidden="true" />
         </button>}
         <div className="sched-voice-heading">
-          <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? 'Распознаю…' : phase === 'result' ? 'Голосовая запись' : 'Голосовой ввод'}</strong>
+          <strong role="status">{phase === 'permission' ? 'Подключаю микрофон…' : phase === 'recording' ? 'Слушаю…' : phase === 'processing' ? (loadingModel ? 'Загружаю модель · 37 МБ…' : 'Распознаю на устройстве…') : phase === 'result' ? 'Голосовая запись' : 'Голосовой ввод'}</strong>
           {phase === 'recording' ? <span>{time}</span> : <button type="button" className="ds-icon-btn" onClick={() => cancel()} disabled={confirmLocked} aria-label="Закрыть"><X size={20} /></button>}
         </div>
         {phase === 'permission' && !held && <p>Разрешите доступ к микрофону.</p>}
