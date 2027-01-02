@@ -1,0 +1,87 @@
+name: Planeta TinyASR isolated compatibility
+on:
+  push:
+    branches: ['codex/tinyasr-planeta-check-20270102']
+    paths:
+      - 'scripts/ci/planeta_tinyasr_candidate.py'
+      - '.github/workflows/planeta-tinyasr-candidate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: planeta-voice-isolated
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: booking
+          ref: 8b3b3063e6e59ed0f6248b35ec323dcf80046289
+          persist-credentials: false
+      - name: Materialize pinned Growth and Booking in scratch
+        run: |
+          set -eu
+          for entry in growth:9970b05fd421105b326859d645c32ce934c519e1 media:b2348e7468a68e75adf22fc5edd00602fa4cf06d fix:78f462125b0db8e94768c4d45f57151d754dc8b5; do
+            dest=${entry%:*}
+            git init -q "$dest"
+            git -C "$dest" fetch -q --depth=1 https://github.com/grunvald91/Ai_growth_os.git "${entry#*:}"
+            git -C "$dest" checkout -q --detach FETCH_HEAD
+          done
+          python3 check/scripts/ci/planeta_tinyasr_candidate.py .
+          python3 -m compileall -q candidate/app candidate/alembic
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify schedule, contacts, permissions, separate confirmation and receipts on SQLite
+        id: backend
+        working-directory: candidate/services/booking_bot
+        env:
+          DATABASE_URL: 'sqlite+aiosqlite:///:memory:'
+          BOT_TOKEN: test-token
+        run: |
+          python -m pip install -q -r requirements.txt -r web/api/requirements.txt pytest aiosqlite
+          python - <<'PY'
+          from web.api.main import app
+          from fastapi.testclient import TestClient
+          client=TestClient(app)
+          paths=app.openapi()['paths']
+          root='/admin/schedule/'
+          assert root+'voice/dictate' not in paths
+          assert root+'voice/capability' in paths
+          assert client.get(root+'voice/capability?business_id=0').status_code in (401,403)
+          for op in ['messages','contact','confirm','state','receipt']:
+              assert 'post' in paths[root+'dispatch/'+op]
+          print("API_VOICE_TEXT_ONLY_OK")
+          PY
+          python -m pytest -q tests/test_studio_schedule.py tests/test_crm_api.py tests/test_booking_safety.py tests/test_admin_booking_notifications.py tests/test_studio_schedule_workdates.py -k 'not test_mcp_ and not test_admin_voice_relay_scope_limits_and_no_booking_write'
+      - uses: actions/setup-node@v4
+        if: always() && steps.backend.outcome != 'skipped'
+        with:
+          node-version: '22'
+      - name: Build PWA with pinned assets and verify hashes
+        if: always() && steps.backend.outcome != 'skipped'
+        working-directory: candidate/services/booking_bot/web/frontend
+        run: |
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          npm run build > "$RUNNER_TEMP/vite.log" || { tail -40 "$RUNNER_TEMP/vite.log"; exit 1; }
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib,re
+          folder=Path("dist/assets/tinyasr/388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454")
+          sdk=Path("src/voice/tinyasr-client.js").read_text()
+          files=dict(re.findall(r"'([^']+)': '([0-9a-f]{64})'",sdk))
+          assert len(files)==5
+          for name, sha in files.items():
+              p=folder/(name if name=='worker.js' else name+'.bin')
+              assert hashlib.sha256(p.read_bytes()).hexdigest()==sha
+          assert "tinyasr/" not in Path('dist/offline-assets.json').read_text()
+          assert any('servgo.voice.language.v1' in f.read_text() for f in Path('dist/assets').glob('*.js'))
+          print("TINYASR_PWA_HASHES_OK",len(files))
+          PY
