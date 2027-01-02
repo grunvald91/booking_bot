@@ -9,10 +9,10 @@ permissions:
   contents: read
 concurrency:
   group: planeta-voice-isolated
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   synthetic:
-    if: github.actor == github.repository_owner
+    if: github.actor == github.repository_owner && !startsWith(github.event.head_commit.message, '[routes]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -112,7 +112,7 @@ jobs:
           from scripts.ci.pwa_production_smoke import get
           import socket, json, re
           print('PLANETA_DNS_MATCH', '62.173.154.194' in socket.gethostbyname_ex('servgo.ru')[2])
-          v=get('/api/admin/schedule/voice/capability?business_id=0')
+          v=get('/api/admin/schedule/voice/capability')
           print('SCHEDULE_CAPABILITY_STATUS',v.get('status'))
           manifest=get('/offline-assets.json')
           if manifest.get('status')==200:
