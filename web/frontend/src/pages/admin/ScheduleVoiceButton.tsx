@@ -586,7 +586,7 @@ export function ScheduleVoiceButton({ businessId, date, employeeId, online, reco
       </div>, recoverySlot)}
 
     {configured && !active && !pendingApproval && <div className="sched-voice-hint">
-      <button type="button" className="sched-voice-language" aria-label={language === 'ru' ? 'Язык диктовки: Русский → English' : 'Язык диктовки: English → Русский'}
+      <button type="button" className="sched-voice-language" aria-label={language === 'ru' ? 'Язык диктовки: Русский. Переключить на английский' : 'Язык диктовки: English. Переключить на русский'}
         title="Язык диктовки на устройстве" onClick={() => setLanguage(localVoice.setLanguage(language === 'ru' ? 'en' : 'ru'))}>
         {language.toUpperCase()}
       </button>
