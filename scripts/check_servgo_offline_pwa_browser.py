@@ -173,7 +173,7 @@ def check_admin_voice(p, url):
               }
             })()""")
             dispatches = []
-            voice_text = 'Запиши на массаж завтра'
+            voice_text = 'Запиши, запиши на массаж завтра'
             dispatch_failure = False
             draft_mode = False
             draft_matches = False
@@ -214,6 +214,18 @@ def check_admin_voice(p, url):
                 elif path == "admin/schedule/dispatch/messages":
                     body = request.post_data_json
                     dispatches.append(("message", body))
+                    if body.get("text") in ("Запиши Марину к Александру на массаж завтра в три.", "К Петрову в 15."):
+                        amended = body["text"].startswith("К Петрову")
+                        params = {"client_name":"Марина", "service_id":"11", "day":"2099-12-01"}
+                        if amended:
+                            params.update(resource_id="23", time="15:00")
+                        route.fulfill(json={"messages":[{"id":"names-"+str(len(dispatches)), "seq":2,
+                            "role":"assistant", "intent":"execute", "blocks":[{"type":"admin_booking_draft",
+                            "params":params, "contacts":[], "services":[{"id":11, "name":"Массаж"}],
+                            "resources":[{"id":22,"name":"Александр Иванов"},{"id":23,"name":"Александр Петров"}],
+                            "missing":["contact_key"] if amended else ["contact_key","resource_id","time"],
+                            "availability":"available" if amended else "incomplete", "suggested_times":[]}]}]})
+                        return
                     if dispatch_failure:
                         route.fulfill(json={"messages": [{"id": "failed", "seq": 2, "role": "assistant", "intent": "failed", "text": "Диспетчер недоступен", "blocks": [{"type": "text", "text": "Диспетчер недоступен"}]}]})
                         return
@@ -366,11 +378,11 @@ def check_admin_voice(p, url):
             hold()
             page.mouse.up()
             command = page.get_by_label("Распознанная команда")
-            command.get_by_text("Запиши на массаж завтра", exact=True).wait_for(timeout=10000)
+            command.get_by_text(voice_text, exact=True).wait_for(timeout=10000)
             command.get_by_role("button", name="Исправить текст", exact=True).click()
             transcript = page.locator("#schedule-voice-text")
             transcript.wait_for(timeout=10000)
-            assert transcript.input_value() == "Запиши на массаж завтра"
+            assert transcript.input_value() == voice_text
             assert len(decodes) == 1
             assert decodes == ["ru"] and not audio_posts
             assert not errors, errors
@@ -430,6 +442,32 @@ def check_admin_voice(p, url):
             assert "…0001" in dispatches[-1][1]["text"]
             page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
             dispatch_failure = False
+            # Ambiguity is resolved on the existing SDK card, with no mutation.
+            voice_text = "Запиши Марину к Александру на массаж завтра в три."
+            hold()
+            page.mouse.up()
+            ambiguous = page.get_by_label("Черновик записи")
+            ambiguous.get_by_text("Уточните мастера или выберите его в карточке.", exact=True).wait_for()
+            assert ambiguous.get_by_text("Во сколько?", exact=False).is_visible()
+            assert ambiguous.locator("#draft-resource").input_value() == ""
+            assert ambiguous.locator("#draft-time").input_value() == ""
+            assert ambiguous.locator("#draft-service").input_value() == "11"
+            assert ambiguous.locator("#draft-day").input_value() == "2099-12-01"
+            session = dispatches[-1][1]["session_id"]
+            voice_text = "К Петрову в 15."
+            ambiguous.get_by_role("button", name="Уточнить голосом", exact=True).click()
+            page.get_by_text("Слушаю…", exact=True).wait_for(timeout=10000)
+            page.wait_for_timeout(600)
+            page.get_by_role("button", name="Завершить", exact=True).click()
+            page.wait_for_function("document.querySelector('#draft-resource')?.value === '23'")
+            assert ambiguous.locator("#draft-time").input_value() == "15:00"
+            assert ambiguous.locator("#draft-service").input_value() == "11"
+            assert ambiguous.locator("#draft-day").input_value() == "2099-12-01"
+            assert ambiguous.locator("#draft-name").input_value() == "Марина"
+            assert dispatches[-1][1]["session_id"] == session
+            assert [kind for kind, _ in dispatches].count("confirm") == 1
+            page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            print("PWA_VOICE_AMBIGUOUS_NAME_AND_TIME_OK", flush=True)
             # Partial booking without customer: the user can see the exact
             # transcript and complete the same draft by typing or speaking.
             missing_client_mode = True
@@ -495,6 +533,9 @@ def check_admin_voice(p, url):
                 assert "text" not in dispatches[-1][1] or not dispatches[-1][1]["text"]
                 assert "phone" not in params
             clarify_phone("8 900 три нуля 00 01", "900 000-00-01")
+            clarify_phone("Телефон: 8 903 три ноля 00 01", "903 000-00-01")
+            clarify_phone("Phone number: plus 7 904 triple zero 00 01", "904 000-00-01")
+            clarify_phone("Phone: 8 900 three zeros 00 01", "900 000-00-01")
             # A different full number with the same suffix replaces the active
             # draft candidate; no historical suffix lookup may revive the old one.
             clarify_phone("8 901 111 00 01", "901 111-00-01")
@@ -509,6 +550,7 @@ def check_admin_voice(p, url):
             assert draft.locator("#draft-time").input_value() == "12:00"
             assert draft.locator("#draft-day").input_value() == "2099-12-01"
             assert draft.locator("#draft-service").input_value() == ""
+            assert draft.get_by_text("Какую услугу выбрать?", exact=True).is_visible()
             assert draft.get_by_label("Имя нового клиента").input_value() == "Марина"
             assert draft.get_by_label("Код страны").input_value() == "+7"
             assert draft.get_by_label("Телефон нового клиента").input_value() == "900 000-00-01"
