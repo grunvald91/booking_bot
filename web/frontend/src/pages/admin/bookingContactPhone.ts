@@ -75,6 +75,16 @@ const expandRepeats = (raw: string) => raw.replace(new RegExp(englishRepeat, 'gi
   return repeatDigits[digit.toLowerCase().replace(/ё/g, 'е')].repeat(n)
 })
 
+// A damaged prefix or missing "phone" can leave a long digit sequence behind.
+// Stop locally instead of constructing a contact from uncertain fragments.
+export function hasUnmaskedPhoneFragment(masked: string): boolean {
+  const rest = masked
+    .replace(/…\d{4}(?!\d)/g, ' ')
+    .replace(/\b(?:20\d\d-\d\d-\d\d|\d\d[.-]\d\d[.-]20\d\d)\b/g, ' ')
+    .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ' ')
+  return /\d(?:[\s+().-]*\d){6}/.test(rest)
+}
+
 // This map belongs to one dispatch turn, not the conversation history.
 // Never infer missing digits from the length of a phone number.
 export function maskDictatedPhone(text: string, privateNumbers: Map<string, Set<string>>, fallback: PhoneCountry, inDraft = false): string {

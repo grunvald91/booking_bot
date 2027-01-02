@@ -500,6 +500,17 @@ def check_admin_voice(p, url):
             assert [kind for kind, _ in dispatches].count("confirm") == 1
             page.get_by_role("dialog",name="Голосовой ввод").get_by_role("button",name="Закрыть",exact=True).click()
             missing_client_mode = False
+            # These are actual TinyASR transcripts of synthetic phone dictations.
+            # A damaged phone label must not expose unmasked digits to dispatch.
+            for voice_text in ("For nick 9003+0000 alone.", "Phone bare rate 90000000 alone.",
+                               "Book a hear quote for Annaturday. Phone number rate 900301234."):
+                sent = len(dispatches)
+                hold()
+                page.mouse.up()
+                page.get_by_text("Команда осталась на устройстве.", exact=False).wait_for(timeout=10000)
+                assert len(dispatches) == sent
+                page.get_by_role("dialog", name="Голосовой ввод").get_by_role("button", name="Закрыть", exact=True).click()
+            print("PWA_VOICE_DAMAGED_PHONE_STAYS_LOCAL_OK", flush=True)
             # An ambiguous numeric transcript must not be repaired by guessing.
             voice_text = "Запиши Марину к Алексею на завтра на 12 часов. Номер: 8 900 30 00 01 14:30."
             draft_mode = True

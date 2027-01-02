@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
-import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, normalizeBookingVoice, maskDictatedPhone, type PhoneParts, type PhoneCountry } from './bookingContactPhone'
+import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, normalizeBookingVoice, maskDictatedPhone, hasUnmaskedPhoneFragment, type PhoneParts, type PhoneCountry } from './bookingContactPhone'
 import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
 import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
@@ -227,6 +227,10 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const text = source !== null && values.mode === 'voice' ? normalizeBookingVoice(source) : source
       const newBooking = text !== null && /^\s*(?:нов(?:ая|ую) запись|(?:ещ[её]|также)\s+(?:запиши|записать)|запиши\s+(?:другого|другую))/i.test(text)
       const masked = text === null ? null : maskDictatedPhone(text, numbers, previousPrivate?.phone.country ?? preferredPhoneCountry(), !!previousDraft && !previousDraft.params.contact_key && !newBooking)
+      if (masked !== null && hasUnmaskedPhoneFragment(masked)) {
+        setError('Команда осталась на устройстве. Проверьте цифры и укажите «Телефон» перед номером.')
+        return
+      }
       let payload = masked === null ? values : { ...values, text: masked }
       // A standalone phone correction has exact semantics. Use the existing
       // read-only draft preparation, rather than asking a model to infer which field changed.
