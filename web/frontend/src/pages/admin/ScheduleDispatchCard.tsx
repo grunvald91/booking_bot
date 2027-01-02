@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Mic, Search } from 'lucide-react'
 import { BookingSdkPicker } from './BookingSdkPicker'
 import { BookingSdkConfirmation } from './BookingSdkConfirmation'
-import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, maskDictatedPhone, type PhoneParts, type PhoneCountry } from './bookingContactPhone'
+import { preferredPhoneCountry, rememberPhoneCountry, phoneParts, fullPhone, phonePlaceholder, formatNationalPhone, nationalLength, normalizeBookingVoice, maskDictatedPhone, hasUnmaskedPhoneFragment, type PhoneParts, type PhoneCountry } from './bookingContactPhone'
 import { parsePreview, verifiedReceipt, type BookingCardPayload } from '../../../../booking_ui_sdk/src/card.js'
 import { readPendingApproval, savePendingApproval, clearPendingApproval } from './bookingPendingApproval'
 import { api, ApiError, type ScheduleDispatchBlock, type ScheduleDispatchChip, type ScheduleDispatchMessage, type ScheduleDispatchSurface } from '../../api/client'
@@ -103,15 +103,18 @@ function BookingDraft({ block, busy, privateContact, onPrivateChange, apply, cre
       {block.params.phone_hint && !(needsClient && showNewContact) && <div className="sched-dispatch-field"><small>Телефон</small><strong>•••• {block.params.phone_hint}</strong></div>}
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-service" label="Услуга" value={values.service_id ?? ''} disabled={busy}
         choices={block.services.map(item => ({ value: item.id, label: item.name }))}
-        onChange={value => update('service_id', value)} /></div>
+        onChange={value => update('service_id', value)} />
+        {!values.service_id && <small role="status">Какую услугу выбрать?</small>}</div>
       <div className="sched-dispatch-field"><BookingSdkPicker id="draft-resource" label="Мастер" value={values.resource_id ?? ''} disabled={busy}
         choices={block.resources.map(item => ({ value: item.id, label: item.name }))}
         onChange={value => update('resource_id', value)} />
         {!values.resource_id && <small role="status">Уточните мастера или выберите его в карточке.</small>}</div>
       <div className="sched-dispatch-field"><label htmlFor="draft-day">Дата (Москва)</label><input id="draft-day" className="ds-input" type="date" disabled={busy}
-        value={values.day ?? ''} onChange={event => update('day', event.target.value)} /></div>
+        value={values.day ?? ''} onChange={event => update('day', event.target.value)} />
+        {!values.day && <small role="status">На какой день?</small>}</div>
       <div className="sched-dispatch-field"><label htmlFor="draft-time">Время (Москва)</label><input id="draft-time" className="ds-input" type="time" disabled={busy}
-        value={values.time ?? ''} onChange={event => update('time', event.target.value)} /></div>
+        value={values.time ?? ''} onChange={event => update('time', event.target.value)} />
+        {!values.time && <small role="status">Во сколько? Уточните время в 24-часовом формате.</small>}</div>
     </div>
     {!dirty && block.availability === 'available' && <p className="sched-dispatch-slot" role="status"><Check size={14}/> Время свободно по текущему расписанию</p>}
     {!dirty && block.availability === 'unavailable' && <p role="status">Выбранное время занято или недоступно.</p>}
@@ -220,13 +223,18 @@ export function ScheduleDispatchCard({ businessId, date, employeeId, transcript,
       const previousDraft = draftIn(previousMessage)
       const previousPrivate = privateDraft.current?.messageId === previousMessage?.id ? privateDraft.current?.contact : undefined
       const numbers = new Map<string, Set<string>>()
-      const text = operation === 'messages' && typeof values.text === 'string' ? values.text : null
+      const source = operation === 'messages' && typeof values.text === 'string' ? values.text : null
+      const text = source !== null && values.mode === 'voice' ? normalizeBookingVoice(source) : source
       const newBooking = text !== null && /^\s*(?:нов(?:ая|ую) запись|(?:ещ[её]|также)\s+(?:запиши|записать)|запиши\s+(?:другого|другую))/i.test(text)
       const masked = text === null ? null : maskDictatedPhone(text, numbers, previousPrivate?.phone.country ?? preferredPhoneCountry(), !!previousDraft && !previousDraft.params.contact_key && !newBooking)
+      if (masked !== null && hasUnmaskedPhoneFragment(masked)) {
+        setError('Команда осталась на устройстве. Проверьте цифры и укажите «Телефон» перед номером.')
+        return
+      }
       let payload = masked === null ? values : { ...values, text: masked }
       // A standalone phone correction has exact semantics. Use the existing
       // read-only draft preparation, rather than asking a model to infer which field changed.
-      const phoneOnly = masked?.match(/^\s*(?:(?:номер(?:\s+телефона)?|телефон)\s*[:=]?\s*)?…(\d{4})[.!?]?\s*$/i)
+      const phoneOnly = masked?.match(/^\s*(?:(?:номер(?:\s+телефона)?|телефон|(?:phone|mobile)(?:\s+number)?)\s*[:=]?\s*)?…(\d{4})[.!?]?\s*$/i)
       if (previousDraft && !newBooking && phoneOnly && numbers.size === 1 && numbers.get(phoneOnly[1])?.size === 1) {
         const params: Record<string, string> = { ...previousDraft.params, phone_hint: phoneOnly[1] }
         if (previousPrivate?.name.trim()) params.client_name = previousPrivate.name.trim()

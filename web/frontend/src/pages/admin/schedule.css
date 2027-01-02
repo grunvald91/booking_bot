@@ -275,6 +275,13 @@
 .sched-voice-hint { position: absolute; right: 4px; bottom: 86px; display: flex; align-items: center; gap: 6px;
   max-width: calc(100vw - 42px); min-height: 34px; padding: 6px 12px; border: 0; border-radius: 999px;
   background: var(--s-surface-3); color: var(--s-text-2); font: inherit; font-size: 11px; cursor: pointer; }
+.sched-voice-hint { padding: 0 8px 0 0; gap: 0; }
+.sched-voice-hint button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 44px; min-height: 44px; padding: 0 6px; font: inherit; font-size: 12px;
+  border: 0; background: transparent; color: inherit; border-radius: 12px; cursor: pointer;
+}
+.sched-voice-hint .sched-voice-language { color: var(--s-accent); font-weight: 650; }
 .sched-voice-overlay { position: fixed; inset: 0; z-index: 80; display: flex; justify-content: center; align-items: flex-end;
   background: rgba(5,9,16,.74); }
 .sched-voice-overlay.is-held { pointer-events: auto; }

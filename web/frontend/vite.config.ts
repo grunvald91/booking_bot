@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { createHash } from 'node:crypto'
 import { appendFile, readFile, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { tinyasrAssets } from './tinyasrAssets'
 import { buildOnboardingPwa } from './onboardingPwa'
 
 // Stable first-party font assets for the same-origin Growth HTML shell.
@@ -69,7 +70,7 @@ const offlineAssetManifest: Plugin = {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), growthSharedFont, canonicalOnboarding, offlineAssetManifest],
+  plugins: [react(), tailwindcss(), growthSharedFont, canonicalOnboarding, offlineAssetManifest, tinyasrAssets],
   server: {
     proxy: {
       '/api': 'http://localhost:8000'
