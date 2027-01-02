@@ -71,8 +71,16 @@ jobs:
                   assert scope.await_count == 2
           asyncio.run(capability())
           print("API_VOICE_TEXT_ONLY_OK")
+          canonical = TestClient(app,base_url="https://servgo.ru",follow_redirects=False)
+          for suffix in ("", "/mailbox"):
+              with patch.dict("os.environ", {"SERVGO_MAIL_GATEWAY_ENABLED":"true"}):
+                  r=canonical.get("/owner-mail/workspace"+suffix)
+                  assert r.status_code==303 and r.headers["location"]=="/mail", r.status_code
+              with patch.dict("os.environ", {"SERVGO_MAIL_GATEWAY_ENABLED":"false"}):
+                  assert canonical.get("/owner-mail/workspace"+suffix).status_code==404
+          print("MAIL_AUTH_REDIRECT_AND_DISABLED_GATE_OK")
           PY
-          python -m pytest -q tests/test_studio_schedule.py tests/test_crm_api.py tests/test_booking_safety.py tests/test_admin_booking_notifications.py tests/test_studio_schedule_workdates.py -k 'not test_mcp_ and not test_admin_voice_relay_scope_limits_and_no_booking_write'
+          python -m pytest -q tests/test_studio_schedule.py tests/test_crm_api.py tests/test_mail_same_origin.py::MailPwaTests tests/test_studio_identity.py tests/test_booking_safety.py tests/test_admin_booking_notifications.py tests/test_studio_schedule_workdates.py -k 'not test_mcp_ and not test_admin_voice_relay_scope_limits_and_no_booking_write'
       - uses: actions/setup-node@v4
         if: always() && steps.backend.outcome != 'skipped'
         with:
@@ -96,9 +104,22 @@ jobs:
           assert "tinyasr/" not in Path('dist/offline-assets.json').read_text()
           assert any('servgo.voice.language.v1' in f.read_text() for f in Path('dist/assets').glob('*.js'))
           print("TINYASR_PWA_HASHES_OK",len(files))
+          import runpy,os
+          checks=runpy.run_path(os.environ['GITHUB_WORKSPACE']+'/booking/scripts/ci/pwa_production_smoke.py')
+          # Verify actual built bytes; on the target Nginx must supply the declared MIME.
+          types={'shell':'text/html','manifest':'application/manifest+json','controls':'text/css','core':'application/javascript'}
+          count=0
+          for path,kind in checks['CHECKS']:
+              if kind not in types: continue
+              asset='index.html' if kind=='shell' else path[1:]
+              result=checks['check'](path,kind,dict(status=200,location='',mime=types[kind],body=Path("dist",asset).read_bytes()))
+              assert result[0]=='pass',path
+              count+=1
+          assert count==13
+          print('BUILT_STATIC_CONTRACT_OK',count)
           PY
   site:
-    if: github.actor == github.repository_owner
+    if: github.actor == github.repository_owner && startsWith(github.event.head_commit.message, '[routes]')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:

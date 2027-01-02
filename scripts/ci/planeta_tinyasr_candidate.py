@@ -60,6 +60,11 @@ def materialize(root):
     for path in ("web/api/booking_contract.py", "web/api/routes/studio_schedule.py",
                  "web/api/routes/admin.py", "web/api/routes/crm.py", "database/booking_safety.py"):
         shutil.copyfile(src / path, out / path)
+    # Restore the matching same-origin Mail UI and central-session checks.
+    # Live enablement is a separate decision. Do not write any environment.
+    for filename in ("owner_mail.py", "mail_pwa.py", "mail_campaign_dashboard.html", "owner_mail_ui.html"):
+        path = "web/api/routes/" + filename
+        shutil.copyfile(src / path, out / path)
     # Bring in the existing receipt mapping only, with no other model differences.
     models = out / "database/models.py"
     donor = (src / "database/models.py").read_text()
@@ -83,7 +88,7 @@ def materialize(root):
     anchor = 'app.include_router(studio_schedule.router, tags=["studio"])'
     main.write_text(once(main.read_text(), anchor, anchor + "\nfrom .routes import admin_voice\napp.include_router(admin_voice.router)"))
     for filename in ("test_studio_schedule.py", "test_crm_api.py", "test_booking_safety.py",
-                     "test_admin_booking_notifications.py", "test_studio_schedule_workdates.py"):
+                     "test_admin_booking_notifications.py", "test_mail_same_origin.py", "test_studio_identity.py", "test_studio_schedule_workdates.py"):
         shutil.copyfile(src / "tests" / filename, out / "tests" / filename)
     # Only a test copy. Install no new dependencies in the runtime.
     for path in ("requirements.txt", "web/api/requirements.txt", "web/frontend/package-lock.json"):
@@ -100,7 +105,7 @@ def materialize(root):
                for p in sorted(out.rglob("*.py")) if str(p.relative_to(out)).startswith(("web/api/", "database/"))
                and (not (base / module / p.relative_to(out)).exists() or
                     (base / module / p.relative_to(out)).read_bytes() != p.read_bytes())}
-    require(len(changed)==8, "unexpected API scope")
+    require(len(changed)==10, "unexpected API scope")
     print(json.dumps({"booking_api": changed, "deployed": False}, sort_keys=True))
 
 
