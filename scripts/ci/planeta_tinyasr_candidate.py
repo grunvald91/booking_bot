@@ -75,6 +75,8 @@ def materialize(root):
             code[code.index("async def _scope("):code.index("async def _recognize(")] +
             code[code.index("# The same dispatcher"):])
     code = once(code, "Depends, File, Form, HTTPException, Response, UploadFile", "Depends, HTTPException, Response")
+    # Local recognition needs the existing dispatcher connection only.
+    code = once(code, 'return os.getenv("VOICE_API_KEY", "")', 'return os.getenv("STUDIO_INTERNAL_KEY", "")')
     require("/dictate" not in code and "UploadFile" not in code, "audio route present")
     (out / route).write_text(code)
     main = out / "web/api/main.py"
