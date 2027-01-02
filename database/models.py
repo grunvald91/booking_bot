@@ -200,6 +200,18 @@ class UserAccountMerge(Base):
     merged_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class ClientBookingRequest(Base):
+    """Atomic creation receipt; keep the key tombstone even after booking deletion."""
+    __tablename__ = "client_booking_requests"
+    key_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    business_id: Mapped[int] = mapped_column(Integer)
+    actor_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    client_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    booking_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
 class StudioBookingRequest(Base):
     """Durable idempotency receipt for one confirmed Studio admin booking."""
     __tablename__ = "studio_booking_requests"

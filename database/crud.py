@@ -72,6 +72,7 @@ async def get_or_create_guest_user(
     full_name: str,
     phone: Optional[str] = None,
     email: Optional[str] = None,
+    *, commit: bool = True,
 ) -> User:
     """Найти существующего гостевого пользователя (telegram_id < 0) по
     нормализованному телефону, либо создать нового с уникальным
@@ -102,8 +103,11 @@ async def get_or_create_guest_user(
                 existing.email = email
                 changed = True
             if changed:
-                await session.commit()
-                await session.refresh(existing)
+                if commit:
+                    await session.commit()
+                    await session.refresh(existing)
+                else:
+                    await session.flush()
             return existing
 
     guest_telegram_id = -int(datetime.now().timestamp() * 1_000_000)
@@ -114,8 +118,11 @@ async def get_or_create_guest_user(
         email=email,
     )
     session.add(user)
-    await session.commit()
-    await session.refresh(user)
+    if commit:
+        await session.commit()
+        await session.refresh(user)
+    else:
+        await session.flush()
     return user
 
 
